@@ -141,6 +141,7 @@ export struct SettingsSimpleModePage {
     if (id === 'open_bili_links') { return $r('sys.symbol.link'); }
     if (id === 'wechat_share_card') { return $r('sys.symbol.message_on_message'); }
     if (id === 'wifi_download') { return $r('sys.symbol.arrow_down_circle'); }
+    if (id === 'bg_offline_download') { return $r('sys.symbol.cloud_and_arrow_down'); }
     if (id === 'cache_quality') { return $r('sys.symbol.play_square'); }
     if (id === 'cache_save_gallery') { return $r('sys.symbol.picture_on_square'); }
     if (id === 'offline_play_list') { return $r('sys.symbol.list_bullet'); }

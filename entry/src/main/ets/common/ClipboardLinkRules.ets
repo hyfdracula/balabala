@@ -9,6 +9,18 @@ import { DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT, resolveDockCompactViewport } from './
 export const CLIPBOARD_LINK_PROMPT_DEFAULT: boolean = true;
 export const CLIPBOARD_BANNER_AUTO_HIDE_MS: number = 10000;
 
+export type ClipboardLinkPromptScope = 'strict' | 'all_web';
+export const CLIPBOARD_LINK_PROMPT_SCOPE_STRICT: ClipboardLinkPromptScope = 'strict';
+export const CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB: ClipboardLinkPromptScope = 'all_web';
+export const CLIPBOARD_LINK_PROMPT_SCOPE_DEFAULT: ClipboardLinkPromptScope = CLIPBOARD_LINK_PROMPT_SCOPE_STRICT;
+
+export function normalizeClipboardLinkPromptScope(raw: string | undefined | null): ClipboardLinkPromptScope {
+  if (typeof raw === 'string' && raw.trim().toLowerCase() === CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB) {
+    return CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB;
+  }
+  return CLIPBOARD_LINK_PROMPT_SCOPE_STRICT;
+}
+
 export interface ClipboardPromptEvalInput {
   openBiliLinks: boolean;
   clipboardLinkPrompt: boolean;
@@ -36,6 +48,7 @@ export interface ClipboardZeroPermMetaInput {
   hasUrlPattern: boolean;
   hasEmailPattern: boolean;
   httpUrlPatternSupported: boolean;
+  promptScope?: ClipboardLinkPromptScope;
 }
 
 export interface ClipboardZeroPermDecision {
@@ -142,7 +155,8 @@ function isAllowedBiliHttpUrl(rawUrl: string): boolean {
     }
     if (host === 'search.bilibili.com' || host === 'show.bilibili.com' ||
       host === 'gaoneng.bilibili.com' || host === 'cm.bilibili.com' ||
-      host === 'account.bilibili.com') {
+      host === 'account.bilibili.com' || host === 'passport.bilibili.com' ||
+      host === 'pay.bilibili.com') {
       return false;
     }
     return true;
@@ -300,8 +314,14 @@ export function matchLocalBiliFormat(rawInput: string): ClipboardBiliMatch | nul
     bm = bareBiliRe.exec(plainRemainder);
   }
 
+  // 3.5 移除无协议头的非 B 站域名路径（如 example.com/blog/av12345、other.site/video/BV1...），防止外链路径污染纯文本 BV/av 识别
+  const nonUrlRemainder: string = plainRemainder.replace(
+    /(?:^|[\s"'<>（(【\[，。；！？、：:])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,16}(?::\d{1,5})?\/[^\s"'<>，。；！？、】）》」』”’}]+/gi,
+    ' '
+  );
+
   // 4. 独立或文案内嵌的 BV 号（前后必须为非字母数字下划线边界）
-  const bvMatch: RegExpMatchArray | null = plainRemainder.match(/(?:^|[^0-9A-Za-z_])(BV1[0-9A-Za-z]{9})(?:$|[^0-9A-Za-z_])/i);
+  const bvMatch: RegExpMatchArray | null = nonUrlRemainder.match(/(?:^|[^0-9A-Za-z_])(BV1[0-9A-Za-z]{9})(?:$|[^0-9A-Za-z_])/i);
   if (bvMatch !== null && bvMatch.length > 1 && bvMatch[1] !== undefined) {
     const bvid: string = 'BV1' + bvMatch[1].substring(3);
     const parsedBv: ParsedBiliLink | null = parseBiliLink(bvid);
@@ -311,7 +331,7 @@ export function matchLocalBiliFormat(rawInput: string): ClipboardBiliMatch | nul
   }
 
   // 5. 独立或文案内嵌的 av 号（排除 save123 / nav456 / av0 / 超长数字）
-  const avMatch: RegExpMatchArray | null = plainRemainder.match(/(?:^|[^0-9A-Za-z_])av(\d{1,12})(?:$|[^0-9A-Za-z_])/i);
+  const avMatch: RegExpMatchArray | null = nonUrlRemainder.match(/(?:^|[^0-9A-Za-z_])av(\d{1,12})(?:$|[^0-9A-Za-z_])/i);
   if (avMatch !== null && avMatch.length > 1 && avMatch[1] !== undefined) {
     const aidNum: number = Number(avMatch[1]);
     if (Number.isFinite(aidNum) && aidNum > 0 && aidNum <= 999999999999) {
@@ -366,15 +386,21 @@ export function isBiliOfficialDataSource(dataSource: string): boolean {
     norm === 'tv.danmaku.bili' ||
     norm === 'com.bilibili.app.in' ||
     norm === 'tv.danmaku.bilibilihd' ||
+    norm === 'com.bilibili.app.blue' ||
     norm === '哔哩哔哩' ||
-    norm === 'bilibili';
+    norm === '哔哩哔哩hd' ||
+    norm === '哔哩哔哩 hd' ||
+    norm === '哔哩哔哩概念版' ||
+    norm === 'bilibili' ||
+    norm === 'bilibili hd';
 }
 
 /**
  * 零 READ_PASTEBOARD 权限前提下的剪贴板元数据前置过滤器：
  * - 过滤空数据、跨设备远端数据、已处理过的同一 changeCount、BalaBala 自复制、纯图片/非文本、file:// 纯 URI 与纯邮箱；
- * - API 24+ 优先要求系统 Pattern.HTTP_URL（剔除 mailto:/tel:/file://、第三方自定义 Scheme 与带点文件名/版本号等误判），
- *   仅在来源为官方哔哩哔哩时额外放行通用 URL 模式；低于 API 24 时安全回退至 URL 且非纯邮箱。
+ * - 鸿蒙零权限下系统 detectPatterns(HTTP_URL/URL) 无法区分域名，默认「精准防误弹（strict）」仅在剪贴板来源明确为官方哔哩哔哩
+ *   且含链接时自动提示，彻底杜绝复制任意非 B 站网页链接后回首页误弹「检测到剪贴板链接」；
+ * - 仅当用户在设置中显式开启「兼容所有网页（all_web）」时，才对第三方来源的 HTTP_URL（API 24+）或非邮箱 URL（< API 24）放行单次提示。
  */
 export function evaluateZeroPermClipboardMeta(input: ClipboardZeroPermMetaInput): ClipboardZeroPermDecision {
   if (!input.hasData) {
@@ -393,12 +419,19 @@ export function evaluateZeroPermClipboardMeta(input: ClipboardZeroPermMetaInput)
   if (!input.hasPlainText && !input.hasUriType) {
     return { allowPrompt: false, markHandled: true, reason: 'non_text' };
   }
+  if (isBiliOfficialDataSource(input.dataSource)) {
+    if (input.hasHttpUrlPattern || (input.hasUrlPattern && !input.hasEmailPattern)) {
+      return { allowPrompt: true, markHandled: false, reason: 'bili_source_url' };
+    }
+    return { allowPrompt: false, markHandled: true, reason: 'bili_source_no_url' };
+  }
+  const scope: ClipboardLinkPromptScope = normalizeClipboardLinkPromptScope(input.promptScope);
   if (input.httpUrlPatternSupported) {
     if (input.hasHttpUrlPattern) {
-      return { allowPrompt: true, markHandled: false, reason: 'http_url' };
-    }
-    if (isBiliOfficialDataSource(input.dataSource) && input.hasUrlPattern && !input.hasEmailPattern) {
-      return { allowPrompt: true, markHandled: false, reason: 'bili_source_url' };
+      if (scope === CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB) {
+        return { allowPrompt: true, markHandled: false, reason: 'http_url' };
+      }
+      return { allowPrompt: false, markHandled: true, reason: 'unverified_external_source' };
     }
     if (input.hasUriType && !input.hasPlainText) {
       return { allowPrompt: false, markHandled: true, reason: 'non_http_uri' };
@@ -412,7 +445,10 @@ export function evaluateZeroPermClipboardMeta(input: ClipboardZeroPermMetaInput)
     return { allowPrompt: false, markHandled: true, reason: 'non_http_uri' };
   }
   if (input.hasUrlPattern && !input.hasEmailPattern) {
-    return { allowPrompt: true, markHandled: false, reason: 'legacy_url' };
+    if (scope === CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB) {
+      return { allowPrompt: true, markHandled: false, reason: 'legacy_url' };
+    }
+    return { allowPrompt: false, markHandled: true, reason: 'unverified_external_source' };
   }
   if (input.hasEmailPattern) {
     return { allowPrompt: false, markHandled: true, reason: 'email_only' };

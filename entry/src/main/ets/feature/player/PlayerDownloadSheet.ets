@@ -20,6 +20,10 @@ import { formatTransferSpeed } from '../../core/net/MediaDownloadRules';
 import { qualityBadgeText } from '../../core/api/BiliApiJson';
 import { OfflineCacheManager, OfflineQueueTaskSnapshot } from '../../core/storage/OfflineCacheManager';
 import {
+  BG_OFFLINE_DOWNLOAD_DEFAULT,
+  formatBgOfflineDownloadToast
+} from '../../core/storage/OfflineDownloadBgRules';
+import {
   DEFAULT_OFFLINE_QUALITY_CHIPS,
   reconcileSelectedDownloadQuality
 } from '../../core/storage/OfflineCacheQualityRules';
@@ -91,6 +95,7 @@ export struct PlayerDownloadSheetView {
   @StorageLink('mineAssetsTick') @Watch('onSyncCachedItems') mineAssetsTick: number = 0;
   @StorageLink('offlineQueueTick') @Watch('onSyncQueueTasks') offlineQueueTick: number = 0;
   @StorageLink(StorageKeys.AUTO_SAVE_CACHE_TO_GALLERY) autoSaveCacheToGallery: boolean = AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT;
+  @StorageLink(StorageKeys.BG_OFFLINE_DOWNLOAD) bgOfflineDownload: boolean = BG_OFFLINE_DOWNLOAD_DEFAULT;
 
   @State private activeKind: string = ''; // '' | 'parts' | 'season'
   @State private folderPickerOpen: boolean = false;
@@ -772,6 +777,46 @@ export struct PlayerDownloadSheetView {
         .padding({ left: 10, right: 10, top: 7, bottom: 7 })
         .borderRadius(Tokens.rMd)
         .backgroundColor(Tokens.surface2)
+        .alignItems(VerticalAlign.Center)
+
+        // 后台 / 息屏继续缓存快捷开关（与「设置 -> 同步与通用」双向持久化联动）
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.cloud_and_arrow_down'))
+            .fontSize(15)
+            .fontColor([this.bgOfflineDownload ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : (this.themeDark ? Tokens.dim : Tokens.dim)])
+          Column({ space: 1 }) {
+            Text('后台离线缓存')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.themeDark ? Tokens.fg : Tokens.fg)
+            Text('切后台或息屏时继续下载，并在通知栏显示实时进度')
+              .fontSize(10.5)
+              .fontColor(this.themeDark ? Tokens.dim2 : Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.bgOfflineDownload })
+            .id('player_dl_bg_download_toggle')
+            .selectedColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            .height(24)
+            .onChange((v: boolean) => {
+              if (v === this.bgOfflineDownload) {
+                return;
+              }
+              Haptics.toggle(v);
+              PrefsStore.setBgOfflineDownload(v);
+              OfflineCacheManager.syncBackgroundDownloadSetting(v);
+              Toast.info(formatBgOfflineDownloadToast(v));
+            })
+        }
+        .id('player_dl_bg_download_row')
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(this.themeDark ? Tokens.surface2 : Tokens.surface2)
         .alignItems(VerticalAlign.Center)
 
         if (this.resolvedKind() !== 'single' && this.folderPickerOpen) {

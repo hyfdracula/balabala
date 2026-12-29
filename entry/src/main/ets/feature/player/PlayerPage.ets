@@ -20693,7 +20693,8 @@ export struct PlayerPage {
         epId,
         openedFd.fd,
         fallbackUrl,
-        bundleSnap
+        bundleSnap,
+        this.currentShareTitle()
       );
       fileIo.closeSync(openedFd.fd);
       openedFd = null;

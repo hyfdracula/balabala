@@ -1255,7 +1255,7 @@ export struct PlayerMoreOptionsSheetView {
           .id(this.isLive ? 'live_more_sleep_timer_tile' : 'player_more_sleep_timer_tile')
           PlayerMoreToolTile({
             sym: $r('sys.symbol.headphones'),
-            label: this.audioOnlyMode ? '返回画面' : '听视频',
+            label: this.audioOnlyMode ? '返回画面' : (this.isLive ? '听直播' : '听视频'),
             active: this.audioOnlyMode,
             onTap: () => {
               this.onToggleAudioOnly();

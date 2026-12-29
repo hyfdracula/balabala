@@ -180,6 +180,9 @@ export class StorageKeys {
   static readonly PLAYER_AUDIO_QUICK_TARGET: string = 'playerAudioQuickTarget';
   static readonly REMEMBER_AUDIO_ONLY_MODE: string = 'rememberAudioOnlyMode';
   static readonly AUTO_BG_LISTEN_ON_LEAVE: string = 'autoBgListenOnLeave';
+  static readonly LIVE_BG_PLAY: string = 'liveBgPlay';
+  static readonly LIVE_AUTO_PLAY_ON_ENTER: string = 'liveAutoPlayOnEnter';
+  static readonly LIVE_AUTO_BG_LISTEN_ON_LEAVE: string = 'liveAutoBgListenOnLeave';
   static readonly PLAYER_SUB_ROUTE_PLAY_MODE: string = 'playerSubRoutePlayMode';
   static readonly PLAYER_PANEL_LAYOUT_MODE: string = 'playerPanelLayoutMode';
   static readonly PLAYER_SPLIT_DRAG_RESIZE_ON: string = 'playerSplitDragResizeOn';
@@ -220,10 +223,14 @@ export class StorageKeys {
   static readonly SHOW_CONTROLS_ON_AUTO_PLAY: string = 'showControlsOnAutoPlay';
   static readonly SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments';
   static readonly AUTO_SAVE_CACHE_TO_GALLERY: string = 'autoSaveCacheToGallery';
+  static readonly BG_OFFLINE_DOWNLOAD: string = 'bgOfflineDownload';
+  static readonly OFFLINE_BG_TASK_ACTIVE: string = 'offlineBgTaskActive';
+  static readonly OFFLINE_HUB_NAV_REQ: string = 'offlineHubNavReq';
   static readonly IMAGE_SAVE_LOCATION: string = 'imageSaveLocation';
   static readonly OFFLINE_PLAY_EXPAND_LIST: string = 'offlinePlayExpandList';
   static readonly OFFLINE_PENDING_GALLERY_COUNT: string = 'offlinePendingGalleryCount';
   static readonly CLIPBOARD_LINK_PROMPT: string = 'clipboardLinkPrompt';
+  static readonly CLIPBOARD_LINK_PROMPT_SCOPE: string = 'clipboardLinkPromptScope';
   static readonly WIDGET_NAV_REQ: string = 'widgetNavReq';
   static readonly WIDGET_DATA_SOURCE: string = 'widgetDataSource';
   static readonly VOLUME_SLIDE_SENSITIVITY: string = 'volumeSlideSensitivity';

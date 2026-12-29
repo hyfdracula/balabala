@@ -67,7 +67,8 @@
         "orientation": "auto_rotation_restricted",
         "preferMultiWindowOrientation": "landscape_auto",
         "backgroundModes": [
-          "audioPlayback"
+          "audioPlayback",
+          "dataTransfer"
         ],
         "exported": true,
         "continuable": true,

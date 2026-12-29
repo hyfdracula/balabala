@@ -108,6 +108,7 @@ export struct AudioPlayerPage {
   @StorageLink('audioSpeed') audioSpeed: number = 1.0;
   @StorageLink(StorageKeys.AUDIO_LOOP_MODE) audioLoopMode: string = 'list';
   @StorageLink('audioQualityLabel') audioQualityLabel: string = '音频';
+  @StorageLink(StorageKeys.AUDIO_VIDEO_RETURN_MODE) audioVideoReturnMode: boolean = false;
   @StorageLink('audioQueueRev') @Watch('syncManagerData') audioQueueRev: number = 0;
   @StorageLink('audioMetaRev') @Watch('syncManagerData') audioMetaRev: number = 0;
   @StorageLink('audioSleepMode') audioSleepMode: number = 0;
@@ -712,7 +713,9 @@ export struct AudioPlayerPage {
   }
 
   private jumpToVideo(): void {
-    const param: PlayerRouteParam | null = AudioPlayerManager.shared().buildVideoRouteParam();
+    const param: PlayerRouteParam | null = this.audioVideoReturnMode
+      ? AudioPlayerManager.shared().consumeVideoReturnToPlayer()
+      : AudioPlayerManager.shared().buildVideoRouteParam();
     if (param === null) {
       return;
     }
@@ -799,13 +802,15 @@ export struct AudioPlayerPage {
 
       Blank()
 
-      // 右：一键切到视频播放页断点续看
+      // 右：一键切到视频/直播播放页断点续看
       Row({ space: 5 }) {
         SymbolGlyph($r('sys.symbol.play_video'))
           .fontSize(15)
           .maxFontScale(1.15)
           .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-        Text('看视频')
+        Text(this.audioIsLive
+          ? (this.audioVideoReturnMode ? '回直播' : '看直播')
+          : (this.audioVideoReturnMode ? '回视频' : '看视频'))
           .fontSize(12.5)
           .maxFontScale(1.15)
           .maxLines(1)
@@ -909,7 +914,7 @@ export struct AudioPlayerPage {
         }
 
         if (this.audioIsLive) {
-          Text('直播电台')
+          Text(this.audioVideoReturnMode ? '听直播' : '直播电台')
             .fontSize(11)
             .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFF')

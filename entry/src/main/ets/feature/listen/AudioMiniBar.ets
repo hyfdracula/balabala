@@ -455,7 +455,8 @@ export struct AudioMiniBar {
       this.audioArtist,
       this.audioQualityLabel,
       this.audioVideoReturnMode,
-      this.audioPlaying
+      this.audioPlaying,
+      this.audioIsLive
     );
   }
 

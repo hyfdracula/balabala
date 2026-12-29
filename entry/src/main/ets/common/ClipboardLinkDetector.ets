@@ -5,11 +5,14 @@ import { PrefsStore } from '../core/storage/PrefsStore';
 import { AppCtx } from './AppCtx';
 import {
   ClipboardBiliMatch,
+  ClipboardLinkPromptScope,
   ClipboardZeroPermDecision,
   evaluateZeroPermClipboardMeta,
   extractClipboardBiliCandidate,
+  isBiliOfficialDataSource,
   isSelfClipboardDataSource,
-  matchClipboardBiliTarget
+  matchClipboardBiliTarget,
+  normalizeClipboardLinkPromptScope
 } from './ClipboardLinkRules';
 
 const TAG: string = 'BalaBala';
@@ -17,6 +20,7 @@ const TAG: string = 'BalaBala';
 export interface ClipboardProbeResult {
   changeCount: number;
   verifiedMatch: ClipboardBiliMatch | null;
+  fromBiliOfficial?: boolean;
 }
 
 export interface ClipboardAuthorizedReadResult {
@@ -106,10 +110,18 @@ export class ClipboardLinkDetector {
 
   private static isRemoteDataSafe(board: pasteboard.SystemPasteboard): boolean {
     try {
-      return board.isRemoteData() === true;
+      if (board.isRemoteData() === true) {
+        return true;
+      }
     } catch (_e) {
-      return false;
     }
+    try {
+      if (typeof board.hasRemoteData === 'function' && board.hasRemoteData() === true) {
+        return true;
+      }
+    } catch (_e2) {
+    }
+    return false;
   }
 
   private static hasDataTypeSafe(board: pasteboard.SystemPasteboard, mimeType: string): boolean {
@@ -123,10 +135,11 @@ export class ClipboardLinkDetector {
   /**
    * 探测外部剪贴板是否包含待提示的新链接：
    * - 已获 READ_PASTEBOARD 权限：在弹窗前直接做本地 B 站格式检测，普通外链返回 changeCount=0；
-   * - 零权限模式：仅通过系统无权限元数据 + API 24+ HTTP_URL 模式严格前置过滤。
+   * - 零权限模式：默认 strict 仅放行官方哔哩哔哩来源链接，杜绝任意非 B 站网页链接误弹窗；仅用户显式选择 all_web 时放行通用 HTTP_URL。
    */
-  static async probeClipboardPrompt(): Promise<ClipboardProbeResult> {
-    const emptyRes: ClipboardProbeResult = { changeCount: 0, verifiedMatch: null };
+  static async probeClipboardPrompt(promptScope?: ClipboardLinkPromptScope): Promise<ClipboardProbeResult> {
+    const emptyRes: ClipboardProbeResult = { changeCount: 0, verifiedMatch: null, fromBiliOfficial: false };
+    const effectiveScope: ClipboardLinkPromptScope = normalizeClipboardLinkPromptScope(promptScope);
     try {
       ClipboardLinkDetector.ensureHydrated();
       const board: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
@@ -173,7 +186,11 @@ export class ClipboardLinkDetector {
               count,
               dataSource
             );
-            return { changeCount: count, verifiedMatch: match };
+            return {
+              changeCount: count,
+              verifiedMatch: match,
+              fromBiliOfficial: isBiliOfficialDataSource(dataSource)
+            };
           }
           ClipboardLinkDetector.markChangeCountHandled(count);
           hilog.info(0x0000, TAG, 'clipboard probe authorized non-bili ignored cnt=%{public}d src=%{public}s', count, dataSource);
@@ -227,21 +244,27 @@ export class ClipboardLinkDetector {
         hasHttpUrlPattern: hasHttpUrlPattern,
         hasUrlPattern: hasUrlPattern,
         hasEmailPattern: hasEmailPattern,
-        httpUrlPatternSupported: httpUrlPatternSupported
+        httpUrlPatternSupported: httpUrlPatternSupported,
+        promptScope: effectiveScope
       });
       hilog.info(
         0x0000,
         TAG,
-        'clipboard probe zero-perm cnt=%{public}d src=%{public}s http=%{public}d url=%{public}d email=%{public}d decision=%{public}s',
+        'clipboard probe zero-perm cnt=%{public}d src=%{public}s scope=%{public}s http=%{public}d url=%{public}d email=%{public}d decision=%{public}s',
         count,
         dataSource,
+        effectiveScope,
         hasHttpUrlPattern ? 1 : 0,
         hasUrlPattern ? 1 : 0,
         hasEmailPattern ? 1 : 0,
         decision.reason
       );
       if (decision.allowPrompt) {
-        return { changeCount: count, verifiedMatch: null };
+        return {
+          changeCount: count,
+          verifiedMatch: null,
+          fromBiliOfficial: decision.reason === 'bili_source_url'
+        };
       }
       if (decision.markHandled) {
         ClipboardLinkDetector.markChangeCountHandled(count);
@@ -253,8 +276,8 @@ export class ClipboardLinkDetector {
   }
 
   /** 兼容旧调用：返回待提示的外部链接 changeCount（0 表示无需提示） */
-  static async probeExternalUrlChangeCount(): Promise<number> {
-    const res: ClipboardProbeResult = await ClipboardLinkDetector.probeClipboardPrompt();
+  static async probeExternalUrlChangeCount(promptScope?: ClipboardLinkPromptScope): Promise<number> {
+    const res: ClipboardProbeResult = await ClipboardLinkDetector.probeClipboardPrompt(promptScope);
     return res.changeCount;
   }
 

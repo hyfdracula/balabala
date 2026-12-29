@@ -20,7 +20,7 @@ import {
 } from '../../core/api/AccountBlacklistHelper';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
-import { parseBlockedUpInput } from '../../core/filter/HomeFilterEngine';
+import { HomeFilterEngine, parseBlockedUpInput } from '../../core/filter/HomeFilterEngine';
 import {
   buildLocalBlacklistDisplayItems,
   countUniqueLocalBlockedUps,
@@ -724,6 +724,7 @@ export struct SettingsBlacklistPage {
     const cfg: AppSettings = PrefsStore.settings();
     if (cfg.homeFilter.blockedKeywords.indexOf(kw) < 0) {
       cfg.homeFilter.blockedKeywords.push(kw);
+      cfg.homeFilter = HomeFilterEngine.syncActiveProfile(cfg.homeFilter);
       PrefsStore.saveSettings(cfg);
     }
     this.kwDraft = '';
@@ -748,6 +749,7 @@ export struct SettingsBlacklistPage {
       }
     }
     cfg.homeFilter.blockedKeywords = nextF;
+    cfg.homeFilter = HomeFilterEngine.syncActiveProfile(cfg.homeFilter);
     PrefsStore.saveSettings(cfg);
     this.reload();
   }

@@ -19,6 +19,7 @@ import {
 } from '../../core/player/SystemPipLifecycleRules';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { PlayerSessionScope } from '../player/PlayerSessionScope';
+import { liveShouldArmAutoSystemPip } from './LiveBgListenRules';
 
 export interface LiveSystemPipHost {
   getAvCtrl: () => AvPlayerController | null;
@@ -194,8 +195,12 @@ export class LiveSystemPipController {
 
   shouldArmAuto(): boolean {
     const ctrl: AvPlayerController | null = this.host.getAvCtrl();
+    const cfg: AppSettings = PrefsStore.settings();
+    if (!liveShouldArmAutoSystemPip(cfg.autoSystemPipOnBackground, cfg.liveAutoBgListenOnLeave)) {
+      return false;
+    }
     return shouldArmAutoSystemPipForHost({
-      autoSystemPipOnBackground: PrefsStore.settings().autoSystemPipOnBackground,
+      autoSystemPipOnBackground: cfg.autoSystemPipOnBackground,
       hostActive: this.host.isPageActive(),
       hostDisposed: this.host.isPageDisposed(),
       popCommitted: this.host.isPopCommitted(),
@@ -242,10 +247,13 @@ export class LiveSystemPipController {
     PrefsStore.saveSettings(cfg);
     if (!cfg.autoSystemPipOnBackground) {
       AvPlayerController.disarmAnyAutoPiPNow();
+      AvPlayerController.syncBackgroundPlaySetting();
     }
     this.syncAuto();
     Toast.playerInfo(cfg.autoSystemPipOnBackground
-      ? '已开启退后台自动系统画中画（需系统智慧多窗允许）'
+      ? (cfg.liveAutoBgListenOnLeave
+        ? '已开启退后台自动系统画中画（当前已开启「后台听直播模式」，直播退后台优先纯音频听直播）'
+        : '已开启退后台自动系统画中画（需系统智慧多窗允许）')
       : '已关闭退后台自动系统画中画');
   }
 

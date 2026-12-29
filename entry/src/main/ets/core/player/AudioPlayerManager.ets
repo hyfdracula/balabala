@@ -67,6 +67,7 @@ export interface AudioHandoffOptions {
   seasonId?: number;
   epId?: number;
   durationMs?: number;
+  preloadedLiveUrls?: string[];
 }
 
 const STREAM_CACHE_TTL_MS: number = 10 * 60 * 1000;
@@ -179,6 +180,7 @@ export class AudioPlayerManager {
   private loadStartedTs: number = 0;
   private prewarmedKey: string = '';
   private streamCache: Map<string, CachedAudioBundle> = new Map<string, CachedAudioBundle>();
+  private liveUrlCache: Map<number, string[]> = new Map<number, string[]>();
   private lastPersistTs: number = 0;
   private lastUiPosSyncTs: number = 0;
   private lastHeartbeatSec: number = -1;
@@ -631,7 +633,9 @@ export class AudioPlayerManager {
     this.currentSeasonEps = [];
     this.currentSeasonTitle = '';
     this.availableAudioTracks = [];
-    this.qualityLabel = (track.localFilePath ?? '') !== '' ? '离线' : '听视频';
+    this.qualityLabel = track.isLive === true
+      ? '听直播'
+      : ((track.localFilePath ?? '') !== '' ? '离线' : '听视频');
     this.syncAppStorage(true);
     this.bumpMetaRev();
     this.persistSnapshot(true);
@@ -693,33 +697,41 @@ export class AudioPlayerManager {
     const canPrimeBundle: boolean = preloadedBundle !== undefined && preloadedBundle !== null &&
       (preloadedBundle.dashAudios.length > 0 || preloadedBundle.durlFallbackUrl !== '');
 
+    const sourceTag: string = card.isLive === true ? '直播续听' : '播放页续听';
     let tracks: AudioTrackItem[] = [];
     let matchedIdx: number = 0;
     if (playlistCards !== undefined && playlistCards.length > 0) {
       matchedIdx = -1;
       for (let i = 0; i < playlistCards.length; i++) {
-        const t: AudioTrackItem = AudioPlayerManager.fromVideoCard(playlistCards[i], '播放页续听');
+        const t: AudioTrackItem = AudioPlayerManager.fromVideoCard(playlistCards[i], sourceTag);
         tracks.push(t);
-        if (matchedIdx < 0 && playlistCards[i].bvid === card.bvid &&
-          (card.cid <= 0 || playlistCards[i].cid === card.cid || playlistCards[i].cid <= 0)) {
+        const matchedItem: boolean = card.isLive === true
+          ? (playlistCards[i].isLive === true && playlistCards[i].roomId === card.roomId && card.roomId > 0)
+          : (playlistCards[i].bvid === card.bvid &&
+            (card.cid <= 0 || playlistCards[i].cid === card.cid || playlistCards[i].cid <= 0));
+        if (matchedIdx < 0 && matchedItem) {
           matchedIdx = i;
         }
       }
       if (matchedIdx < 0) {
-        tracks.unshift(AudioPlayerManager.fromVideoCard(card, '播放页续听'));
+        tracks.unshift(AudioPlayerManager.fromVideoCard(card, sourceTag));
         matchedIdx = 0;
       } else {
-        if (card.cid > 0) {
+        if (card.isLive !== true && card.cid > 0) {
           tracks[matchedIdx].cid = card.cid;
           tracks[matchedIdx].key = AudioPlayerManager.makeTrackKey(tracks[matchedIdx].bvid, card.cid, 0);
         }
-        if (playlistIdx >= 0 && playlistIdx < tracks.length && tracks[playlistIdx].bvid === card.bvid) {
+        if (card.isLive !== true && playlistIdx >= 0 && playlistIdx < tracks.length && tracks[playlistIdx].bvid === card.bvid) {
           matchedIdx = playlistIdx;
         }
       }
     } else {
-      tracks = [AudioPlayerManager.fromVideoCard(card, '播放页续听')];
+      tracks = [AudioPlayerManager.fromVideoCard(card, sourceTag)];
       matchedIdx = 0;
+    }
+    if (card.isLive === true && card.roomId > 0 &&
+      options?.preloadedLiveUrls !== undefined && options.preloadedLiveUrls.length > 0) {
+      this.liveUrlCache.set(Math.floor(card.roomId), options.preloadedLiveUrls.slice());
     }
 
     if (isBangumi) {
@@ -765,9 +777,9 @@ export class AudioPlayerManager {
     }
   }
 
-  /** 点击视频后台听播控条直返视频详情页：构建精确进度路由参数并关闭本次临时音频会话 */
+  /** 点击视频/直播后台听播控条直返播放页：构建精确进度路由参数并关闭本次临时音频会话 */
   consumeVideoReturnToPlayer(): PlayerRouteParam | null {
-    const wasPlayingNow: boolean = this.isPlaying;
+    const wasPlayingNow: boolean = this.isPlaying || (this.isBuffering && this.loadInFlight);
     const param: PlayerRouteParam | null = this.buildVideoRouteParam();
     if (param === null) {
       return null;
@@ -1300,7 +1312,7 @@ export class AudioPlayerManager {
     this.currentSeasonTitle = '';
     this.availableAudioTracks = [];
     this.qualityLabel = track.isLive === true
-      ? '电台'
+      ? (this.videoReturnMode ? '听直播' : '电台')
       : ((track.localFilePath ?? '') !== '' ? '离线' : '音频');
     this.syncAppStorage(true);
     this.bumpMetaRev();
@@ -1355,27 +1367,35 @@ export class AudioPlayerManager {
         this.persistSnapshot(true);
       }
 
-      // 2. B 站电台直播纯音频直播
+      // 2. B 站电台 / 后台听直播纯音频流
       if (fetchKind === 'live') {
         const roomId: number = track.roomId ?? 0;
         const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(roomId, 80);
         if (seq !== this.loadSeq) {
           return;
         }
-        if (liveInfo.candidates.length === 0) {
+        const urls: string[] = [];
+        for (let i = 0; i < liveInfo.candidates.length; i++) {
+          urls.push(liveInfo.candidates[i].url);
+        }
+        if (urls.length === 0) {
+          const fallbackUrls: string[] | undefined = this.liveUrlCache.get(Math.floor(roomId));
+          if (fallbackUrls !== undefined && fallbackUrls.length > 0) {
+            for (let i = 0; i < fallbackUrls.length; i++) {
+              urls.push(fallbackUrls[i]);
+            }
+          }
+        }
+        if (urls.length === 0) {
           this.isBuffering = false;
-          this.errorMsg = liveInfo.errorMsg !== '' ? liveInfo.errorMsg : '电台暂未开播';
+          this.errorMsg = liveInfo.errorMsg !== '' ? liveInfo.errorMsg : (this.videoReturnMode ? '直播暂未开播' : '电台暂未开播');
           AppStorage.setOrCreate('audioBuffering', false);
           AppStorage.setOrCreate('audioError', this.errorMsg);
           Toast.err(this.errorMsg);
           return;
         }
-        const urls: string[] = [];
-        for (let i = 0; i < liveInfo.candidates.length; i++) {
-          urls.push(liveInfo.candidates[i].url);
-        }
-        this.qualityLabel = '电台';
-        AppStorage.setOrCreate('audioQualityLabel', '电台');
+        this.qualityLabel = this.videoReturnMode ? '听直播' : '电台';
+        AppStorage.setOrCreate('audioQualityLabel', this.qualityLabel);
         await ctrl.loadLiveStream(urls, autoPlay, true, true);
         return;
       }

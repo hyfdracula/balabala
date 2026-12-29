@@ -32,6 +32,12 @@ import {
   OfflineDashTrackSelection,
   selectOfflineDashTracks
 } from './OfflineCacheQualityRules';
+import { OfflineDownloadBgController } from './OfflineDownloadBgController';
+import {
+  OfflineDownloadNotificationInput,
+  OfflineTransferStage,
+  shouldSuppressOfflineUiTick
+} from './OfflineDownloadBgRules';
 import { AppSettings, PrefsStore } from './PrefsStore';
 
 export interface OfflineDownloadRequest {
@@ -312,12 +318,57 @@ export class OfflineCacheManager {
 
   private static notifyQueueChanged(force: boolean = true): void {
     const now: number = Date.now();
-    if (!force && (now - OfflineCacheManager.lastTickAt) < 300) {
+    const inBg: boolean = AppStorage.get<boolean>(StorageKeys.APP_IN_BACKGROUND) === true;
+    if (shouldSuppressOfflineUiTick(inBg, force, now, OfflineCacheManager.lastTickAt)) {
       return;
     }
     OfflineCacheManager.lastTickAt = now;
     AppStorage.setOrCreate('offlineCacheBusy', OfflineCacheManager.isBusy());
     AppStorage.setOrCreate('offlineQueueTick', now);
+  }
+
+  private static buildQueueBgNotificationInput(
+    entry: QueuedDownloadEntry,
+    stageOverride?: OfflineTransferStage
+  ): OfflineDownloadNotificationInput {
+    const label: string = entry.req.partTitle !== '' ? entry.req.partTitle : entry.req.title;
+    const stage: OfflineTransferStage = stageOverride !== undefined
+      ? stageOverride
+      : (entry.status === 'muxing'
+        ? 'muxing'
+        : (entry.status === 'downloading' ? 'downloading' : 'queued'));
+    return {
+      itemTitle: label !== '' ? label : entry.req.bvid,
+      qualityLabel: qualityBadgeText(entry.actualQn),
+      currentProgress: entry.progress,
+      completedCount: OfflineCacheManager.batchDoneCount + OfflineCacheManager.batchFailCount,
+      remainingCount: OfflineCacheManager.pendingQueue.length,
+      speedBytesPerSec: entry.speedBytesPerSec,
+      stage: stage
+    };
+  }
+
+  /** 应用切后台或息屏瞬间提前确保 DATA_TRANSFER 后台长时任务就绪 */
+  static onAppBackgroundTransition(): void {
+    OfflineDownloadBgController.onBackgroundTransition();
+  }
+
+  /** 应用返回前台时同步后台保活状态、刷新离线队列 UI 进度并触发待保存图库导出 */
+  static onAppForeground(): void {
+    OfflineDownloadBgController.onForegroundReturn();
+    if (OfflineCacheManager.isBusy()) {
+      OfflineCacheManager.notifyQueueChanged(true);
+    }
+  }
+
+  /** 设置页或下载面板实时切换「后台离线缓存」开关时立即生效 */
+  static syncBackgroundDownloadSetting(enabled: boolean): void {
+    OfflineDownloadBgController.syncSettingChanged(enabled);
+  }
+
+  /** Ability 销毁时释放后台下载长时任务控制器状态 */
+  static teardownBackgroundTasks(): void {
+    OfflineDownloadBgController.teardown();
   }
 
   static enqueue(req: OfflineDownloadRequest, silentToast: boolean = false): boolean {
@@ -860,7 +911,8 @@ export class OfflineCacheManager {
     epId: number,
     targetFd: number,
     fallbackDurlUrl: string = '',
-    preloadedBundle?: PlayStreamBundle
+    preloadedBundle?: PlayStreamBundle,
+    displayTitle: string = ''
   ): Promise<OfflineMediaDownloadResult> {
     const ctx = AppCtx.abilityOrNull();
     if (ctx === null) {
@@ -886,6 +938,19 @@ export class OfflineCacheManager {
     }
     const safeTag: string = (bvid !== '' ? bvid : ('ep' + String(epId))) + '_' + String(cid) + '_' + String(Date.now());
     const tmpMp4Path: string = tmpDir + '/' + safeTag + '.mp4';
+    const leaseId: string = 'export_fd_' + safeTag;
+    const itemTitle: string = displayTitle !== '' ? displayTitle : (bvid !== '' ? bvid : ('ep' + String(epId)));
+    let resolvedExportQn: number = qn > 0 ? qn : 80;
+    const speedEst: DownloadSpeedEstimator = new DownloadSpeedEstimator(2200);
+    await OfflineDownloadBgController.beginTransferLease(leaseId, {
+      itemTitle: itemTitle,
+      qualityLabel: qualityBadgeText(resolvedExportQn),
+      currentProgress: 0,
+      completedCount: 0,
+      remainingCount: 0,
+      speedBytesPerSec: 0,
+      stage: 'exporting'
+    });
     try {
       const dlRes: OfflineMediaDownloadResult = await OfflineCacheManager.downloadBestMediaToFile(
         bvid,
@@ -894,11 +959,52 @@ export class OfflineCacheManager {
         epId,
         tmpMp4Path,
         fallbackDurlUrl,
-        preloadedBundle
+        preloadedBundle,
+        (written: number, total: number, pctOverride?: number) => {
+          const pct: number = pctOverride !== undefined
+            ? Math.max(0, Math.min(99, pctOverride))
+            : (total > 0 ? Math.max(0, Math.min(99, Math.floor((written * 100) / total))) : 0);
+          OfflineDownloadBgController.reportProgress(leaseId, {
+            itemTitle: itemTitle,
+            qualityLabel: qualityBadgeText(resolvedExportQn),
+            currentProgress: pct,
+            completedCount: 0,
+            remainingCount: 0,
+            speedBytesPerSec: speedEst.sample(Date.now(), written),
+            stage: 'exporting'
+          });
+        },
+        undefined,
+        undefined,
+        (stage: 'downloading' | 'muxing') => {
+          OfflineDownloadBgController.reportProgress(leaseId, {
+            itemTitle: itemTitle,
+            qualityLabel: qualityBadgeText(resolvedExportQn),
+            currentProgress: stage === 'muxing' ? 97 : 0,
+            completedCount: 0,
+            remainingCount: 0,
+            speedBytesPerSec: 0,
+            stage: stage === 'muxing' ? 'muxing' : 'exporting'
+          }, true);
+        },
+        (actualQn: number) => {
+          if (actualQn > 0) {
+            resolvedExportQn = actualQn;
+          }
+        }
       );
       if (!dlRes.ok || dlRes.bytesWritten <= 0) {
         return dlRes;
       }
+      OfflineDownloadBgController.reportProgress(leaseId, {
+        itemTitle: itemTitle,
+        qualityLabel: qualityBadgeText(dlRes.actualQn > 0 ? dlRes.actualQn : resolvedExportQn),
+        currentProgress: 99,
+        completedCount: 0,
+        remainingCount: 0,
+        speedBytesPerSec: 0,
+        stage: 'exporting'
+      }, true);
       const copiedBytes: number = await OfflineCacheManager.copyFileToFdAsync(tmpMp4Path, targetFd);
       return {
         ok: copiedBytes > 0,
@@ -912,6 +1018,7 @@ export class OfflineCacheManager {
         durationSec: dlRes.durationSec
       };
     } finally {
+      OfflineDownloadBgController.endTransferLease(leaseId);
       OfflineCacheManager.unlinkSafe(tmpMp4Path);
     }
   }
@@ -1022,6 +1129,22 @@ export class OfflineCacheManager {
   }
 
   private static async runLoop(): Promise<void> {
+    const firstEntry: QueuedDownloadEntry | undefined = OfflineCacheManager.pendingQueue.length > 0
+      ? OfflineCacheManager.pendingQueue[0]
+      : undefined;
+    const initialTitle: string = firstEntry !== undefined
+      ? (firstEntry.req.partTitle !== '' ? firstEntry.req.partTitle : firstEntry.req.title)
+      : '离线缓存视频';
+    const initialQn: number = firstEntry !== undefined ? firstEntry.actualQn : 80;
+    await OfflineDownloadBgController.beginTransferLease('offline_queue', {
+      itemTitle: initialTitle,
+      qualityLabel: qualityBadgeText(initialQn),
+      currentProgress: 0,
+      completedCount: 0,
+      remainingCount: Math.max(0, OfflineCacheManager.pendingQueue.length - 1),
+      speedBytesPerSec: 0,
+      stage: 'queued'
+    });
     try {
       while (OfflineCacheManager.pendingQueue.length > 0) {
         const nextEntry: QueuedDownloadEntry | undefined = OfflineCacheManager.pendingQueue.shift();
@@ -1041,6 +1164,11 @@ export class OfflineCacheManager {
         nextEntry.status = 'downloading';
         nextEntry.progress = 0;
         OfflineCacheManager.notifyQueueChanged(true);
+        OfflineDownloadBgController.reportProgress(
+          'offline_queue',
+          OfflineCacheManager.buildQueueBgNotificationInput(nextEntry, 'downloading'),
+          true
+        );
 
         const singleMode: boolean = OfflineCacheManager.batchTotalSubmitted <= 1 &&
           OfflineCacheManager.pendingQueue.length === 0;
@@ -1074,6 +1202,7 @@ export class OfflineCacheManager {
       OfflineCacheManager.batchDoneCount = 0;
       OfflineCacheManager.batchFailCount = 0;
       OfflineCacheManager.batchTotalSubmitted = 0;
+      OfflineDownloadBgController.endTransferLease('offline_queue');
       OfflineCacheManager.notifyQueueChanged(true);
       if (OfflineCacheManager.pendingGalleryItems.length > 0) {
         void OfflineCacheManager.flushPendingGalleryExports();
@@ -1164,6 +1293,10 @@ export class OfflineCacheManager {
         const pct: number = pctOverride !== undefined ? Math.max(0, Math.min(99, pctOverride)) : computedPct;
         const changedEnough: boolean = Math.abs(pct - lastPct) >= 1 || lastPct < 0 || (now - lastEmitAt) >= 400;
         entry.progress = pct;
+        OfflineDownloadBgController.reportProgress(
+          'offline_queue',
+          OfflineCacheManager.buildQueueBgNotificationInput(entry)
+        );
         if (changedEnough) {
           lastPct = pct;
           lastEmitAt = now;
@@ -1177,12 +1310,21 @@ export class OfflineCacheManager {
             entry.speedBytesPerSec = 0;
             entry.progress = Math.max(entry.progress, 96);
           }
+          OfflineDownloadBgController.reportProgress(
+            'offline_queue',
+            OfflineCacheManager.buildQueueBgNotificationInput(entry, stage),
+            true
+          );
           OfflineCacheManager.notifyQueueChanged(true);
         }
       };
       const handleResolvedQuality = (resolvedQn: number): void => {
         if (resolvedQn > 0 && entry.actualQn !== resolvedQn) {
           entry.actualQn = resolvedQn;
+          OfflineDownloadBgController.reportProgress(
+            'offline_queue',
+            OfflineCacheManager.buildQueueBgNotificationInput(entry)
+          );
           OfflineCacheManager.notifyQueueChanged(true);
         }
       };

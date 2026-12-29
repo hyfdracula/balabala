@@ -302,6 +302,7 @@ export default class EntryAbility extends UIAbility {
     SleepTimerManager.shared().reconcileNow();
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
+    OfflineCacheManager.onAppForeground();
     OfflineCacheManager.scheduleForegroundGalleryFlush();
     if (this.context.config !== undefined) {
       const fgMode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
@@ -340,6 +341,7 @@ export default class EntryAbility extends UIAbility {
     PrefsStore.flushRecentSeenImmediate();
     AudioPlayerManager.shared().flushSnapshotImmediate();
     AvPlayerController.notifyAppBackground(true);
+    OfflineCacheManager.onAppBackgroundTransition();
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);
   }
 
@@ -349,6 +351,7 @@ export default class EntryAbility extends UIAbility {
     PrefsTelemetryClient.flushIfDirtyOnBackground();
     AudioPlayerManager.shared().flushSnapshotImmediate();
     AvPlayerController.notifyAppBackground(true);
+    OfflineCacheManager.onAppBackgroundTransition();
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);
   }
 
@@ -575,6 +578,13 @@ export default class EntryAbility extends UIAbility {
       return false;
     }
 
+    // 0.2 承接离线缓存后台下载通知点击直达「离线缓存」管理页
+    if (want.parameters !== undefined && want.parameters['balabalaOfflineNav'] === 'hub_offline') {
+      DiagLog.record('CACHE_BG', 'notification tap -> hub_offline');
+      AppStorage.setOrCreate(StorageKeys.OFFLINE_HUB_NAV_REQ, String(Date.now()));
+      return true;
+    }
+
     // 0.5 优先承接 BalaBala 桌面小卡片点击直达意图（不受外部链接开关影响）
     const widgetAction: WidgetRouterAction | null = parseWidgetRouterParamsFromWant(
       want.parameters,
@@ -651,13 +661,15 @@ export default class EntryAbility extends UIAbility {
       if (ev === window.WindowStageEventType.INACTIVE || ev === window.WindowStageEventType.PAUSED) {
         // 失焦/上滑返回桌面瞬间同步校验播放态，若非播放中则立刻解除自动系统画中画，杜绝暂停后桌面短暂弹出模糊浮窗
         AvPlayerController.disarmAutoPiPIfNotPlaying();
-        // 失焦/上滑多任务瞬间提前就绪 AVSession 后台模式与 AUDIO_PLAYBACK 长时任务，抢在系统后台管控前完成报备
+        // 失焦/上滑多任务瞬间提前就绪 AVSession 后台模式与 AUDIO_PLAYBACK / DATA_TRANSFER 长时任务，抢在系统后台管控前完成报备
         AvPlayerController.prewarmBackgroundIfAllowed();
+        OfflineCacheManager.onAppBackgroundTransition();
       } else if (ev === window.WindowStageEventType.HIDDEN) {
         DiagLog.record('APP', 'windowStage HIDDEN');
         PrefsStore.flushRecentSeenImmediate();
         AudioPlayerManager.shared().flushSnapshotImmediate();
         AvPlayerController.notifyAppBackground(true);
+        OfflineCacheManager.onAppBackgroundTransition();
         AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);
       } else if (ev === window.WindowStageEventType.SHOWN ||
         ev === window.WindowStageEventType.ACTIVE ||
@@ -670,6 +682,7 @@ export default class EntryAbility extends UIAbility {
           LocalMpdServer.shared().markNeedsHealthCheck();
           AvPlayerController.notifyAppBackground(false);
           AudioPlayerManager.shared().syncForegroundState();
+          OfflineCacheManager.onAppForeground();
           AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
           AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
         } else {
@@ -940,6 +953,7 @@ export default class EntryAbility extends UIAbility {
     PlayerInstanceHandoff.disposeAll();
     SleepTimerManager.shared().dispose();
     WidgetSyncBridge.dispose();
+    OfflineCacheManager.teardownBackgroundTasks();
     AvPlayerController.teardownBackgroundTasks();
     CarDisplayMonitor.dispose();
     DisplayScale.detach();

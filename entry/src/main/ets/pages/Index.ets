@@ -33,6 +33,9 @@ import { ClipboardLinkDetector, ClipboardProbeResult } from '../common/Clipboard
 import {
   CLIPBOARD_BANNER_AUTO_HIDE_MS,
   CLIPBOARD_LINK_PROMPT_DEFAULT,
+  CLIPBOARD_LINK_PROMPT_SCOPE_DEFAULT,
+  CLIPBOARD_LINK_PROMPT_SCOPE_STRICT,
+  normalizeClipboardLinkPromptScope,
   shouldShowClipboardLinkPrompt
 } from '../common/ClipboardLinkRules';
 import { FloatingBarSpec } from '../common/Chrome';
@@ -254,6 +257,7 @@ struct Index {
   @StorageLink('themeReq') @Watch('onThemeReq') themeReq: string = '';
   @StorageLink('incomingLinkReq') @Watch('onIncomingLink') incomingLinkReq: string = '';
   @StorageLink(StorageKeys.WIDGET_NAV_REQ) @Watch('onWidgetNavReq') widgetNavReq: string = '';
+  @StorageLink(StorageKeys.OFFLINE_HUB_NAV_REQ) @Watch('onOfflineHubNavReq') offlineHubNavReq: string = '';
   @StorageLink('audioPlayerSheetOpen') @Watch('onAudioPlayerSheetOpenChanged') audioPlayerSheetOpen: boolean = false;
   @StorageLink(StorageKeys.AUDIO_MINI_EXPAND_ANIM_ON) audioMiniExpandAnimOn: boolean = AUDIO_MINI_EXPAND_ANIM_DEFAULT;
   @StorageLink(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS) @Watch('onAudioExpandDragProgressChanged') audioExpandDragProgress: number = 0;
@@ -269,6 +273,7 @@ struct Index {
   @StorageLink('videoPreviewCloseTick') @Watch('onVideoPreviewCloseTick') videoPreviewCloseTick: number = 0;
   @StorageLink(StorageKeys.LAUNCH_SPLASH_PREVIEW_TICK) @Watch('onLaunchSplashPreviewTick') launchSplashPreviewTick: number = 0;
   @StorageProp(StorageKeys.CLIPBOARD_LINK_PROMPT) @Watch('onClipboardLinkPromptChanged') clipboardLinkPromptOn: boolean = CLIPBOARD_LINK_PROMPT_DEFAULT;
+  @StorageProp(StorageKeys.CLIPBOARD_LINK_PROMPT_SCOPE) @Watch('onClipboardLinkPromptChanged') clipboardLinkPromptScope: string = CLIPBOARD_LINK_PROMPT_SCOPE_DEFAULT;
   @StorageProp(StorageKeys.IMAGE_SAVE_LOCATION) imageSaveLocation: ImageSaveLocationMode = IMAGE_SAVE_LOCATION_GALLERY;
 
   @State private themeMode: string = THEME_AUTO;
@@ -284,6 +289,7 @@ struct Index {
   @State private clipboardBannerCandidate: string = '';
   @State private clipboardBannerKindLabel: string = '';
   @State private clipboardBannerPreview: string = '';
+  @State private clipboardBannerFromBiliOfficial: boolean = false;
   @State private themeVeilOn: boolean = false;
   @State private themeVeilOpacity: number = 0;
   @State private themeVeilSnap: image.PixelMap | null = null;
@@ -483,6 +489,9 @@ struct Index {
     }
     if (this.navMounted && this.widgetNavReq !== '') {
       this.scheduleConsumeWidgetNav(0);
+    }
+    if (this.navMounted && this.offlineHubNavReq !== '') {
+      this.consumeOfflineHubNav();
     }
     this.scheduleClipboardLinkProbe(280);
     if (SafeArea.isInDarkSurface()) {
@@ -1660,10 +1669,18 @@ struct Index {
     if (this.clipboardBannerPreview !== '') {
       this.clipboardBannerPreview = '';
     }
+    if (this.clipboardBannerFromBiliOfficial) {
+      this.clipboardBannerFromBiliOfficial = false;
+    }
   }
 
   private onClipboardLinkPromptChanged(): void {
     if (!this.clipboardLinkPromptOn) {
+      this.dismissClipboardBanner();
+      return;
+    }
+    if (normalizeClipboardLinkPromptScope(this.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_STRICT &&
+      this.clipboardBannerChangeCount > 0 && this.clipboardBannerCandidate === '' && !this.clipboardBannerFromBiliOfficial) {
       this.dismissClipboardBanner();
     }
   }
@@ -1702,7 +1719,9 @@ struct Index {
       this.bigImgOpen || this.audioPlayerSheetOpen || this.videoPreviewOpen) {
       return;
     }
-    const probe: ClipboardProbeResult = await ClipboardLinkDetector.probeClipboardPrompt();
+    const probe: ClipboardProbeResult = await ClipboardLinkDetector.probeClipboardPrompt(
+      normalizeClipboardLinkPromptScope(cfg.clipboardLinkPromptScope)
+    );
     const foundCount: number = probe.changeCount;
     if (this.pageDisposed || seq !== this.clipboardProbeSeq || foundCount <= 0) {
       return;
@@ -1726,11 +1745,12 @@ struct Index {
     if (!shouldShow) {
       return;
     }
-    // 展示即消费并持久化 changeCount，避免超时自动收起、进出子页或冷重启后对同一条非 B 站链接反复弹窗
+    // 展示即消费并持久化 changeCount，避免超时自动收起、进出子页或冷重启后对同一条链接反复弹窗
     ClipboardLinkDetector.markChangeCountHandled(foundCount);
     this.clipboardBannerCandidate = probe.verifiedMatch !== null ? probe.verifiedMatch.candidate : '';
     this.clipboardBannerKindLabel = probe.verifiedMatch !== null ? probe.verifiedMatch.kindLabel : '';
     this.clipboardBannerPreview = probe.verifiedMatch !== null ? probe.verifiedMatch.preview : '';
+    this.clipboardBannerFromBiliOfficial = probe.fromBiliOfficial === true;
     this.clipboardBannerChangeCount = foundCount;
     if (this.clipboardHideTimer >= 0) {
       clearTimeout(this.clipboardHideTimer);
@@ -1835,6 +1855,27 @@ struct Index {
     if (this.navMounted && this.widgetNavReq !== '') {
       this.scheduleConsumeWidgetNav(0);
     }
+  }
+
+  private onOfflineHubNavReq(): void {
+    if (this.offlineHubNavReq !== '') {
+      this.dismissLaunchSplashImmediately();
+    }
+    if (this.navMounted && this.offlineHubNavReq !== '') {
+      this.consumeOfflineHubNav();
+    }
+  }
+
+  private consumeOfflineHubNav(): void {
+    if (!this.navMounted || this.offlineHubNavReq === '') {
+      return;
+    }
+    this.offlineHubNavReq = '';
+    if (this.bigImgOpen || this.bigImg !== '') {
+      this.closeBigImg();
+    }
+    HeroTransition.clearPendingPlayerSource();
+    this.pushWidgetSubRoute('hub_offline', null);
   }
 
   private scheduleConsumeWidgetNav(delayMs: number): void {
@@ -4419,10 +4460,13 @@ struct Index {
       onOpenVideo: (p: PlayerRouteParam) => {
         this.closeAudioPlayerImmediate();
         HeroTransition.clearPendingPlayerSource();
-        if (p.isLive !== true && p.bvid !== '') {
+        if (p.isBangumi === true && ((p.seasonId ?? 0) > 0 || (p.epId ?? 0) > 0)) {
+          PlayPreloadCache.warmBangumi(p.seasonId ?? 0, p.epId ?? 0, false);
+        } else if (p.isLive !== true && p.bvid !== '') {
           PlayPreloadCache.warmVideo(p.bvid, p.cid);
         }
         p.forcePlayerPage = true;
+        p.forceVideoMode = true;
         pushFreshPlayerRoute(this.stack, p);
       },
       onOpenUpSpace: (up: UpSpaceRouteParam) => {
@@ -4603,6 +4647,9 @@ struct Index {
         }
         if (this.widgetNavReq !== '') {
           this.scheduleConsumeWidgetNav(0);
+        }
+        if (this.offlineHubNavReq !== '') {
+          this.consumeOfflineHubNav();
         }
       })
       .customNavContentTransition((from: NavContentInfo, to: NavContentInfo, operation: NavigationOperation): NavigationAnimatedTransition | undefined => {
@@ -4850,6 +4897,7 @@ struct Index {
           verifiedCandidate: this.clipboardBannerCandidate,
           verifiedKindLabel: this.clipboardBannerKindLabel,
           verifiedPreview: this.clipboardBannerPreview,
+          fromBiliOfficial: this.clipboardBannerFromBiliOfficial,
           onDismiss: () => {
             this.dismissClipboardBanner();
           }

@@ -11,6 +11,7 @@ import {
   BlockedUpEntry,
   HomeFilterProfile
 } from './PrefsStore';
+import { normalizeHomeFilterProfiles } from '../filter/HomeFilterProfileRules';
 import { classifyPrefsFieldDomain, PrefsDomain } from './PrefsDomains';
 
 export interface PrefsResetOptions {
@@ -94,11 +95,7 @@ function cloneUpEntryList(src: BlockedUpEntry[]): BlockedUpEntry[] {
 }
 
 function cloneFilterProfiles(src: HomeFilterProfile[]): HomeFilterProfile[] {
-  try {
-    return JSON.parse(JSON.stringify(src)) as HomeFilterProfile[];
-  } catch (_e) {
-    return [];
-  }
+  return normalizeHomeFilterProfiles(src as Object);
 }
 
 function cloneStringRecord(src: Record<string, string>): Record<string, string> {

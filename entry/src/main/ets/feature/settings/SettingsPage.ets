@@ -3,6 +3,12 @@ import { AppCtx } from '../../common/AppCtx';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ClipboardAuthorizedReadResult, ClipboardLinkDetector } from '../../common/ClipboardLinkDetector';
+import {
+  CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB,
+  CLIPBOARD_LINK_PROMPT_SCOPE_STRICT,
+  ClipboardLinkPromptScope,
+  normalizeClipboardLinkPromptScope
+} from '../../common/ClipboardLinkRules';
 import { FloatingBarSpec } from '../../common/Chrome';
 import {
   EXIT_CONFIRM_DIALOG,
@@ -59,6 +65,11 @@ import {
   OFFLINE_CACHE_SETTING_OPTIONS,
   OfflineCacheSettingOption
 } from '../../core/storage/OfflineCacheQualityRules';
+import { OfflineCacheManager } from '../../core/storage/OfflineCacheManager';
+import {
+  formatBgOfflineDownloadSubtitle,
+  formatBgOfflineDownloadToast
+} from '../../core/storage/OfflineDownloadBgRules';
 import { normalizeWidgetDataSource, widgetDataSourceBadge } from '../../widget/WidgetProtocol';
 import { isContinuousPlayerInfoBox } from '../player/PlayerInfoBoxStylePolicy';
 import {
@@ -843,8 +854,8 @@ export struct SettingsPage {
         )
         this.linkGuideStepRow(
           '2',
-          '复制分享链接或文案切回首页一键直达',
-          '在 QQ / 微信复制链接（支持 b23.tv / bili2233.cn / BV / av / QQ 跳转链接）后切回 BalaBala，首页底部将自动弹出快捷粘贴条，点安全「粘贴」即可直达（搜索框也支持直接粘贴）。'
+          '复制分享链接或文案一键直达',
+          '在官方哔哩哔哩复制链接切回首页将自动弹出快捷粘贴条；从 QQ / 微信 / 浏览器复制的链接可点下方安全「粘贴」或在搜索框直接粘贴（也可按需开启兼容所有网页链接）。'
         )
         this.linkGuideStepRow(
           '3',
@@ -857,37 +868,141 @@ export struct SettingsPage {
       .borderRadius(Tokens.rCard)
       .backgroundColor(this.pal.surface2)
 
-      Row({ space: 10 }) {
-        Column({ space: 2 }) {
-          Text('切回首页自动提示剪贴板链接')
-            .fontSize(Tokens.fsFoot)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.pal.fg)
-            .width('100%')
-          Text('鸿蒙零权限下仅能探测网页链接格式（不含具体域名），点安全粘贴后再本地校验 B 站链接与 BV/av 号，同条仅提示一次')
-            .fontSize(11)
-            .fontColor(this.pal.dim)
-            .lineHeight(15)
-            .width('100%')
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+      Column({ space: 8 }) {
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text('切回首页自动提示剪贴板链接')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.fg)
+              .width('100%')
+            Text(
+              !this.cfg.clipboardLinkPrompt
+                ? '已关闭自动弹窗，仍可随时点击下方安全「粘贴」直达 B 站链接'
+                : (normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB
+                  ? '兼容微信 / QQ / 浏览器链接；鸿蒙零权限无法预读域名，普通网页链接也会单次提示'
+                  : '精准防误弹：零权限下绝不对普通非 B 站网页弹窗，仅本地已授权校验或官方哔哩哔哩来源时提示')
+            )
+              .fontSize(11)
+              .fontColor(this.pal.dim)
+              .lineHeight(15)
+              .width('100%')
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
 
-        Toggle({ type: ToggleType.Switch, isOn: this.cfg.clipboardLinkPrompt })
-          .id('settings_clipboard_link_prompt_toggle')
-          .selectedColor(this.pal.accent)
-          .onChange((v: boolean) => {
-            if (v !== this.cfg.clipboardLinkPrompt) {
-              this.save((c: AppSettings) => { c.clipboardLinkPrompt = v; });
-              Toast.info(v ? '已开启首页剪贴板链接快捷提示' : '已关闭首页剪贴板链接快捷提示');
+          Toggle({ type: ToggleType.Switch, isOn: this.cfg.clipboardLinkPrompt })
+            .id('settings_clipboard_link_prompt_toggle')
+            .selectedColor(this.pal.accent)
+            .onChange((v: boolean) => {
+              if (v !== this.cfg.clipboardLinkPrompt) {
+                this.save((c: AppSettings) => { c.clipboardLinkPrompt = v; });
+                Toast.info(v ? '已开启首页剪贴板链接快捷提示' : '已关闭首页剪贴板链接快捷提示');
+              }
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.cfg.clipboardLinkPrompt) {
+          Row({ space: 8 }) {
+            Row() {
+              Text('精准防误弹（推荐）')
+                .fontSize(11.5)
+                .fontWeight(
+                  normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_STRICT
+                    ? FontWeight.Medium
+                    : FontWeight.Regular
+                )
+                .fontColor(
+                  normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_STRICT
+                    ? this.pal.accentInk
+                    : this.pal.fg
+                )
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
-          })
+            .id('settings_clipboard_scope_strict')
+            .layoutWeight(1)
+            .height(32)
+            .padding({ left: 8, right: 8 })
+            .borderRadius(Tokens.rPill)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(
+              normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_STRICT
+                ? this.pal.accent
+                : this.pal.surface
+            )
+            .border({
+              width: 0.75,
+              color: normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_STRICT
+                ? this.pal.accent
+                : this.pal.line
+            })
+            .onClick(() => {
+              const cur: ClipboardLinkPromptScope = normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope);
+              if (cur !== CLIPBOARD_LINK_PROMPT_SCOPE_STRICT) {
+                Haptics.tap();
+                this.save((c: AppSettings) => {
+                  c.clipboardLinkPromptScope = CLIPBOARD_LINK_PROMPT_SCOPE_STRICT;
+                });
+                Toast.info('已切换为精准防误弹，非 B 站普通网页链接不再弹窗');
+              }
+            })
+
+            Row() {
+              Text('兼容微信 / QQ 网页')
+                .fontSize(11.5)
+                .fontWeight(
+                  normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB
+                    ? FontWeight.Medium
+                    : FontWeight.Regular
+                )
+                .fontColor(
+                  normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB
+                    ? this.pal.accentInk
+                    : this.pal.fg
+                )
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .id('settings_clipboard_scope_all_web')
+            .layoutWeight(1)
+            .height(32)
+            .padding({ left: 8, right: 8 })
+            .borderRadius(Tokens.rPill)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(
+              normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB
+                ? this.pal.accent
+                : this.pal.surface
+            )
+            .border({
+              width: 0.75,
+              color: normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope) === CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB
+                ? this.pal.accent
+                : this.pal.line
+            })
+            .onClick(() => {
+              const cur: ClipboardLinkPromptScope = normalizeClipboardLinkPromptScope(this.cfg.clipboardLinkPromptScope);
+              if (cur !== CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB) {
+                Haptics.tap();
+                this.save((c: AppSettings) => {
+                  c.clipboardLinkPromptScope = CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB;
+                });
+                Toast.info('已切换为兼容所有网页链接（零权限无法预读域名，普通外链会提示一次）');
+              }
+            })
+          }
+          .width('100%')
+        }
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+      .padding({ left: 12, right: 12, top: 9, bottom: 10 })
       .borderRadius(Tokens.rCard)
       .backgroundColor(this.pal.surface2)
-      .alignItems(VerticalAlign.Center)
 
       Row({ space: 10 }) {
         Row({ space: 6 }) {
@@ -1194,6 +1309,22 @@ export struct SettingsPage {
                         onChanged: (v: boolean) => {
                           this.save((c: AppSettings) => { c.openBiliLinks = v; });
                           Toast.info(v ? '已开启外部 B 站链接自动跳转' : '已关闭外部链接自动跳转（点击此项仍可查看引导）');
+                        }
+                      })
+                        .id('settings_search_hit_' + it.id)
+                    } else if (it.id === 'sr_bg_offline_download') {
+                      SettingsSplitToggleRow({
+                        icon: $r('sys.symbol.cloud_and_arrow_down'),
+                        title: '后台离线缓存',
+                        subtitle: formatBgOfflineDownloadSubtitle(this.cfg.bgOfflineDownload),
+                        isOn: this.cfg.bgOfflineDownload,
+                        onTap: () => {
+                          this.openSearchHit(it);
+                        },
+                        onChanged: (v: boolean) => {
+                          this.save((c: AppSettings) => { c.bgOfflineDownload = v; });
+                          OfflineCacheManager.syncBackgroundDownloadSetting(v);
+                          Toast.info(formatBgOfflineDownloadToast(v));
                         }
                       })
                         .id('settings_search_hit_' + it.id)
@@ -2047,7 +2178,7 @@ export struct SettingsPage {
               // 6. 同步与通用
               if (this.anyRowVis([
                 'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card',
-                'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults'
+                'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults'
               ])) {
                 SettingsGroupTitle({
                   label: '同步与通用',
@@ -2165,8 +2296,27 @@ export struct SettingsPage {
                       }
                     })
                   }
-                  if (this.isRowVis('cache_quality')) {
+                  if (this.isRowVis('bg_offline_download')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download'])) {
+                      SettingsDivider()
+                    }
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.cloud_and_arrow_down'),
+                      title: '后台离线缓存',
+                      subtitle: formatBgOfflineDownloadSubtitle(this.cfg.bgOfflineDownload),
+                      isOn: this.cfg.bgOfflineDownload,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.bgOfflineDownload = v; });
+                        OfflineCacheManager.syncBackgroundDownloadSetting(v);
+                        Toast.info(formatBgOfflineDownloadToast(v));
+                      }
+                    })
+                      .id('settings_bg_offline_download_row')
+                  }
+                  if (this.isRowVis('cache_quality')) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -2184,7 +2334,7 @@ export struct SettingsPage {
                       .id('settings_cache_quality_row')
                   }
                   if (this.isRowVis('cache_save_gallery')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -2204,7 +2354,7 @@ export struct SettingsPage {
                       .id('settings_cache_save_gallery_row')
                   }
                   if (this.isRowVis('offline_play_list')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -2222,7 +2372,7 @@ export struct SettingsPage {
                       .id('settings_offline_play_expand_list_row')
                   }
                   if (this.isRowVis('image_save_location')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -2240,7 +2390,7 @@ export struct SettingsPage {
                       .id('settings_image_save_location_row')
                   }
                   if (this.isRowVis('quick_fav')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -2256,7 +2406,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('exit_confirm')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -2274,7 +2424,7 @@ export struct SettingsPage {
                       .id('settings_exit_confirm_row')
                   }
                   if (this.isRowVis('clear_cache')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -2293,7 +2443,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('reset_defaults')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({

@@ -155,8 +155,10 @@ const FILTER_FIELDS: Set<string> = new Set<string>([
 
 const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'bgPlay',
+  'liveBgPlay',
   'autoResumeOnForeground',
   'autoPlayOnEnter',
+  'liveAutoPlayOnEnter',
   'autoPlayWifiOnly',
   'storyAutoVertical',
   'storyAutoAllVideos',
@@ -294,6 +296,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'playerAudioQuickTarget',
   'rememberAudioOnlyMode',
   'autoBgListenOnLeave',
+  'liveAutoBgListenOnLeave',
   'longPressBoostOn',
   'longPressSpeed',
   'longPressDelayMs',
@@ -363,6 +366,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'aiThinkingEffort',
   'aiPromptPresets',
   'wifiOnlyDownload',
+  'bgOfflineDownload',
   'defaultCacheQuality',
   'autoSaveCacheToGallery',
   'offlinePlayExpandList'

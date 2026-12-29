@@ -27,7 +27,12 @@ import {
   CAR_AUTO_LARGE_SCREEN_DEFAULT,
   normalizeCarAutoLargeScreen
 } from '../../common/CarDisplayPolicy';
-import { CLIPBOARD_LINK_PROMPT_DEFAULT } from '../../common/ClipboardLinkRules';
+import {
+  CLIPBOARD_LINK_PROMPT_DEFAULT,
+  CLIPBOARD_LINK_PROMPT_SCOPE_DEFAULT,
+  ClipboardLinkPromptScope,
+  normalizeClipboardLinkPromptScope
+} from '../../common/ClipboardLinkRules';
 import {
   LAUNCH_SPLASH_ICON_FOLLOW,
   normalizeLaunchSplashIconMode
@@ -120,6 +125,14 @@ import {
   normalizeLocalBlacklistSort,
   sanitizeBlockedUpNote
 } from '../filter/LocalBlacklistHelper';
+import {
+  HomeFilterActiveSnapshotLike,
+  HomeFilterProfile,
+  SyncedHomeFilterProfilesResult,
+  normalizeHomeFilterProfiles,
+  resolveValidActiveProfileId,
+  syncActiveHomeFilterProfileInList
+} from '../filter/HomeFilterProfileRules';
 import {
   ALL_MINE_SHORTCUTS,
   DEFAULT_MINE_SHORTCUTS,
@@ -317,6 +330,10 @@ import {
   normalizeAutoSaveCacheToGallery
 } from '../../common/VideoGalleryRules';
 import {
+  BG_OFFLINE_DOWNLOAD_DEFAULT,
+  normalizeBgOfflineDownload
+} from './OfflineDownloadBgRules';
+import {
   IMAGE_SAVE_LOCATION_GALLERY,
   ImageSaveLocationMode,
   normalizeImageSaveLocationMode
@@ -455,6 +472,7 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'incognito',
   'open_bili_links',
   'wifi_download',
+  'bg_offline_download',
   'exit_confirm',
   'clear_cache',
   'reset_defaults',
@@ -471,7 +489,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
   'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download',
-  'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults',
+  'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults',
   'about', 'privacy', 'feedback', 'qq_group'
 ];
 
@@ -599,24 +617,9 @@ const RECENT_SEEN_STORY_TTL_SEC: number = 7 * 24 * 60 * 60;
 const RECENT_SEEN_RCMD_TTL_SEC: number = 24 * 60 * 60;
 const RECENT_WATCHED_TTL_SEC: number = 30 * 24 * 60 * 60;
 
-export interface HomeFilterProfile {
-  id: string;
-  name: string;
-  strictMode: boolean;
-  presetTier: string;
-  minViews: number;
-  minLikeRatePct: number;
-  minDurationSec: number;
-  maxDurationSec: number;
-  maxPubAgeDays: number;
-  onlyUps: string[];
-  blockedKeywords: string[];
-  onlyKeywords: string[];
-  blockedZones: string[];
-  onlyZones: string[];
-}
+export { HomeFilterProfile } from '../filter/HomeFilterProfileRules';
 
-export interface HomeFilterConfig {
+export interface HomeFilterConfig extends HomeFilterActiveSnapshotLike {
   enabled: boolean;
   strictMode: boolean;
   presetTier: string; // 'off' | 'light' | 'sift' | 'strict' | 'custom'
@@ -751,8 +754,10 @@ export interface AppSettings extends DockCustomSnapshot {
 
   // 播放行为与窗口接续
   bgPlay: boolean;
+  liveBgPlay: boolean; // 直播后台播放独立开关（默认开启，旧版升级继承 bgPlay）
   autoResumeOnForeground: boolean; // 未开后台播放时，切后台自动暂停，切回前台自动续播
   autoPlayOnEnter: boolean;
+  liveAutoPlayOnEnter: boolean; // 进入直播间自动播放独立开关（默认开启，旧版升级继承 autoPlayOnEnter）
   autoPlayWifiOnly: boolean; // 仅 Wi-Fi 自动播放（对齐 PiliNara）
   storyAutoVertical: boolean;
   storyAutoAllVideos: boolean; // 点击普通视频无论横竖屏比例均默认进入 Story 竖屏连刷（默认关闭）
@@ -891,6 +896,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerAudioQuickTarget: string; // 'in_player' | 'music_page'（顶栏听音乐快键单击默认行为：页内听视频 / 直达全屏听音乐页）
   rememberAudioOnlyMode: boolean; // 记住「听视频」纯音频状态并在新点播视频自动延续（默认关闭，保留每次恢复画面）
   autoBgListenOnLeave: boolean; // 后台听视频模式：离开详情页或切系统后台自动切音频，返回应用拉起播控，切回前台/点播控恢复视频（默认关闭）
+  liveAutoBgListenOnLeave: boolean; // 后台听直播模式：离开直播间或切系统后台自动切纯音频听直播，返回应用拉起播控，切回前台/点播控恢复画面（默认关闭）
   longPressBoostOn: boolean;
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
   longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
@@ -1043,6 +1049,7 @@ export interface AppSettings extends DockCustomSnapshot {
   // 通用（不含云空间）
   openBiliLinks: boolean;
   clipboardLinkPrompt: boolean; // 切回首页时零权限探测剪贴板链接并展示安全「粘贴直达」悬浮条
+  clipboardLinkPromptScope: ClipboardLinkPromptScope; // 'strict' 精准防误弹（默认，零权限仅放行官方哔哩哔哩来源） | 'all_web' 兼容微信/QQ/浏览器任意网页链接
   wechatShareAppId: string; // 微信开放平台移动应用 AppID（wx 开头 18 位十六进制，留空则走内置或引导使用封面图卡）
   wechatShareStyle: string; // 'webpage_card' (WXWebpageObject 原生带封面链接卡片，默认) | 'poster_image' (WXImageObject 封面海报直发)
   wechatShareScene: string; // 'session' (微信好友会话，默认) | 'timeline' (朋友圈)
@@ -1050,6 +1057,7 @@ export interface AppSettings extends DockCustomSnapshot {
   exitConfirmDialog: boolean; // 兼容旧版字段（与 exitConfirmMode === 'dialog' 同步）
   exitConfirmMode: ExitConfirmMode; // 'dialog' 确认弹框（默认）| 'double_back' 连续两次侧滑退出 | 'direct' 直接退出
   wifiOnlyDownload: boolean;
+  bgOfflineDownload: boolean; // 离线缓存切后台或息屏时通过系统 DATA_TRANSFER 长时任务继续下载（默认开启）
   defaultCacheQuality: number; // 0 跟随播放清晰度 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 74 | 64 | 32 | 16
   autoSaveCacheToGallery: boolean; // 离线缓存完成后自动同步保存至系统图库（默认关闭，保持原有沙箱缓存习惯）
   imageSaveLocation: ImageSaveLocationMode; // 图片与无弹幕截图默认保存位置：'gallery' 系统相册（默认）| 'ask_folder' 每次自选文件夹 | 'download_dir' 下载目录直存
@@ -1205,8 +1213,10 @@ export function defaultAppSettings(): AppSettings {
     homeBgDim: HOME_BG_DIM_DEFAULT,
 
     bgPlay: true,
+    liveBgPlay: true,
     autoResumeOnForeground: true,
     autoPlayOnEnter: true,
+    liveAutoPlayOnEnter: true,
     autoPlayWifiOnly: false,
     storyAutoVertical: true,
     storyAutoAllVideos: false,
@@ -1343,6 +1353,7 @@ export function defaultAppSettings(): AppSettings {
     playerAudioQuickTarget: PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
     rememberAudioOnlyMode: false,
     autoBgListenOnLeave: false,
+    liveAutoBgListenOnLeave: false,
     longPressBoostOn: true,
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
@@ -1486,6 +1497,7 @@ export function defaultAppSettings(): AppSettings {
 
     openBiliLinks: true,
     clipboardLinkPrompt: CLIPBOARD_LINK_PROMPT_DEFAULT,
+    clipboardLinkPromptScope: CLIPBOARD_LINK_PROMPT_SCOPE_DEFAULT,
     wechatShareAppId: '',
     wechatShareStyle: WECHAT_SHARE_STYLE_DEFAULT,
     wechatShareScene: WECHAT_SHARE_SCENE_DEFAULT,
@@ -1493,6 +1505,7 @@ export function defaultAppSettings(): AppSettings {
     exitConfirmDialog: true,
     exitConfirmMode: EXIT_CONFIRM_DIALOG,
     wifiOnlyDownload: true,
+    bgOfflineDownload: BG_OFFLINE_DOWNLOAD_DEFAULT,
     defaultCacheQuality: 0,
     autoSaveCacheToGallery: AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
     imageSaveLocation: IMAGE_SAVE_LOCATION_GALLERY,
@@ -2093,8 +2106,10 @@ export class PrefsStore {
         out.homeBgDim = normalizeHomeBgDim(mergeNum('homeBgDim', def.homeBgDim));
 
         out.bgPlay = mergeBool('bgPlay', def.bgPlay);
+        out.liveBgPlay = mergeBool('liveBgPlay', out.bgPlay);
         out.autoResumeOnForeground = mergeBool('autoResumeOnForeground', def.autoResumeOnForeground);
         out.autoPlayOnEnter = mergeBool('autoPlayOnEnter', def.autoPlayOnEnter);
+        out.liveAutoPlayOnEnter = mergeBool('liveAutoPlayOnEnter', out.autoPlayOnEnter);
         out.autoPlayWifiOnly = mergeBool('autoPlayWifiOnly', def.autoPlayWifiOnly);
         out.storyAutoVertical = mergeBool('storyAutoVertical', def.storyAutoVertical);
         out.storyAutoAllVideos = mergeBool('storyAutoAllVideos', def.storyAutoAllVideos);
@@ -2321,6 +2336,7 @@ export class PrefsStore {
         );
         out.rememberAudioOnlyMode = mergeBool('rememberAudioOnlyMode', def.rememberAudioOnlyMode);
         out.autoBgListenOnLeave = mergeBool('autoBgListenOnLeave', def.autoBgListenOnLeave);
+        out.liveAutoBgListenOnLeave = mergeBool('liveAutoBgListenOnLeave', def.liveAutoBgListenOnLeave);
         out.longPressBoostOn = mergeBool('longPressBoostOn', def.longPressBoostOn);
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
@@ -2522,6 +2538,7 @@ export class PrefsStore {
               }
             }
           }
+          const cleanSavedProfiles: HomeFilterProfile[] = normalizeHomeFilterProfiles(fObj.savedProfiles as Object);
           out.homeFilter = {
             enabled: typeof fObj.enabled === 'boolean' ? fObj.enabled : fd.enabled,
             strictMode: typeof fObj.strictMode === 'boolean' ? fObj.strictMode : fd.strictMode,
@@ -2544,8 +2561,8 @@ export class PrefsStore {
             applyToSearch: typeof fObj.applyToSearch === 'boolean' ? fObj.applyToSearch : fd.applyToSearch,
             blockChargeOnly: typeof fObj.blockChargeOnly === 'boolean' ? fObj.blockChargeOnly : fd.blockChargeOnly,
             exemptFollowedUps: typeof fObj.exemptFollowedUps === 'boolean' ? fObj.exemptFollowedUps : fd.exemptFollowedUps,
-            activeProfileId: typeof fObj.activeProfileId === 'string' ? fObj.activeProfileId : '',
-            savedProfiles: Array.isArray(fObj.savedProfiles) ? fObj.savedProfiles : []
+            activeProfileId: resolveValidActiveProfileId(fObj.activeProfileId as Object, cleanSavedProfiles),
+            savedProfiles: cleanSavedProfiles
           };
         }
 
@@ -2757,6 +2774,9 @@ export class PrefsStore {
 
         out.openBiliLinks = mergeBool('openBiliLinks', def.openBiliLinks);
         out.clipboardLinkPrompt = mergeBool('clipboardLinkPrompt', def.clipboardLinkPrompt);
+        out.clipboardLinkPromptScope = normalizeClipboardLinkPromptScope(
+          mergeStr('clipboardLinkPromptScope', def.clipboardLinkPromptScope)
+        );
         out.wechatShareAppId = mergeStr('wechatShareAppId', def.wechatShareAppId).trim();
         out.wechatShareStyle = normalizeWechatShareStyle(mergeStr('wechatShareStyle', def.wechatShareStyle));
         out.wechatShareScene = normalizeWechatShareScene(mergeStr('wechatShareScene', def.wechatShareScene));
@@ -2767,6 +2787,9 @@ export class PrefsStore {
         out.exitConfirmMode = normalizeExitConfirmMode(rawExitModeStr, out.exitConfirmDialog);
         out.exitConfirmDialog = out.exitConfirmMode === EXIT_CONFIRM_DIALOG;
         out.wifiOnlyDownload = mergeBool('wifiOnlyDownload', def.wifiOnlyDownload);
+        out.bgOfflineDownload = normalizeBgOfflineDownload(
+          mergeBool('bgOfflineDownload', def.bgOfflineDownload)
+        );
         const rawCacheQn: number = Math.floor(mergeNum('defaultCacheQuality', def.defaultCacheQuality));
         out.defaultCacheQuality = (rawCacheQn === 127 || rawCacheQn === 126 || rawCacheQn === 125 ||
           rawCacheQn === 120 || rawCacheQn === 116 || rawCacheQn === 112 || rawCacheQn === 80 ||
@@ -3178,7 +3201,17 @@ export class PrefsStore {
       ? saveCacheQn
       : 0;
     next.carAutoLargeScreen = normalizeCarAutoLargeScreen(next.carAutoLargeScreen);
+    next.bgOfflineDownload = normalizeBgOfflineDownload(next.bgOfflineDownload);
     next.offlinePlayExpandList = normalizeOfflinePlayExpandList(next.offlinePlayExpandList);
+    next.clipboardLinkPromptScope = normalizeClipboardLinkPromptScope(next.clipboardLinkPromptScope);
+    if (next.homeFilter !== undefined && next.homeFilter !== null) {
+      const cleanProfiles: HomeFilterProfile[] = normalizeHomeFilterProfiles(next.homeFilter.savedProfiles as Object);
+      next.homeFilter.savedProfiles = cleanProfiles;
+      next.homeFilter.activeProfileId = resolveValidActiveProfileId(
+        next.homeFilter.activeProfileId as Object,
+        cleanProfiles
+      );
+    }
     next.commentFoldLines = normalizeCommentFoldLines(next.commentFoldLines);
     next.commentSubPreviewCount = normalizeCommentSubPreviewCount(next.commentSubPreviewCount);
     next.commentCardSpacing = normalizeCommentCardSpacing(next.commentCardSpacing);
@@ -3293,6 +3326,17 @@ export class PrefsStore {
       return;
     }
     s.autoSaveCacheToGallery = next;
+    PrefsStore.saveSettings(s);
+  }
+
+  static setBgOfflineDownload(enabled: boolean): void {
+    const next: boolean = normalizeBgOfflineDownload(enabled);
+    const s: AppSettings = PrefsStore.settings();
+    if (s.bgOfflineDownload === next) {
+      AppStorage.setOrCreate(StorageKeys.BG_OFFLINE_DOWNLOAD, next);
+      return;
+    }
+    s.bgOfflineDownload = next;
     PrefsStore.saveSettings(s);
   }
 
@@ -3590,10 +3634,18 @@ export class PrefsStore {
       normalizeAutoSaveCacheToGallery(cfg.autoSaveCacheToGallery)
     );
     AppStorage.setOrCreate(
+      StorageKeys.BG_OFFLINE_DOWNLOAD,
+      normalizeBgOfflineDownload(cfg.bgOfflineDownload)
+    );
+    AppStorage.setOrCreate(
       StorageKeys.OFFLINE_PLAY_EXPAND_LIST,
       normalizeOfflinePlayExpandList(cfg.offlinePlayExpandList)
     );
     AppStorage.setOrCreate(StorageKeys.CLIPBOARD_LINK_PROMPT, cfg.clipboardLinkPrompt);
+    AppStorage.setOrCreate(
+      StorageKeys.CLIPBOARD_LINK_PROMPT_SCOPE,
+      normalizeClipboardLinkPromptScope(cfg.clipboardLinkPromptScope)
+    );
     AppStorage.setOrCreate(StorageKeys.WIDGET_DATA_SOURCE, normalizeWidgetDataSource(cfg.widgetDataSource));
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
@@ -3619,6 +3671,9 @@ export class PrefsStore {
     );
     AppStorage.setOrCreate(StorageKeys.REMEMBER_AUDIO_ONLY_MODE, cfg.rememberAudioOnlyMode);
     AppStorage.setOrCreate(StorageKeys.AUTO_BG_LISTEN_ON_LEAVE, cfg.autoBgListenOnLeave);
+    AppStorage.setOrCreate(StorageKeys.LIVE_BG_PLAY, cfg.liveBgPlay);
+    AppStorage.setOrCreate(StorageKeys.LIVE_AUTO_PLAY_ON_ENTER, cfg.liveAutoPlayOnEnter);
+    AppStorage.setOrCreate(StorageKeys.LIVE_AUTO_BG_LISTEN_ON_LEAVE, cfg.liveAutoBgListenOnLeave);
     AppStorage.setOrCreate(
       StorageKeys.PLAYER_SUB_ROUTE_PLAY_MODE,
       normalizePlayerSubRoutePlayMode(cfg.playerSubRoutePlayMode)
@@ -4832,6 +4887,9 @@ export class PrefsStore {
       }
     }
     cfg.homeFilter.blockedZones.push(clean);
+    const synced: SyncedHomeFilterProfilesResult = syncActiveHomeFilterProfileInList(cfg.homeFilter);
+    cfg.homeFilter.activeProfileId = synced.activeProfileId;
+    cfg.homeFilter.savedProfiles = synced.savedProfiles;
     PrefsStore.saveSettings(cfg);
     return true;
   }

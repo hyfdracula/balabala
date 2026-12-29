@@ -591,14 +591,15 @@ export function resolveAudioMiniBarTapAction(videoReturnMode: boolean): AudioMin
   return videoReturnMode ? 'open_video' : 'open_music_sheet';
 }
 
-/** 迷你音频播控条副标题：在视频后台听模式下明确提示播放/暂停状态与一键返回视频 */
+/** 迷你音频播控条副标题：在视频/直播后台听模式下明确提示播放/暂停状态与一键返回画面 */
 export function formatAudioMiniBarSubtitle(
   errorMsg: string,
   buffering: boolean,
   artist: string,
   qualityLabel: string,
   videoReturnMode: boolean,
-  playing: boolean
+  playing: boolean,
+  isLive: boolean = false
 ): string {
   if (errorMsg !== '') {
     return errorMsg;
@@ -608,6 +609,9 @@ export function formatAudioMiniBarSubtitle(
   }
   const safeArtist: string = artist !== '' ? artist : 'BalaBala 音频';
   if (videoReturnMode) {
+    if (isLive) {
+      return (playing ? '听直播中 · 点此回直播' : '已暂停 · 点此回直播') + ' · ' + safeArtist;
+    }
     return (playing ? '听视频中 · 点此回视频' : '已暂停 · 点此回视频') + ' · ' + safeArtist;
   }
   return safeArtist + ' · ' + qualityLabel;

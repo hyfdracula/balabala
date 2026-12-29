@@ -1955,6 +1955,7 @@ export struct InAppPipOverlay {
         }
       }
       const ctrl: AvPlayerController = adopted.ctrl;
+      ctrl.setLiveStreamMode(isLive);
       this.avCtrl = ctrl;
       this.handoffBundle = adopted.bundle;
       if (ctrl.hasLiveOrTransitioningPiP()) {
@@ -2018,6 +2019,7 @@ export struct InAppPipOverlay {
       return;
     }
     const ctrl: AvPlayerController = new AvPlayerController(this.buildPipCallbacks(seq, isLive));
+    ctrl.setLiveStreamMode(isLive);
     this.avCtrl = ctrl;
     this.bindAvPipStateListener(ctrl, seq);
     await ctrl.init(liveInitSid);

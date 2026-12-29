@@ -15,10 +15,10 @@ import {
   AppSettings,
   BlockedUpEntry,
   HomeFilterConfig,
-  HomeFilterProfile,
   PrefsStore,
   defaultHomeFilterConfig
 } from '../../core/storage/PrefsStore';
+import { HomeFilterProfileSheet } from './HomeFilterProfileSheet';
 import { BlockedUpsManageSheet } from './LocalBlacklistSheet';
 import { SettingsAiSummaryPage, SettingsAsrPage } from './SettingsAiSummaryPage';
 import { SettingsBlacklistPage } from './SettingsBlacklistPage';
@@ -163,7 +163,7 @@ export struct SettingsHomeFilterPage {
   @State private sheetSearchOpen: boolean = false;
   @State private sheetSearchQuery: string = '';
   @State private tagDraft: string = '';
-  @State private profileNameDraft: string = '';
+  @State private profileSheetOpenSeq: number = 0;
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
@@ -285,9 +285,11 @@ export struct SettingsHomeFilterPage {
     }
   }
 
-  private commit(next: HomeFilterConfig): void {
+  private commit(next: HomeFilterConfig, syncActiveProfile: boolean = true): void {
     const s: AppSettings = PrefsStore.settings();
-    s.homeFilter = HomeFilterEngine.cloneConfig(next);
+    s.homeFilter = syncActiveProfile
+      ? HomeFilterEngine.syncActiveProfile(next)
+      : HomeFilterEngine.cloneConfig(next);
     PrefsStore.saveSettings(s);
     this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     this.filter = HomeFilterEngine.cloneConfig(s.homeFilter);
@@ -299,7 +301,9 @@ export struct SettingsHomeFilterPage {
     this.tagDraft = '';
     this.sheetSearchOpen = false;
     this.sheetSearchQuery = '';
-    this.profileNameDraft = '';
+    if (k === 'pickProfile' || k === 'newProfile') {
+      this.profileSheetOpenSeq += 1;
+    }
     this.sheetOpen = true;
   }
 
@@ -547,37 +551,6 @@ export struct SettingsHomeFilterPage {
     return '未启用';
   }
 
-  private saveNewProfile(): void {
-    const name: string = this.profileNameDraft.trim();
-    if (name === '') {
-      Toast.info('请输入方案名称');
-      return;
-    }
-    const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
-    const prof: HomeFilterProfile = {
-      id: 'fp_' + Date.now(),
-      name: name,
-      strictMode: next.strictMode,
-      presetTier: next.presetTier,
-      minViews: next.minViews,
-      minLikeRatePct: next.minLikeRatePct,
-      minDurationSec: next.minDurationSec,
-      maxDurationSec: next.maxDurationSec,
-      maxPubAgeDays: next.maxPubAgeDays,
-      onlyUps: next.onlyUps.slice(),
-      blockedKeywords: next.blockedKeywords.slice(),
-      onlyKeywords: next.onlyKeywords.slice(),
-      blockedZones: next.blockedZones.slice(),
-      onlyZones: next.onlyZones.slice()
-    };
-    next.savedProfiles.push(prof);
-    next.activeProfileId = prof.id;
-    this.commit(next);
-    this.sheetOpen = false;
-    Haptics.success();
-    Toast.ok('已保存筛选方案「' + name + '」');
-  }
-
   @Builder
   filterSheet() {
     if (this.sheetKind === 'tier') {
@@ -652,94 +625,17 @@ export struct SettingsHomeFilterPage {
           this.sheetOpen = false;
         }
       })
-    } else if (this.sheetKind === 'newProfile') {
-      Column({ space: 12 }) {
-        Text('新建筛选方案')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .width('100%')
-        Text('将当前阈值、关键词与分区规则保存为一个可随时一键切换的方案：')
-          .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
-          .width('100%')
-        TextInput({ text: this.profileNameDraft, placeholder: '例如：下饭长视频 / 科技严选' })
-          .width('100%')
-          .height(42)
-          .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
-          .padding({ left: 12, right: 12 })
-          .onChange((v: string) => { this.profileNameDraft = v; })
-        Text('保存方案')
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.accentInk)
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .padding({ top: 11, bottom: 11 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
-          .onClick(() => { this.saveNewProfile(); })
-      }
-      .width('100%')
-      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
-    } else if (this.sheetKind === 'pickProfile') {
-      Column({ space: 10 }) {
-        Text('启用方案')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .width('100%')
-
-        if (this.filter.savedProfiles.length === 0) {
-          Text('暂未保存筛选方案，可先配置规则后点击「新建方案」保存。')
-            .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.dim2)
-            .padding({ top: 14, bottom: 14 })
-        } else {
-          ForEach(this.filter.savedProfiles, (p: HomeFilterProfile, idx: number) => {
-            Row({ space: 10 }) {
-              Column({ space: 2 }) {
-                Text(p.name)
-                  .fontSize(Tokens.fsBody)
-                  .fontWeight(this.filter.activeProfileId === p.id ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(this.filter.activeProfileId === p.id ? Tokens.accent : Tokens.fg)
-                Text('档位：' + HomeFilterEngine.tierLabel(p.presetTier) + ' · 关键词 ' + (p.blockedKeywords.length + p.onlyKeywords.length) + ' 条')
-                  .fontSize(11)
-                  .fontColor(Tokens.dim2)
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              SymbolGlyph($r('sys.symbol.trash'))
-                .fontSize(15)
-                .fontColor([Tokens.dim2])
-                .padding(6)
-                .onClick(() => {
-                  const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
-                  n.savedProfiles.splice(idx, 1);
-                  if (n.activeProfileId === p.id) {
-                    n.activeProfileId = '';
-                  }
-                  this.commit(n);
-                })
-            }
-            .width('100%')
-            .padding({ left: 14, right: 10, top: 10, bottom: 10 })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(this.filter.activeProfileId === p.id ? Tokens.accentSoft : Tokens.surface2)
-            .onClick(() => {
-              this.commit(HomeFilterEngine.applyProfile(this.filter, p));
-              this.sheetOpen = false;
-              Toast.ok('已启用筛选方案「' + p.name + '」');
-            })
-          }, (p: HomeFilterProfile) => p.id)
+    } else if (this.sheetKind === 'newProfile' || this.sheetKind === 'pickProfile') {
+      HomeFilterProfileSheet({
+        initialMode: this.sheetKind === 'newProfile' ? 'create' : 'pick',
+        openSeq: this.profileSheetOpenSeq,
+        onCommitFilter: (next: HomeFilterConfig) => {
+          this.commit(next, false);
+        },
+        onClose: () => {
+          this.sheetOpen = false;
         }
-      }
-      .width('100%')
-      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+      })
     } else if (this.sheetKind === 'blockedUps') {
       BlockedUpsManageSheet({
         onChanged: () => {
@@ -1481,11 +1377,13 @@ export struct SettingsHomeFilterPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.bookmark'),
                 title: '启用方案',
+                subtitle: '支持一键切换、编辑方案规则与管理已保存方案',
                 valueText: this.activeProfileLabel(),
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_profile', 940),
                 onTap: () => { this.openSheet('pickProfile'); }
               })
+              .id('home_filter_pick_profile_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.plus_bookmark'),
@@ -1494,6 +1392,7 @@ export struct SettingsHomeFilterPage {
                 cardDelay: this.cardDelayOf('c_profile', 940),
                 onTap: () => { this.openSheet('newProfile'); }
               })
+              .id('home_filter_new_profile_row')
             }
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))

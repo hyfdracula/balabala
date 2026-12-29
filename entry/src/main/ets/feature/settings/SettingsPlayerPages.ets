@@ -187,6 +187,11 @@ import {
   formatPlayerHideStatusBarSubtitle,
   formatPlayerHideStatusBarToast
 } from '../player/PlayerStatusBarPolicy';
+import {
+  formatLiveAutoPlaySettingsSubtitle,
+  formatLiveBgListenSettingsSubtitle,
+  formatLiveBgPlaySettingsSubtitle
+} from '../live/LiveBgListenRules';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { formatCenterSwipeFsShortLabel } from './SettingsSearchRules';
@@ -624,6 +629,7 @@ export struct SettingsPlayerPage {
   private opWallSeq: number = 0;
   private anchorScrolled: boolean = false;
   private behaviorCardY: number = -1;
+  private liveBehaviorRowY: number = -1;
   private showControlsOnAutoPlayRowY: number = -1;
   private storyAutoVerticalRowY: number = -1;
   private storyAutoAllRowY: number = -1;
@@ -844,7 +850,9 @@ export struct SettingsPlayerPage {
       return;
     }
     let rowY: number = -1;
-    if (this.anchorId === 'show_controls_on_auto_play' && this.showControlsOnAutoPlayRowY >= 0) {
+    if (this.anchorId === 'live_behavior' && this.liveBehaviorRowY >= 0) {
+      rowY = this.liveBehaviorRowY;
+    } else if (this.anchorId === 'show_controls_on_auto_play' && this.showControlsOnAutoPlayRowY >= 0) {
       rowY = this.showControlsOnAutoPlayRowY;
     } else if (this.anchorId === 'story_auto_vertical' && this.storyAutoVerticalRowY >= 0) {
       rowY = this.storyAutoVerticalRowY;
@@ -3175,6 +3183,7 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.headphones'),
                 title: '后台播放',
+                subtitle: '视频、番剧与竖屏连刷切至后台时继续播放（直播在下方「直播后台播放」独立控制）',
                 isOn: this.cfg.bgPlay,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3187,11 +3196,15 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.play_arrow_triangle_2_circlepath'),
                 title: '切回前台自动续播',
-                subtitle: this.cfg.bgPlay
-                  ? '已开启后台播放；关闭后台播放后，退后台自动暂停、切回前台自动续播'
-                  : '未开启后台播放时，切后台自动暂停，切回前台自动恢复播放',
+                subtitle: (this.cfg.bgPlay && this.cfg.liveBgPlay)
+                  ? '视频与直播均已开启后台播放；任一关闭后，退后台自动暂停、切回前台按此开关自动续播'
+                  : (this.cfg.bgPlay
+                    ? '直播已关闭后台播放，切回前台时按此开关决定直播是否自动续播'
+                    : (this.cfg.liveBgPlay
+                      ? '视频已关闭后台播放，切回前台时按此开关决定视频是否自动续播'
+                      : '未开启后台播放时，切后台自动暂停，切回前台自动恢复播放')),
                 isOn: this.cfg.autoResumeOnForeground,
-                disabled: this.cfg.bgPlay,
+                disabled: this.cfg.bgPlay && this.cfg.liveBgPlay,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => {
@@ -3207,13 +3220,18 @@ export struct SettingsPlayerPage {
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => {
-                  const hasBgListen: boolean = v && this.cfg.autoBgListenOnLeave;
+                  const hasVodBgListen: boolean = v && this.cfg.autoBgListenOnLeave;
+                  const hasLiveBgListen: boolean = v && this.cfg.liveAutoBgListenOnLeave;
                   this.save((c: AppSettings) => { c.autoSystemPipOnBackground = v; });
                   if (!v) {
                     AvPlayerController.disarmAnyAutoPiPNow();
                     AvPlayerController.syncBackgroundPlaySetting();
-                  } else if (hasBgListen) {
+                  } else if (hasVodBgListen && hasLiveBgListen) {
+                    Toast.info('已开启退后台自动画中画：视频优先画中画并支持息屏转听视频，直播因开启后台听直播将优先纯音频续听');
+                  } else if (hasVodBgListen) {
                     Toast.info('已开启退后台自动画中画：上滑优先画中画，息屏或系统未允许时自动转后台听视频');
+                  } else if (hasLiveBgListen) {
+                    Toast.info('已开启退后台自动画中画：视频生效；直播因已开启「后台听直播模式」将优先纯音频续听');
                   }
                 }
               })
@@ -3297,13 +3315,66 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.play_circle_fill'),
                 title: '进入视频页自动播放',
-                subtitle: '关闭后进入视频、番剧、离线缓存或直播间默认停留在封面，单击播放画面任意处即可开始播放',
+                subtitle: '关闭后进入视频、番剧或离线缓存默认停留在封面，单击播放画面任意处即可开始播放（直播间在下方独立控制）',
                 isOn: this.cfg.autoPlayOnEnter,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayOnEnter = v; }); }
               })
                 .id('settings_player_auto_play_on_enter')
+              SettingsDivider()
+              Column() {
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.dot_radiowaves_left_and_right'),
+                  title: '进入直播间自动播放',
+                  subtitle: formatLiveAutoPlaySettingsSubtitle(),
+                  isOn: this.cfg.liveAutoPlayOnEnter,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.liveAutoPlayOnEnter = v; }); }
+                })
+                  .id('settings_player_live_auto_play_on_enter')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.dot_radiowaves_left_and_right'),
+                  title: '直播后台播放',
+                  subtitle: formatLiveBgPlaySettingsSubtitle(this.cfg.liveBgPlay),
+                  isOn: this.cfg.liveBgPlay,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.liveBgPlay = v; });
+                    AvPlayerController.syncBackgroundPlaySetting();
+                  }
+                })
+                  .id('settings_player_live_bg_play')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.headphones'),
+                  title: '后台听直播模式',
+                  subtitle: formatLiveBgListenSettingsSubtitle(this.cfg.liveBgPlay, this.cfg.autoSystemPipOnBackground),
+                  isOn: this.cfg.liveAutoBgListenOnLeave,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.liveAutoBgListenOnLeave = v; });
+                    AvPlayerController.syncBackgroundPlaySetting();
+                    if (v && this.cfg.autoSystemPipOnBackground) {
+                      Toast.info('已开启后台听直播模式：直播退后台将优先切入纯音频听直播（不影响视频自动系统画中画）');
+                    }
+                  }
+                })
+                  .id('settings_player_live_auto_bg_listen')
+              }
+              .width('100%')
+              .backgroundColor(this.highlightAnchor === 'live_behavior' ? Tokens.accentSoft : Color.Transparent)
+              .onAreaChange((_o: Area, n: Area) => {
+                const rowY: number = Number(n.position.y);
+                if (Number.isFinite(rowY) && rowY >= 0) {
+                  this.liveBehaviorRowY = rowY;
+                  this.tryScrollStoryQuickSwipeAnchor();
+                }
+              })
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.uiwindow_split_2x1_fill'),

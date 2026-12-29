@@ -82,7 +82,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、竖屏模式（Story 连刷）、后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、车机大屏流转、直播音量增强、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、竖屏模式（Story 连刷）、后台播放、直播独立自动/后台播放与后台听直播、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、车机大屏流转、直播音量增强、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕显示位置与区域、避让顶栏、样式外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/进度与亮度震感/长按倍速、双指放大进退全屏与画面缩放、Story 单击纯净与两侧亮音、智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -120,6 +120,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 微信 / 浏览器 / 系统分享唤起引导与首页剪贴板直达' },
       { id: 'wechat_share_card', title: '微信链接分享卡片', subtitle: '微信开放平台 AppID 配置、带封面缩略图链接卡片与系统分享限制说明' },
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
+      { id: 'bg_offline_download', title: '后台离线缓存', subtitle: '切后台或息屏时通过系统数据传输任务继续缓存并在通知栏显示进度' },
       { id: 'cache_quality', title: '默认缓存清晰度' },
       { id: 'cache_save_gallery', title: '缓存后自动保存到图库', subtitle: '离线缓存视频完成后同步保存至系统图库，方便发送和分享' },
       { id: 'offline_play_list', title: '离线播放下方展开全部离线视频', subtitle: '播放离线缓存时下方直接展开全部离线列表自由切换，视频详情页从三点菜单进入' },
@@ -440,10 +441,10 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_behavior',
-    title: '播放行为（后台播放 / 仅音频听音乐 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / 竖屏模式 Story 连刷 / 省流）',
-    simpleTitle: '播放设置（竖屏模式 / 后台播放 / 仅音频听音乐 / 自动播放 / 倍速）',
+    title: '播放行为（后台播放 / 直播独立自动与后台播放 / 后台听视频与直播 / 仅音频 / 自动画中画 / 自动播放 / 倍速 / 竖屏模式）',
+    simpleTitle: '播放设置（竖屏模式 / 后台播放 / 直播独立开关 / 仅音频听音乐 / 自动播放 / 倍速）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',
-    keywords: '播放 后台 后台播放 仅音频 纯音频 听视频 听音乐 转听音乐 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 直播画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 竖屏模式 关闭竖屏 关闭竖屏模式 竖屏连刷 自动竖屏 所有视频 不限比例 无论比例 横屏进Story 默认进Story 沉浸刷 连刷 普通播放页 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 列表循环 顺序播放 顺序连播 倒序连播 随机连播 播完暂停 播完循环模式 合集连播 分P连播 自动连播 不感兴趣 切下一个 立即切换 负反馈 重置倍速 跳过片头 番剧',
+    keywords: '播放 后台 后台播放 直播后台播放 直播自动播放 后台听直播 听直播 直播独立开关 仅音频 纯音频 听视频 听音乐 转听音乐 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 直播画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 竖屏模式 关闭竖屏 关闭竖屏模式 竖屏连刷 自动竖屏 所有视频 不限比例 无论比例 横屏进Story 默认进Story 沉浸刷 连刷 普通播放页 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 列表循环 顺序播放 顺序连播 倒序连播 随机连播 播完暂停 播完循环模式 合集连播 分P连播 自动连播 不感兴趣 切下一个 立即切换 负反馈 重置倍速 跳过片头 番剧',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'behavior',
@@ -518,6 +519,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'behavior',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_live_playback_behavior',
+    title: '直播独立播放开关（进入直播间自动播放 / 直播后台播放 / 后台听直播模式）',
+    simpleTitle: '直播独立开关（直播自动播放 / 直播后台播放 / 后台听直播）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '直播 直播间 直播自动播放 进入直播间自动播放 直播后台播放 直播后台 直播退后台 后台听直播 后台听直播模式 听直播 离页听直播 返回听直播 独立开关 直播开关 播控续听 恢复直播画面 纯音频直播 息屏听直播',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'live_behavior',
     basic: true,
     simpleId: 'play_settings'
   },
@@ -1606,7 +1619,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_home_filter',
     title: '全站屏蔽与首页筛选（质量档位 / 播放量赞率 / 充电专属 / 分区与方案）',
     subtitle: '过滤与屏蔽 → 全站屏蔽与首页筛选',
-    keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 质量档位 播放数 赞率 时长 严格模式 正则 充电专属 分区 关键词 白名单 方案 不感兴趣 热门 排行榜 相关推荐',
+    keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 质量档位 播放数 赞率 时长 严格模式 正则 充电专属 分区 关键词 白名单 方案 启用方案 编辑方案 包含词 仅看词 排除词 不感兴趣 热门 排行榜 相关推荐',
     group: '过滤与屏蔽',
     route: 'settings_home_filter',
     anchorId: 'filter_master',
@@ -1728,13 +1741,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_download_cache',
-    title: '下载与缓存（仅 Wi-Fi 下载 / 默认缓存清晰度 / 缓存后自动保存到图库 / 清除缓存）',
+    title: '下载与缓存（仅 Wi-Fi 下载 / 后台离线缓存 / 默认缓存清晰度 / 缓存后自动保存到图库 / 清除缓存）',
     subtitle: '同步与通用 → 下载与缓存',
-    keywords: '下载 WiFi 仅WiFi 缓存 缓存清晰度 缓存画质 默认缓存清晰度 跟随清晰度 跟随播放 4K 8K HDR 杜比视界 1080P60 1080P+ 离线 图库 相册 保存到图库 分享 发送 导出 清除缓存 清理空间',
+    keywords: '下载 WiFi 仅WiFi 后台下载 息屏下载 锁屏下载 后台缓存 缓存 缓存清晰度 缓存画质 默认缓存清晰度 跟随清晰度 跟随播放 4K 8K HDR 杜比视界 1080P60 1080P+ 离线 图库 相册 保存到图库 分享 发送 导出 清除缓存 清理空间',
     group: '同步与通用',
     route: '__general_group__',
     basic: true,
     simpleId: 'wifi_download'
+  },
+  {
+    id: 'sr_bg_offline_download',
+    title: '后台离线缓存（切后台或息屏时继续下载并显示通知栏进度）',
+    simpleTitle: '后台离线缓存（切后台 / 息屏继续下载）',
+    subtitle: '同步与通用 → 后台离线缓存',
+    keywords: '后台下载 后台缓存 息屏下载 锁屏下载 息屏缓存 常亮 离线缓存 后台 通知栏 进度条 实况窗 数据传输',
+    group: '同步与通用',
+    route: '__general_group__',
+    basic: true,
+    simpleId: 'bg_offline_download'
   },
   {
     id: 'sr_cache_save_gallery',
@@ -1773,7 +1797,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_links_fav',
     title: '用 BalaBala 打开哔哩哔哩链接（QQ / 微信唤起引导、默认应用说明与首页剪贴板粘贴直达）',
     subtitle: '同步与通用 → 用 BalaBala 打开哔哩哔哩链接',
-    keywords: '微信 wechat QQ qq 分享卡片 卡片 链接 跳转 唤起 打开链接 哔哩哔哩 默认应用 默认打开 b23.tv bili2233.cn d.bilibili.com bilibili.com Deep Linking App Linking 系统分享 剪贴板 粘贴 粘贴直达 自动提示 复制链接 外部链接 本地格式检测 BV av 普通网页',
+    keywords: '微信 wechat QQ qq 分享卡片 卡片 链接 跳转 唤起 打开链接 哔哩哔哩 默认应用 默认打开 b23.tv bili2233.cn d.bilibili.com bilibili.com Deep Linking App Linking 系统分享 剪贴板 粘贴 粘贴直达 自动提示 复制链接 外部链接 本地格式检测 BV av 普通网页 精准防误弹 非B站链接 误弹 兼容网页',
     group: '同步与通用',
     route: '__link_guide__',
     basic: true,

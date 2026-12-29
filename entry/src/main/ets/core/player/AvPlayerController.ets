@@ -18,6 +18,10 @@ import {
   playerResolveControllerCanPlayInBackground,
   playerShouldFallbackPipTimeoutToBgListen
 } from '../../feature/player/PlayerAudioModeRules';
+import {
+  liveResolveEffectiveAutoBgListen,
+  liveResolveEffectiveBgPlay
+} from '../../feature/live/LiveBgListenRules';
 import { shouldRebindPipControllerForCustomUi } from '../danmaku/PipDanmakuRules';
 import { shouldCancelOrphanDashSession } from '../../feature/player/PlayerHistorySwitchPolicy';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
@@ -315,11 +319,12 @@ export class AvPlayerController implements SystemMediaHost {
     void AvPlayerController.acquireBackgroundTask(false);
   }
 
-  /** 设置页切换「后台播放」开关时立即同步当前活跃播放器的 AVSession 后台模式与长时任务 */
+  /** 设置页切换「后台播放 / 直播后台播放 / 后台听」开关时立即同步当前活跃播放器的 AVSession 后台模式与长时任务 */
   static syncBackgroundPlaySetting(): void {
     const owner: AvPlayerController | null = AvPlayerController.activeOwner;
     if (owner === null || owner.disposed || !owner.avSessionEnabled) {
-      if (!PrefsStore.settings().bgPlay) {
+      const cfgNow: AppSettings = PrefsStore.settings();
+      if (!cfgNow.bgPlay && !cfgNow.liveBgPlay) {
         AvPlayerController.releaseBackgroundTask(true);
       }
       return;
@@ -841,6 +846,48 @@ export class AvPlayerController implements SystemMediaHost {
 
   isAudioOnlyActive(): boolean {
     return this.audioOnlyActive;
+  }
+
+  /** 同步表面级纯音频模式（如直播间手动/自动「听直播」卸载视频画面但复用原流保活），确保后台播放仲裁、锁屏续播与 AVSession 行为一致 */
+  setAudioOnlyActive(active: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    const next: boolean = active === true;
+    if (this.audioOnlyActive === next) {
+      return;
+    }
+    this.audioOnlyActive = next;
+    if (next) {
+      this.disarmAutoPiPNow(true);
+    }
+    if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
+      void this.syncAvSessionBackgroundMode();
+    }
+  }
+
+  /** 后台纯音频切回前景有画面时：若需自动续播但新 Surface 尚未就绪，标记待恢复以便 XComponent.onLoad 到位后立即续播 */
+  markPendingSurfaceRestoreIfNeeded(wantAutoPlay: boolean): void {
+    if (this.disposed || !wantAutoPlay) {
+      return;
+    }
+    const st: string = this.getState();
+    if (st !== 'playing' && this.hasRecoverableSource()) {
+      this.needsForegroundRecover = true;
+    }
+  }
+
+  /** 预先标记当前控制器归属直播流，避免首帧拉流尚未落定前进入后台时误读点播开关 */
+  setLiveStreamMode(isLive: boolean): void {
+    this.liveStreamMode = isLive === true;
+  }
+
+  getLiveCandidates(): string[] {
+    return this.liveCandidates.slice();
+  }
+
+  hasLiveMediaSource(): boolean {
+    return this.liveCandidates.length > 0 || this.hasRecoverableSource();
   }
 
   /** 设置控制器后台播放授权策略（default / bg_listen_managed / strict_bg_play） */
@@ -2089,7 +2136,7 @@ export class AvPlayerController implements SystemMediaHost {
     }
   }
 
-  /** 当前控制器是否允许在退后台/息屏期间继续播放（统一由纯规则仲裁：画中画/后台播放/后台听视频模式/手动纯音频） */
+  /** 当前控制器是否允许在退后台/息屏期间继续播放（按流类型分流：直播走 liveBgPlay/liveAutoBgListenOnLeave，点播走 bgPlay/autoBgListenOnLeave） */
   canPlayInBackground(): boolean {
     const cfg: AppSettings = PrefsStore.settings();
     return playerResolveControllerCanPlayInBackground({
@@ -2097,8 +2144,12 @@ export class AvPlayerController implements SystemMediaHost {
       audioOnlyActive: this.audioOnlyActive,
       pipActive: this.pipActive,
       autoPiPArmed: this.isAutoPiPArmed(),
-      bgPlayEnabled: cfg.bgPlay,
-      autoBgListenOnLeave: cfg.autoBgListenOnLeave
+      bgPlayEnabled: liveResolveEffectiveBgPlay(this.liveStreamMode, cfg.bgPlay, cfg.liveBgPlay),
+      autoBgListenOnLeave: liveResolveEffectiveAutoBgListen(
+        this.liveStreamMode,
+        cfg.autoBgListenOnLeave,
+        cfg.liveAutoBgListenOnLeave
+      )
     });
   }
 
@@ -2177,11 +2228,13 @@ export class AvPlayerController implements SystemMediaHost {
     const st: string = this.getState();
     this.wasPlayingBeforeBg = !this.userPausedIntent &&
       (st === 'playing' || (this.autoPlayNextPrepare && (st === 'initialized' || st === 'prepared')));
-    // 仅依靠自动系统画中画（未开启纯音频后台播放）时：若系统侧画中画开关关闭或息屏未实际拉起浮窗，900ms 后自动兜底暂停避免后台偷跑声音
+    // 仅依靠自动系统画中画（未开启对应类型后台播放）时：若系统侧画中画开关关闭或息屏未实际拉起浮窗，900ms 后自动兜底降级或暂停避免后台偷跑声音
+    const enterCfg: AppSettings = PrefsStore.settings();
+    const enterBgPlay: boolean = liveResolveEffectiveBgPlay(this.liveStreamMode, enterCfg.bgPlay, enterCfg.liveBgPlay);
     if (this.wasPlayingBeforeBg &&
       this.isAutoPiPArmed() &&
       !this.pipActive &&
-      !PrefsStore.settings().bgPlay &&
+      !enterBgPlay &&
       !this.audioOnlyActive &&
       !this.remoteCastActive) {
       const snapEpoch: number = this.bgEpoch;
@@ -2191,11 +2244,17 @@ export class AvPlayerController implements SystemMediaHost {
           return;
         }
         const curCfg: AppSettings = PrefsStore.settings();
-        if (!this.pipActive && !curCfg.bgPlay && !this.audioOnlyActive && !this.remoteCastActive) {
+        const curBgPlay: boolean = liveResolveEffectiveBgPlay(this.liveStreamMode, curCfg.bgPlay, curCfg.liveBgPlay);
+        const curAutoBgListen: boolean = liveResolveEffectiveAutoBgListen(
+          this.liveStreamMode,
+          curCfg.autoBgListenOnLeave,
+          curCfg.liveAutoBgListenOnLeave
+        );
+        if (!this.pipActive && !curBgPlay && !this.audioOnlyActive && !this.remoteCastActive) {
           if (playerShouldFallbackPipTimeoutToBgListen(
-            curCfg.autoBgListenOnLeave,
+            curAutoBgListen,
             this.pipActive,
-            curCfg.bgPlay,
+            curBgPlay,
             this.audioOnlyActive,
             this.remoteCastActive
           ) && this.pipAutoFallbackListener !== null && this.pipAutoFallbackListener()) {
@@ -6720,13 +6779,14 @@ export class AvPlayerController implements SystemMediaHost {
             if (this.userPausedIntent || this.getState() !== 'playing') {
               this.disarmAutoPiPNow(true);
             }
+            const pipStopCfg: AppSettings = PrefsStore.settings();
             if (shouldPausePlaybackOnSystemPipStopped({
               appInBackground: AvPlayerController.appInBackground,
               wasRestoring: wasRestoring,
               stoppedByApp: wasStoppingByApp,
               state: state,
               reason: rText,
-              bgPlayEnabled: PrefsStore.settings().bgPlay,
+              bgPlayEnabled: liveResolveEffectiveBgPlay(this.liveStreamMode, pipStopCfg.bgPlay, pipStopCfg.liveBgPlay),
               audioOnlyActive: this.audioOnlyActive,
               remoteCastActive: this.remoteCastActive
             })) {

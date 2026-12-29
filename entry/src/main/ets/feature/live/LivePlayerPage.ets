@@ -116,6 +116,9 @@ import {
 import { LiveGiftSentNotice } from '../../core/live/LiveGiftProtocol';
 import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { LiveFsGiftButton, LiveGiftSheetView } from './LiveGiftSheet';
+import { LiveBgListenController } from './LiveBgListenController';
+import { liveResolveBgPlayPolicy } from './LiveBgListenRules';
+import { AV_BG_PLAY_POLICY_DEFAULT } from '../player/PlayerAudioModeRules';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, resolveEffectiveVideoAspectMode, VideoRenderBox } from '../../core/player/AvPlayerController';
 import {
@@ -691,6 +694,69 @@ export struct LivePlayerPage {
       this.volCtrl.scheduleWarmup(delayMs);
     },
     openInAppMiniWindow: (customToast: string): Promise<void> => this.openInAppMiniWindow(customToast)
+  });
+  private readonly bgListenCtrl: LiveBgListenController = new LiveBgListenController({
+    getAvCtrl: (): AvPlayerController | null => this.avCtrl,
+    isPageDisposed: (): boolean => this.pageDisposed,
+    isPopCommitted: (): boolean => this.popCommitted,
+    isExitingToMiniWindow: (): boolean => this.exitingToMiniWindow,
+    isAppBackgrounded: (): boolean => this.appInBackground || AvPlayerController.isAppInBackground(),
+    isAudioOnlyMode: (): boolean => this.audioOnlyMode,
+    isSystemPipInFlight: (): boolean => this.isSystemPipInFlight(),
+    isRemoteCasting: (): boolean => this.castState.protocol !== 'none',
+    isUiPlaying: (): boolean => this.isPlaying,
+    isAwaitingManualStart: (): boolean => this.awaitingManualStart,
+    isFirstFrameReady: (): boolean => this.firstFrameReady,
+    getPlayError: (): string => this.playError,
+    getRoomId: (): number => this.currentRoomId(),
+    getRoomTitle: (): string => this.resolvedRoomTitle(),
+    getRoomCover: (): string => this.resolvedRoomCover(),
+    getAnchorName: (): string => this.resolvedAnchorName(),
+    getAnchorMid: (): number => this.resolvedAnchorMid(),
+    getAnchorFace: (): string => this.resolvedAnchorFace(),
+    getAreaName: (): string => this.liveAreaName,
+    onApplyAutoAudioOnly: (enabled: boolean, _wantAutoPlayOnRestore: boolean): void => {
+      this.audioOnlyMode = enabled;
+      this.syncAvCtrlBgPlayPolicy();
+      this.syncColorDisplayState();
+      this.colorHost.setPausedIfActive(enabled || this.appInBackground);
+      if (enabled) {
+        SafeArea.leaveWideGamut(this.wideGamutToken);
+        SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      } else {
+        this.syncKeepScreenOn(true);
+      }
+      this.pipCtrl.syncDanmakuConfig();
+      this.syncAutoSystemPiP();
+    },
+    silenceCurrentPlayerForHandoff: (clearToHome: boolean): void => {
+      this.popCommitted = true;
+      this.livePopDeferTeardown = !clearToHome;
+      this.livePopCleanupDone = false;
+      this.pageActive = false;
+      this.pipCtrl.cancelPendingTimers();
+      this.resetTransientGestureState();
+      this.volCtrl.unmountPanel();
+      SafeArea.stopGravityRotationWatch(this.playerOrientToken);
+      if (this.avCtrl !== null && !this.avCtrl.isDisposed()) {
+        this.avCtrl.setPipAutoFallbackListener(null);
+        this.avCtrl.silenceAndPauseNow(true, true, false);
+      }
+      void this.pipCtrl.teardownForExit(clearToHome ? 'live_handoff_home' : 'live_handoff_back');
+    },
+    onCommitLeaveForAudioHandoff: (clearToHome: boolean, _preserveLandscape: boolean): void => {
+      if (clearToHome) {
+        AppStorage.setOrCreate('shellTab', 0);
+        AppStorage.setOrCreate('dockHidden', false);
+        if (this.stack.size() > 1) {
+          this.stack.clear(true);
+        } else {
+          this.stack.pop();
+        }
+        return;
+      }
+      this.stack.pop();
+    }
   });
   private castUnsub: (() => void) | null = null;
 
@@ -1448,6 +1514,7 @@ export struct LivePlayerPage {
     }
     this.colorHost.resetFailuresIfPrefChanged(cfg.sdrFullColorMode);
     this.syncColorDisplayState();
+    this.syncAvCtrlBgPlayPolicy();
     this.syncAutoSystemPiP();
     const nextBoostMode: string = normalizeLiveAudioBoostMode(cfg.liveAudioBoostMode);
     if (this.liveAudioBoostMode !== nextBoostMode) {
@@ -1457,12 +1524,60 @@ export struct LivePlayerPage {
     this.volCtrl.ensureWarmIfEligible();
   }
 
+  private syncAvCtrlBgPlayPolicy(): void {
+    if (this.avCtrl === null || this.avCtrl.isDisposed()) {
+      return;
+    }
+    this.avCtrl.setBackgroundPlayPolicy(liveResolveBgPlayPolicy(
+      this.audioOnlyMode,
+      this.bgListenCtrl.isSystemBgActive()
+    ));
+  }
+
+  private bindLivePipAutoFallback(ctrl: AvPlayerController | null): void {
+    if (ctrl === null) {
+      return;
+    }
+    ctrl.setPipAutoFallbackListener((): boolean => {
+      if (this.pageDisposed || this.popCommitted || this.exitingToMiniWindow || !this.pageActive) {
+        return false;
+      }
+      return this.bgListenCtrl.enterSystemBackground(true);
+    });
+  }
+
+  private setLiveAudioOnlyMode(enabled: boolean, showToast: boolean = true): void {
+    this.bgListenCtrl.reset();
+    this.audioOnlyMode = enabled;
+    if (enabled && this.avCtrl !== null && this.avCtrl.hasLiveOrTransitioningPiP()) {
+      void this.avCtrl.teardownPiPForExit('live_audio_only');
+    }
+    if (this.avCtrl !== null && !this.avCtrl.isDisposed()) {
+      this.avCtrl.setAudioOnlyActive(enabled);
+      this.syncAvCtrlBgPlayPolicy();
+      void this.avCtrl.enableBackgroundAudio(enabled);
+    }
+    this.syncColorDisplayState();
+    this.syncKeepScreenOn(false);
+    this.pipCtrl.syncDanmakuConfig();
+    this.syncAutoSystemPiP();
+    if (showToast) {
+      Toast.playerInfo(enabled ? '已切至听直播模式' : '已恢复直播画面');
+    }
+  }
+
   private onAppBgStateChange(): void {
     this.syncKeepScreenOn(!this.appInBackground);
     this.syncGravitySensorWatch();
     if (this.appInBackground) {
       this.volCtrl.unmountPanel();
+      if (this.pageActive && !this.pageDisposed && !this.popCommitted && !this.exitingToMiniWindow) {
+        this.bgListenCtrl.enterSystemBackground();
+      }
     } else if (this.pageActive && !this.pageDisposed && !this.popCommitted) {
+      if (this.bgListenCtrl.isSystemBgActive()) {
+        this.bgListenCtrl.restoreVideoOnForegroundIfNeeded();
+      }
       this.volCtrl.scheduleWarmup(220);
     }
   }
@@ -1543,6 +1658,7 @@ export struct LivePlayerPage {
     this.resetTransientGestureState();
     this.ensureLiveWsAliveOnResume();
     refreshSystemAiHdrOnForeground(PrefsStore.settings().sdrFullColorMode);
+    this.bgListenCtrl.restoreVideoOnForegroundIfNeeded();
     this.syncColorDisplayState();
     const fgPipAction: SystemPipForegroundAction = this.pipCtrl.onForegroundResume();
     if (this.avCtrl !== null) {
@@ -2496,13 +2612,15 @@ export struct LivePlayerPage {
       onDuration: (_durMs: number) => {},
       onBuffering: (buf: boolean) => {
         if (!this.pageDisposed) {
-          this.isBuffering = buf;
+          this.isBuffering = buf && !this.awaitingManualStart;
           this.syncKeepScreenOn();
         }
       },
       onFirstFrame: () => {
         if (!this.pageDisposed) {
-          this.awaitingManualStart = false;
+          if (this.isPlaying) {
+            this.awaitingManualStart = false;
+          }
           this.firstFrameReady = true;
           this.isBuffering = false;
         }
@@ -2625,11 +2743,15 @@ export struct LivePlayerPage {
     if (this.avCtrl !== null) {
       const old: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
+      old.setPipAutoFallbackListener(null);
       void old.release();
     }
     const fresh: AvPlayerController = new AvPlayerController(this.buildPlayerCallbacks());
+    fresh.setLiveStreamMode(true);
     this.avCtrl = fresh;
+    this.syncAvCtrlBgPlayPolicy();
     this.pipCtrl.bindAvCtrl(fresh);
+    this.bindLivePipAutoFallback(fresh);
     this.volCtrl.syncNewAvCtrl(fresh);
     const sid: string = this.queryLiveSurfaceId();
     if (sid !== '') {
@@ -2892,8 +3014,11 @@ export struct LivePlayerPage {
       if (adoptedHandoff !== null) {
         this.awaitingManualStart = false;
         this.avCtrl = adoptedHandoff.ctrl;
+        this.avCtrl.setLiveStreamMode(true);
+        this.syncAvCtrlBgPlayPolicy();
         this.avCtrl.rebindCallbacks(this.buildPlayerCallbacks());
         this.pipCtrl.bindAvCtrl(this.avCtrl);
+        this.bindLivePipAutoFallback(this.avCtrl);
         this.avCtrl.syncLiveAudioBoostFromPrefs();
         this.liveLoudnessGainDb = this.avCtrl.getActiveLoudnessGainDb();
         const sid: string = this.queryLiveSurfaceId();
@@ -2931,8 +3056,8 @@ export struct LivePlayerPage {
         adoptedLive: false,
         adoptedIsPlaying: false,
         forceAutoPlay: forceAutoPlay,
-        autoPlayOnEnter: liveStartCfg.autoPlayOnEnter,
-        autoPlayWifiOnly: liveStartCfg.autoPlayWifiOnly,
+        autoPlayOnEnter: liveStartCfg.liveAutoPlayOnEnter,
+        autoPlayWifiOnly: false,
         isCellular: false,
         isOffline: false,
         isBangumi: false,
@@ -2943,7 +3068,7 @@ export struct LivePlayerPage {
       });
       this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(liveStartPred, false);
       this.ensureAvCtrl();
-      this.isBuffering = true;
+      this.isBuffering = !this.awaitingManualStart;
       this.firstFrameReady = false;
       this.avCtrl?.abortCurrentLoad();
     }
@@ -3049,10 +3174,13 @@ export struct LivePlayerPage {
       this.avCtrl.setMetadata(this.resolvedRoomTitle(), this.resolvedAnchorName(), this.resolvedRoomCover(), 0);
       const allowLiveAutoPlay: boolean = forceAutoPlay ||
         this.manualStartRequestedSeq === seq ||
-        PrefsStore.settings().autoPlayOnEnter;
+        PrefsStore.settings().liveAutoPlayOnEnter;
       this.awaitingManualStart = shouldAwaitManualStartOnResolvedLoad(allowLiveAutoPlay, false, false, this.playError);
-      if (!allowLiveAutoPlay && !this.controlsVisible) {
-        this.controlsVisible = true;
+      if (!allowLiveAutoPlay) {
+        this.isBuffering = false;
+        if (!this.controlsVisible) {
+          this.controlsVisible = true;
+        }
       }
       await this.avCtrl.loadLiveStream(urls, allowLiveAutoPlay, forceRebuild);
     }
@@ -3840,6 +3968,7 @@ export struct LivePlayerPage {
     this.exitingToMiniWindow = true;
     this.popCommitted = true;
     this.pageActive = false;
+    this.bgListenCtrl.reset();
     this.pipCtrl.cancelPendingTimers();
     this.resetTransientGestureState();
     this.volCtrl.unmountPanel();
@@ -3868,6 +3997,7 @@ export struct LivePlayerPage {
     if (this.avCtrl !== null) {
       this.avCtrl.setPipStateListener(null);
       this.avCtrl.setPipVisibilityListener(null);
+      this.avCtrl.setPipAutoFallbackListener(null);
       await this.avCtrl.teardownPiPForExit('live_open_inapp_pip');
       this.pipCtrl.markExited();
       if (this.pageDisposed) {
@@ -3878,6 +4008,7 @@ export struct LivePlayerPage {
     if (!this.audioOnlyMode && this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
       handoffCtrl = this.avCtrl;
       this.avCtrl = null;
+      handoffCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_DEFAULT);
       this.volCtrl.prepareAvCtrlForPipHandoff(handoffCtrl);
       handoffCtrl.detachCallbacks();
     } else if (this.avCtrl !== null) {
@@ -3958,6 +4089,9 @@ export struct LivePlayerPage {
         fromStoryLandscapeFs: false
       });
       if (fsBackAction === 'pop_preserve_landscape') {
+        if (this.bgListenCtrl.tryHandoffOnLeave(false, true)) {
+          return true;
+        }
         this.popCommitted = true;
         this.livePopDeferTeardown = true;
         this.livePopCleanupDone = false;
@@ -3970,6 +4104,9 @@ export struct LivePlayerPage {
         return true;
       }
       this.toggleFullscreen(false);
+      return true;
+    }
+    if (this.bgListenCtrl.tryHandoffOnLeave(false, false)) {
       return true;
     }
     this.popCommitted = true;
@@ -4005,6 +4142,9 @@ export struct LivePlayerPage {
       this.screenLocked = false;
       void SafeArea.setFullscreenPlayer(false, false, false, false);
     }
+    if (this.bgListenCtrl.tryHandoffOnLeave(true, false)) {
+      return;
+    }
     this.popCommitted = true;
     this.pageActive = false;
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
@@ -4034,6 +4174,7 @@ export struct LivePlayerPage {
       this.avCtrl = null;
       ctrl.setPipStateListener(null);
       ctrl.setPipVisibilityListener(null);
+      ctrl.setPipAutoFallbackListener(null);
       if (!ctrl.isDisposed()) {
         ctrl.silenceAndPauseNow(true);
       }
@@ -4062,6 +4203,7 @@ export struct LivePlayerPage {
   }
 
   private teardownLiveResources(): void {
+    this.bgListenCtrl.reset();
     this.pipCtrl.resetForDispose();
     this.dmHitBridge.setMirror(null);
     this.clearPendingFullscreenTimers();
@@ -4099,6 +4241,7 @@ export struct LivePlayerPage {
       this.avCtrl = null;
       ctrl.setPipStateListener(null);
       ctrl.setPipVisibilityListener(null);
+      ctrl.setPipAutoFallbackListener(null);
       if (!ctrl.isDisposed()) {
         ctrl.silenceAndPauseNow(true);
       }
@@ -4326,12 +4469,13 @@ export struct LivePlayerPage {
     if (!this.navPushTransitionActive) {
       this.volCtrl.scheduleWarmup(260);
     }
+    const forceAutoPlayFromBgListen: boolean = this.param.fromBgListen === true && this.param.bgListenWasPlaying === true;
     const livePred: PlayerSessionAutoPlayPrediction = predictPlayerSessionAutoPlay({
       adoptedLive: false,
       adoptedIsPlaying: false,
-      forceAutoPlay: false,
-      autoPlayOnEnter: cfg.autoPlayOnEnter,
-      autoPlayWifiOnly: cfg.autoPlayWifiOnly,
+      forceAutoPlay: forceAutoPlayFromBgListen,
+      autoPlayOnEnter: cfg.liveAutoPlayOnEnter,
+      autoPlayWifiOnly: false,
       isCellular: false,
       isOffline: false,
       isBangumi: false,
@@ -4351,7 +4495,7 @@ export struct LivePlayerPage {
     }
     const rid: number = this.currentRoomId();
     if (rid > 0) {
-      void this.startLivePlayback(rid, false, false);
+      void this.startLivePlayback(rid, false, false, forceAutoPlayFromBgListen);
     }
   }
 
@@ -4734,18 +4878,7 @@ export struct LivePlayerPage {
         Haptics.tap();
         this.moreSheetOpen = false;
         this.resetTransientGestureState();
-        this.audioOnlyMode = !this.audioOnlyMode;
-        if (this.audioOnlyMode && this.avCtrl !== null && this.avCtrl.hasLiveOrTransitioningPiP()) {
-          void this.avCtrl.teardownPiPForExit('live_audio_only');
-        }
-        this.syncColorDisplayState();
-        this.syncKeepScreenOn(false);
-        if (this.avCtrl !== null) {
-          void this.avCtrl.enableBackgroundAudio(this.audioOnlyMode);
-        }
-        this.pipCtrl.syncDanmakuConfig();
-        this.syncAutoSystemPiP();
-        Toast.playerInfo(this.audioOnlyMode ? '已切至听直播模式' : '已恢复直播画面');
+        this.setLiveAudioOnlyMode(!this.audioOnlyMode, true);
       },
       onToggleMirror: () => {
         Haptics.tick();
@@ -5395,14 +5528,7 @@ export struct LivePlayerPage {
                     .borderRadius(Tokens.rPill)
                     .backgroundColor('#26FFFFFF')
                     .onClick(() => {
-                      this.audioOnlyMode = false;
-                      this.syncColorDisplayState();
-                      this.syncKeepScreenOn(false);
-                      if (this.avCtrl !== null) {
-                        void this.avCtrl.enableBackgroundAudio(false);
-                      }
-                      this.pipCtrl.syncDanmakuConfig();
-                      this.syncAutoSystemPiP();
+                      this.setLiveAudioOnlyMode(false, false);
                     })
                 }
                 .width('100%')
@@ -6413,6 +6539,7 @@ export struct LivePlayerPage {
         InAppPipManager.close();
       }
       this.ensureLiveWsAliveOnResume();
+      this.bgListenCtrl.restoreVideoOnForegroundIfNeeded();
       if (this.avCtrl !== null) {
         this.queryLiveSurfaceId();
         const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
@@ -6484,6 +6611,7 @@ export struct LivePlayerPage {
         SafeArea.leaveWideGamut(this.wideGamutToken);
         this.syncKeepScreenOn(false);
         this.syncFsStatusTimer();
+        this.bgListenCtrl.enterSystemBackground();
         if (!this.pipCtrl.isEnteringPip() && this.avCtrl !== null && AvPlayerController.isActiveOrSessionOwner(this.avCtrl)) {
           if (this.avCtrl.canPlayInBackground() || this.castState.protocol !== 'none') {
             this.avCtrl.prepareForBackgroundPlay();

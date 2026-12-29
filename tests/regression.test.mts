@@ -19,6 +19,27 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  BG_OFFLINE_DOWNLOAD_DEFAULT,
+  buildOfflineDownloadLiveViewPayload,
+  computeOverallOfflineDownloadProgress,
+  filterContinuousTasksForChannel,
+  formatBgOfflineDownloadSubtitle,
+  formatBgOfflineDownloadToast,
+  formatOfflineQueueBgBadge,
+  matchesBgTaskChannel,
+  normalizeBgOfflineDownload,
+  OFFLINE_BG_PROGRESS_HEARTBEAT_MS,
+  OFFLINE_BG_PROGRESS_MIN_INTERVAL_MS,
+  OFFLINE_LIVE_VIEW_TEMPLATE_NAME,
+  OFFLINE_LIVE_VIEW_TYPE_CODE_DATA_TRANSFER,
+  resolveBgTaskStopStrategy,
+  resolveContinuousTaskEventTarget,
+  shouldAcquireDataTransferForDownload,
+  shouldPublishDownloadProgressUpdate,
+  shouldReacquireDataTransferOnBackgroundTransition,
+  shouldSuppressOfflineUiTick
+} from '../entry/src/main/ets/core/storage/OfflineDownloadBgRules.ets';
+import {
   collectNewlyTouchedPrefKeys,
   computeDiffSafePrefKeys,
   computePrefsTelemetryFingerprint,
@@ -1111,6 +1132,9 @@ import {
 import {
   CLIPBOARD_BANNER_AUTO_HIDE_MS,
   CLIPBOARD_LINK_PROMPT_DEFAULT,
+  CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB,
+  CLIPBOARD_LINK_PROMPT_SCOPE_DEFAULT,
+  CLIPBOARD_LINK_PROMPT_SCOPE_STRICT,
   evaluateZeroPermClipboardMeta,
   extractClipboardBiliCandidate,
   formatClipboardBiliKindLabel,
@@ -1119,6 +1143,7 @@ import {
   isSelfClipboardDataSource,
   matchClipboardBiliTarget,
   matchLocalBiliFormat,
+  normalizeClipboardLinkPromptScope,
   resolveClipboardBannerBottomVp,
   shouldShowClipboardLinkPrompt
 } from '../entry/src/main/ets/common/ClipboardLinkRules.ets';
@@ -2152,6 +2177,22 @@ import {
   matchFilterPattern,
   parseBlockedUpInput
 } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
+import {
+  addRuleItemsToProfileList,
+  applyTierPresetToProfile,
+  cloneHomeFilterProfile,
+  formatHomeFilterProfilePreview,
+  formatHomeFilterProfileStatsLine,
+  formatHomeFilterProfileThresholdLine,
+  normalizeHomeFilterProfile,
+  normalizeHomeFilterProfiles,
+  parseProfileQuickRuleInputs,
+  removeRuleItemFromProfileList,
+  resolveProfileSheetScrollMaxHeightVp,
+  resolveValidActiveProfileId,
+  summarizeHomeFilterProfile,
+  syncActiveHomeFilterProfileInList
+} from '../entry/src/main/ets/core/filter/HomeFilterProfileRules.ets';
 import { avToBv, bvToAv } from '../entry/src/main/ets/core/net/Md5.ets';
 import { NetUtil } from '../entry/src/main/ets/core/net/NetUtil.ets';
 import {
@@ -2634,6 +2675,19 @@ import {
   resolveAudioMiniBarTapAction,
   storyBuildAudioHandoffQueue
 } from '../entry/src/main/ets/feature/player/PlayerAudioModeRules.ets';
+import {
+  formatLiveAutoPlaySettingsSubtitle,
+  formatLiveBgListenSettingsSubtitle,
+  formatLiveBgPlaySettingsSubtitle,
+  liveBuildAudioHandoffCard,
+  liveResolveAutoBgListenOnForeground,
+  liveResolveAutoBgListenOnLeave,
+  liveResolveAutoBgListenOnSystemBg,
+  liveResolveBgPlayPolicy,
+  liveResolveEffectiveAutoBgListen,
+  liveResolveEffectiveBgPlay,
+  liveShouldArmAutoSystemPip
+} from '../entry/src/main/ets/feature/live/LiveBgListenRules.ets';
 import {
   normalizeVolumeSlideSensitivity,
   playerCanMountPlayerDirectionShortcuts,
@@ -62568,10 +62622,30 @@ describe('Suite 333: Clipboard Smart Local Format Detection, Zero-Perm Meta Filt
       hasHttpUrlPattern: true,
       hasUrlPattern: true,
       hasEmailPattern: false,
-      httpUrlPatternSupported: true
+      httpUrlPatternSupported: true,
+      promptScope: CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB
     };
     assert.equal(evaluateZeroPermClipboardMeta(baseMeta).allowPrompt, true);
     assert.equal(evaluateZeroPermClipboardMeta(baseMeta).reason, 'http_url');
+
+    // Default strict scope suppresses unverified external HTTP URLs (#798)
+    const strictDefaultRes = evaluateZeroPermClipboardMeta({
+      hasData: true,
+      isRemoteData: false,
+      changeCount: 15,
+      lastHandledChangeCount: 14,
+      dataSource: 'com.tencent.wechat',
+      runtimeBundleName: 'com.balabala.app',
+      hasPlainText: true,
+      hasUriType: false,
+      hasHttpUrlPattern: true,
+      hasUrlPattern: true,
+      hasEmailPattern: false,
+      httpUrlPatternSupported: true
+    });
+    assert.equal(strictDefaultRes.allowPrompt, false);
+    assert.equal(strictDefaultRes.markHandled, true);
+    assert.equal(strictDefaultRes.reason, 'unverified_external_source');
 
     // HTTP_URL still allowed even if share description also contains an email
     assert.equal(
@@ -62690,7 +62764,7 @@ describe('Suite 333: Clipboard Smart Local Format Detection, Zero-Perm Meta Filt
     assert.equal(detectorSrc.includes('PrefsStore.setClipboardHandledChangeCount('), true);
 
     const indexSrc = srcMap.get('Index.ets')!;
-    assert.equal(indexSrc.includes('ClipboardLinkDetector.probeClipboardPrompt()'), true);
+    assert.equal(indexSrc.includes('ClipboardLinkDetector.probeClipboardPrompt('), true);
     assert.equal(indexSrc.includes('ClipboardLinkDetector.markChangeCountHandled(foundCount);'), true);
     assert.equal(indexSrc.includes('ClipboardLinkDetector.markChangeCountHandled(this.clipboardBannerChangeCount);'), true);
     assert.equal(indexSrc.includes('verifiedCandidate: this.clipboardBannerCandidate'), true);
@@ -62703,7 +62777,7 @@ describe('Suite 333: Clipboard Smart Local Format Detection, Zero-Perm Meta Filt
 
     const settingsSrc = srcMap.get('SettingsPage.ets')!;
     assert.equal(settingsSrc.includes('ClipboardLinkDetector.readAuthorizedMatch()'), true);
-    assert.equal(settingsSrc.includes('同条仅提示一次'), true);
+    assert.equal(settingsSrc.includes('精准防误弹'), true);
 
     const regGuide = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_links_fav');
     assert.ok(regGuide !== undefined);
@@ -69394,5 +69468,1267 @@ describe('Suite 369: Cross-issue synthesis, SSOT sub-channel labels, Settings cl
     assert.equal(srZonePin!.route, 'settings_home_feed');
     assert.equal(srZonePin!.anchorId, 'home_zone_pinned');
     assert.ok(matchSettingsSearchRank(srZonePin!, '常用分区置顶') > 0);
+  });
+});
+
+// ============================================================================
+// Suite 370: Background Offline Cache Download (DATA_TRANSFER + Multi-Task Isolation) (#791)
+// ============================================================================
+describe('Suite 370: Background Offline Cache Download (DATA_TRANSFER + Multi-Task Isolation) (#791)', () => {
+  it('isolates audioPlayback and dataTransfer continuous task filtering, event routing and stop strategy', () => {
+    assert.equal(BG_OFFLINE_DOWNLOAD_DEFAULT, true);
+    assert.equal(normalizeBgOfflineDownload(undefined), true);
+    assert.equal(normalizeBgOfflineDownload(true), true);
+    assert.equal(normalizeBgOfflineDownload(false), false);
+    assert.ok(formatBgOfflineDownloadSubtitle(true).includes('切后台或息屏'));
+    assert.ok(formatBgOfflineDownloadSubtitle(false).includes('前台'));
+    assert.ok(formatBgOfflineDownloadToast(true).includes('后台离线缓存'));
+    assert.ok(formatBgOfflineDownloadToast(false).includes('关闭'));
+    assert.ok(formatOfflineQueueBgBadge(true, true).includes('息屏'));
+    assert.ok(formatOfflineQueueBgBadge(true, false).includes('后台'));
+    assert.ok(formatOfflineQueueBgBadge(false, false).includes('开启后台下载'));
+
+    assert.equal(matchesBgTaskChannel(['audioPlayback'], 'audio'), true);
+    assert.equal(matchesBgTaskChannel(['audioPlayback'], 'data_transfer'), false);
+    assert.equal(matchesBgTaskChannel(['dataTransfer'], 'data_transfer'), true);
+    assert.equal(matchesBgTaskChannel(['dataTransfer'], 'audio'), false);
+    assert.equal(matchesBgTaskChannel(['DATA_TRANSFER'], 'data_transfer'), true);
+    assert.equal(matchesBgTaskChannel(['AUDIO_PLAYBACK'], 'audio'), true);
+    assert.equal(matchesBgTaskChannel(['1'], 'data_transfer'), true);
+    assert.equal(matchesBgTaskChannel(['2'], 'audio'), true);
+    assert.equal(matchesBgTaskChannel([], 'audio'), false);
+
+    const mixedTasks = [
+      { continuousTaskId: 101, notificationId: 1001, backgroundModes: ['audioPlayback'], suspendState: false },
+      { continuousTaskId: 202, notificationId: 2002, backgroundModes: ['dataTransfer'], suspendState: false }
+    ];
+    assert.deepEqual(
+      filterContinuousTasksForChannel(mixedTasks, 'audio').map((t) => t.continuousTaskId),
+      [101]
+    );
+    assert.deepEqual(
+      filterContinuousTasksForChannel(mixedTasks, 'data_transfer').map((t) => t.continuousTaskId),
+      [202]
+    );
+
+    // Event routing strictly isolates cancel/suspend/active by continuousTaskId
+    assert.equal(resolveContinuousTaskEventTarget(101, 101, 202), 'audio');
+    assert.equal(resolveContinuousTaskEventTarget(202, 101, 202), 'data_transfer');
+    assert.equal(resolveContinuousTaskEventTarget(999, 101, 202), 'none', 'unknown taskId must never touch sibling channel');
+    assert.equal(resolveContinuousTaskEventTarget(-1, 101, -1), 'audio');
+    assert.equal(resolveContinuousTaskEventTarget(-1, -1, 202), 'data_transfer');
+    assert.equal(resolveContinuousTaskEventTarget(-1, 101, 202), 'both_unknown');
+    assert.equal(resolveContinuousTaskEventTarget(-1, -1, -1), 'none');
+
+    // Stop strategy never invokes global stop_all while a sibling task is active
+    assert.equal(resolveBgTaskStopStrategy(202, true), 'stop_by_id');
+    assert.equal(resolveBgTaskStopStrategy(202, false), 'stop_by_id');
+    assert.equal(resolveBgTaskStopStrategy(-1, true), 'skip');
+    assert.equal(resolveBgTaskStopStrategy(-1, false), 'stop_all');
+
+    // Lease & reacquire guards
+    assert.equal(shouldAcquireDataTransferForDownload(true, 1), true);
+    assert.equal(shouldAcquireDataTransferForDownload(false, 1), false);
+    assert.equal(shouldAcquireDataTransferForDownload(true, 0), false);
+    assert.equal(shouldReacquireDataTransferOnBackgroundTransition(true, 1, false, false, false), true);
+    assert.equal(shouldReacquireDataTransferOnBackgroundTransition(true, 1, true, true, false), true);
+    assert.equal(shouldReacquireDataTransferOnBackgroundTransition(true, 1, true, false, false), false);
+    assert.equal(
+      shouldReacquireDataTransferOnBackgroundTransition(true, 1, false, false, true),
+      false,
+      'must not respawn immediately in background after user manually canceled notification'
+    );
+  });
+
+  it('computes batch progress, safe live-view notification payloads, 45s heartbeat throttle and bg UI tick suppression', () => {
+    assert.equal(
+      computeOverallOfflineDownloadProgress({ currentProgress: 42, completedCount: 0, remainingCount: 0, stage: 'downloading' }),
+      42
+    );
+    assert.equal(
+      computeOverallOfflineDownloadProgress({ currentProgress: 100, completedCount: 0, remainingCount: 0, stage: 'downloading' }),
+      99,
+      'active download progress must stay <= 99 until task finishes'
+    );
+    assert.equal(
+      computeOverallOfflineDownloadProgress({ currentProgress: 50, completedCount: 0, remainingCount: 0, stage: 'muxing' }),
+      96
+    );
+    assert.equal(
+      computeOverallOfflineDownloadProgress({ currentProgress: 50, completedCount: 1, remainingCount: 3, stage: 'downloading' }),
+      30
+    );
+    assert.equal(
+      computeOverallOfflineDownloadProgress({ currentProgress: 100, completedCount: 1, remainingCount: 1, stage: 'muxing' }),
+      66,
+      'multi-part batch must never emit 100% mid-batch'
+    );
+
+    const batchPayload = buildOfflineDownloadLiveViewPayload({
+      itemTitle: '这是一个非常非常长长长长长长长长长长长长长长长长的测试视频标题用于验证字节上限截断',
+      qualityLabel: '4K',
+      currentProgress: 55,
+      completedCount: 1,
+      remainingCount: 3,
+      speedBytesPerSec: 3.4 * 1024 * 1024,
+      stage: 'downloading'
+    });
+    assert.equal(batchPayload.templateTitle, '正在离线缓存 (2/5)');
+    assert.equal(batchPayload.progressValue, 31);
+    assert.ok(batchPayload.templateFileName.includes('3.4 MB/s'));
+    assert.ok(Buffer.byteLength(batchPayload.templateTitle, 'utf8') < 202);
+    assert.ok(Buffer.byteLength(batchPayload.templateFileName, 'utf8') < 202);
+    assert.ok(Buffer.byteLength(batchPayload.liveViewText, 'utf8') < 202);
+
+    const muxPayload = buildOfflineDownloadLiveViewPayload({
+      itemTitle: '4K HDR 样片',
+      qualityLabel: '4K',
+      currentProgress: 97,
+      completedCount: 0,
+      remainingCount: 0,
+      speedBytesPerSec: 0,
+      stage: 'muxing'
+    });
+    assert.equal(muxPayload.templateTitle, '正在离线缓存');
+    assert.ok(muxPayload.templateFileName.includes('正在封装 MP4'));
+    assert.equal(muxPayload.progressValue, 97);
+
+    const exportPayload = buildOfflineDownloadLiveViewPayload({
+      itemTitle: '导出测试',
+      qualityLabel: '1080P',
+      currentProgress: 20,
+      completedCount: 0,
+      remainingCount: 0,
+      speedBytesPerSec: 600 * 1024,
+      stage: 'exporting'
+    });
+    assert.equal(exportPayload.templateTitle, '正在导出视频');
+    assert.equal(exportPayload.progressValue, 20);
+
+    // Publish throttle & 45s heartbeat against 10-minute system cancel
+    assert.equal(
+      shouldPublishDownloadProgressUpdate({
+        hasPublishedOnce: false,
+        nowMs: 1000,
+        lastPublishMs: 0,
+        lastProgress: -1,
+        nextProgress: 0,
+        lastStage: '',
+        nextStage: 'downloading',
+        lastTitle: '',
+        nextTitle: '正在离线缓存',
+        force: false
+      }),
+      true
+    );
+    assert.equal(
+      shouldPublishDownloadProgressUpdate({
+        hasPublishedOnce: true,
+        nowMs: 1500,
+        lastPublishMs: 1000,
+        lastProgress: 10,
+        nextProgress: 12,
+        lastStage: 'downloading',
+        nextStage: 'downloading',
+        lastTitle: '正在离线缓存',
+        nextTitle: '正在离线缓存',
+        force: false
+      }),
+      false,
+      'must throttle rapid sub-900ms progress updates'
+    );
+    assert.equal(
+      shouldPublishDownloadProgressUpdate({
+        hasPublishedOnce: true,
+        nowMs: 1000 + OFFLINE_BG_PROGRESS_MIN_INTERVAL_MS,
+        lastPublishMs: 1000,
+        lastProgress: 10,
+        nextProgress: 11,
+        lastStage: 'downloading',
+        nextStage: 'downloading',
+        lastTitle: '正在离线缓存',
+        nextTitle: '正在离线缓存',
+        force: false
+      }),
+      true
+    );
+    assert.equal(
+      shouldPublishDownloadProgressUpdate({
+        hasPublishedOnce: true,
+        nowMs: 1000 + OFFLINE_BG_PROGRESS_HEARTBEAT_MS,
+        lastPublishMs: 1000,
+        lastProgress: 97,
+        nextProgress: 97,
+        lastStage: 'muxing',
+        nextStage: 'muxing',
+        lastTitle: '正在离线缓存',
+        nextTitle: '正在离线缓存',
+        force: false
+      }),
+      true,
+      'must emit 45s heartbeat even when progress is unchanged during slow download or muxing'
+    );
+
+    // Offscreen UI tick suppression
+    assert.equal(shouldSuppressOfflineUiTick(true, false, 5000, 1000), true);
+    assert.equal(shouldSuppressOfflineUiTick(true, true, 5000, 4990), false);
+    assert.equal(shouldSuppressOfflineUiTick(false, false, 1100, 1000), true);
+    assert.equal(shouldSuppressOfflineUiTick(false, false, 1400, 1000), false);
+    assert.equal(OFFLINE_LIVE_VIEW_TYPE_CODE_DATA_TRANSFER, 8);
+    assert.equal(OFFLINE_LIVE_VIEW_TEMPLATE_NAME, 'downloadTemplate');
+  });
+
+  it('closes module.json5, ContinuousTaskHub, SystemMediaBridge, OfflineCacheManager, PrefsStore & UI wiring with zero Emoji (#791)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+    const moduleJson = JSON.parse(read('entry/src/main/module.json5'));
+    const entryAbility = moduleJson.module.abilities.find((a: { name: string }) => a.name === 'EntryAbility');
+    assert.ok(entryAbility, 'EntryAbility must exist in module.json5');
+    assert.equal(entryAbility.backgroundModes.includes('audioPlayback'), true);
+    assert.equal(entryAbility.backgroundModes.includes('dataTransfer'), true, 'module.json5 must declare dataTransfer backgroundMode');
+
+    const def = defaultAppSettings();
+    assert.equal(def.bgOfflineDownload, true);
+    assert.equal(classifyPrefsFieldDomain('bgOfflineDownload'), 'playback');
+    const changed = defaultAppSettings();
+    changed.bgOfflineDownload = false;
+    const diff = computeChangedPrefsDomains(def, changed);
+    assert.equal(diff.playback, true);
+    const reset = buildResetAppSettings(changed, def, defaultPrefsResetOptions());
+    assert.equal(reset.bgOfflineDownload, true);
+    assert.equal(ALL_SIMPLE_SETTINGS_ITEMS.includes('bg_offline_download'), true);
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('bgOfflineDownload'), true);
+    const syncGroup = SIMPLE_SETTINGS_GROUPS.find((g) => g.title === '同步与通用');
+    assert.ok(syncGroup && syncGroup.items.some((it) => it.id === 'bg_offline_download'));
+    assert.ok(SETTINGS_SEARCH_INDEX.some((it) => it.id === 'sr_bg_offline_download'));
+
+    const hubSrc = read('entry/src/main/ets/common/ContinuousTaskHub.ets');
+    const bgCtrlSrc = read('entry/src/main/ets/core/storage/OfflineDownloadBgController.ets');
+    const rulesSrc = read('entry/src/main/ets/core/storage/OfflineDownloadBgRules.ets');
+    const bridgeSrc = read('entry/src/main/ets/core/player/SystemMediaBridge.ets');
+    const cacheMgrSrc = read('entry/src/main/ets/core/storage/OfflineCacheManager.ets');
+    const abilitySrc = read('entry/src/main/ets/entryability/EntryAbility.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const settingsSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
+    const dlSheetSrc = read('entry/src/main/ets/feature/player/PlayerDownloadSheet.ets');
+    const hubPageSrc = read('entry/src/main/ets/feature/mine/PersonalHubPage.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+
+    assert.equal(hubSrc.includes('MODE_DATA_TRANSFER'), true);
+    assert.equal(hubSrc.includes('SUBMODE_LIVE_VIEW_NOTIFICATION'), true);
+    assert.equal(hubSrc.includes('MODE_AUDIO_PLAYBACK'), true);
+    assert.equal(hubSrc.includes('stopBackgroundRunning(ctx, trackedId)'), true);
+    assert.equal(hubSrc.includes('resolveContinuousTaskEventTarget('), true);
+    assert.equal(hubSrc.includes('resolveBgTaskStopStrategy('), true);
+
+    assert.equal(bridgeSrc.includes('ContinuousTaskHub.startChannelTask(ctx, \'audio\''), true);
+    assert.equal(bridgeSrc.includes('ContinuousTaskHub.stopChannelTask(ctx, \'audio\')'), true);
+    assert.equal(bridgeSrc.includes('ContinuousTaskHub.queryChannelTasks(ctx, \'audio\''), true);
+    assert.equal(bridgeSrc.includes('ContinuousTaskHub.registerChannelCallbacks(\'audio\''), true);
+    assert.equal(bridgeSrc.includes('backgroundTaskManager.stopBackgroundRunning('), false, 'SystemMediaBridge must not call 1-arg stopBackgroundRunning directly');
+
+    assert.equal(bgCtrlSrc.includes('NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW'), true);
+    assert.equal(bgCtrlSrc.includes('SlotType.LIVE_VIEW'), true);
+    assert.equal(bgCtrlSrc.includes('balabalaOfflineNav'), true);
+    assert.equal(bgCtrlSrc.includes('requestCode: DATA_TRANSFER_WANT_REQUEST_CODE'), true);
+
+    assert.equal(cacheMgrSrc.includes('OfflineDownloadBgController.beginTransferLease('), true);
+    assert.equal(cacheMgrSrc.includes('OfflineDownloadBgController.reportProgress('), true);
+    assert.equal(cacheMgrSrc.includes('OfflineDownloadBgController.endTransferLease('), true);
+    assert.equal(cacheMgrSrc.includes('shouldSuppressOfflineUiTick('), true);
+
+    assert.equal(abilitySrc.includes('OfflineCacheManager.onAppBackgroundTransition()'), true);
+    assert.equal(abilitySrc.includes('OfflineCacheManager.onAppForeground()'), true);
+    assert.equal(abilitySrc.includes('OfflineCacheManager.teardownBackgroundTasks()'), true);
+    assert.equal(abilitySrc.includes('balabalaOfflineNav'), true);
+    assert.equal(indexSrc.includes('StorageKeys.OFFLINE_HUB_NAV_REQ'), true);
+    assert.equal(indexSrc.includes("pushWidgetSubRoute('hub_offline'"), true);
+
+    assert.equal(backupSrc.includes("'bgOfflineDownload'"), true);
+    assert.equal(settingsSrc.includes("id('settings_bg_offline_download_row')"), true);
+    assert.equal(dlSheetSrc.includes("id('player_dl_bg_download_row')"), true);
+    assert.equal(dlSheetSrc.includes("id('player_dl_bg_download_toggle')"), true);
+    assert.equal(hubPageSrc.includes("id('offline_queue_bg_status_pill')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['OfflineDownloadBgRules.ets', rulesSrc],
+      ['ContinuousTaskHub.ets', hubSrc],
+      ['OfflineDownloadBgController.ets', bgCtrlSrc],
+      ['SystemMediaBridge.ets', bridgeSrc],
+      ['OfflineCacheManager.ets', cacheMgrSrc],
+      ['PlayerDownloadSheet.ets', dlSheetSrc],
+      ['PersonalHubPage.ets', hubPageSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 371: Home Filter Profile Editing, Normalization, Breakdown Stats & Active Sync (#793)
+// ============================================================================
+describe('Suite 371: Home Filter Profile Editing, Normalization, Breakdown Stats & Active Sync (#793)', () => {
+  it('normalizes legacy/malformed profiles cleanly without guessing keywords from profile name', () => {
+    const legacyRaw: Object = {
+      id: 'fp_legacy_1',
+      name: '  拉片/深度/小说解读/影视解说  ',
+      presetTier: 'invalid_tier',
+      minViews: -500,
+      minLikeRatePct: Number.NaN,
+      blockedKeywords: ['  广告 ', '', 123, '广告', '/推广|恰饭/i']
+      // intentionally missing onlyKeywords, onlyUps, blockedZones, onlyZones, strictMode
+    } as Object;
+    const norm = normalizeHomeFilterProfile(legacyRaw);
+    assert.ok(norm !== null);
+    assert.equal(norm.id, 'fp_legacy_1');
+    assert.equal(norm.name, '拉片/深度/小说解读/影视解说');
+    assert.equal(norm.presetTier, 'off');
+    assert.equal(norm.strictMode, false);
+    assert.equal(norm.minViews, 0);
+    assert.equal(norm.minLikeRatePct, 0);
+    assert.deepEqual(norm.blockedKeywords, ['广告', '/推广|恰饭/i']);
+    assert.deepEqual(norm.onlyKeywords, [], 'missing onlyKeywords must default to [] and never guess from name');
+    assert.deepEqual(norm.onlyUps, []);
+    assert.deepEqual(norm.blockedZones, []);
+    assert.deepEqual(norm.onlyZones, []);
+
+    const batch = normalizeHomeFilterProfiles([
+      { id: '', name: '无效无ID' },
+      legacyRaw,
+      { id: 'fp_legacy_1', name: '覆盖新版', presetTier: 'strict', onlyKeywords: ['中医', ' 中医 ', '国际热点'], onlyUps: ['UP_A', 'up_a'] }
+    ] as Object);
+    assert.equal(batch.length, 1);
+    assert.equal(batch[0].name, '覆盖新版');
+    assert.equal(batch[0].presetTier, 'strict');
+    assert.deepEqual(batch[0].onlyKeywords, ['中医', '国际热点']);
+    assert.deepEqual(batch[0].onlyUps, ['UP_A']);
+
+    assert.equal(resolveValidActiveProfileId('fp_legacy_1', batch), 'fp_legacy_1');
+    assert.equal(resolveValidActiveProfileId('fp_missing', batch), '');
+  });
+
+  it('computes breakdown stats, previews, quick rule parsing & adaptive sheet heights accurately', () => {
+    const emptyProf = normalizeHomeFilterProfile({ id: 'p0', name: '拉片/深度/悬疑', presetTier: 'custom' } as Object)!;
+    assert.equal(summarizeHomeFilterProfile(emptyProf).totalKwCount, 0);
+    assert.equal(formatHomeFilterProfileStatsLine(emptyProf), '档位：自定义 · 关键词 0 条');
+    assert.equal(formatHomeFilterProfilePreview(emptyProf), '');
+
+    const richProf = normalizeHomeFilterProfile({
+      id: 'p1',
+      name: '影视解说',
+      strictMode: true,
+      presetTier: 'strict',
+      minViews: 10000,
+      minLikeRatePct: 4,
+      minDurationSec: 180,
+      maxPubAgeDays: 30,
+      onlyKeywords: ['中医', '国际热点', '新闻周刊', '番剧推荐', '番剧解说'],
+      blockedKeywords: ['广告', '/推广/i'],
+      onlyUps: ['影视飓风'],
+      blockedZones: ['鬼畜'],
+      onlyZones: ['影视']
+    } as Object)!;
+    const stats = summarizeHomeFilterProfile(richProf);
+    assert.equal(stats.onlyKwCount, 5);
+    assert.equal(stats.blockedKwCount, 2);
+    assert.equal(stats.totalKwCount, 7);
+    assert.equal(stats.onlyUpCount, 1);
+    assert.equal(stats.totalZoneCount, 2);
+    assert.equal(stats.totalRuleCount, 10);
+    assert.equal(
+      formatHomeFilterProfileStatsLine(richProf),
+      '档位：严选 · 严格 · 仅看词 5 · 屏蔽词 2 · 仅看UP 1 人 · 分区 2 项'
+    );
+    const preview = formatHomeFilterProfilePreview(richProf, 3);
+    assert.equal(preview.includes('仅看词：中医、国际热点、新闻周刊 等 5 条'), true);
+    assert.equal(preview.includes('屏蔽词：广告、/推广/i'), true);
+    assert.equal(preview.includes('仅看UP：影视飓风'), true);
+    assert.equal(
+      formatHomeFilterProfileThresholdLine(richProf),
+      '播放 \u2265 1 万 · 赞率 \u2265 4% · 时长 \u2265 3 分钟 · 30 天内'
+    );
+
+    // Quick input parsing preserves slashes in regex/normal keywords and splits multiline pastes
+    assert.deepEqual(parseProfileQuickRuleInputs('  /广告|推广/i  '), ['/广告|推广/i']);
+    assert.deepEqual(parseProfileQuickRuleInputs('AI/ML'), ['AI/ML']);
+    assert.deepEqual(parseProfileQuickRuleInputs('中医\n国际热点\r\n  \n番剧推荐'), ['中医', '国际热点', '番剧推荐']);
+
+    const added = addRuleItemsToProfileList(['中医'], ['中医', '新闻周刊', '番剧推荐'], false);
+    assert.equal(added.addedCount, 2);
+    assert.equal(added.duplicateCount, 1);
+    assert.deepEqual(added.next, ['中医', '新闻周刊', '番剧推荐']);
+    assert.deepEqual(removeRuleItemFromProfileList(added.next, '新闻周刊', false), ['中医', '番剧推荐']);
+
+    const tiered = applyTierPresetToProfile(emptyProf, 'sift');
+    assert.equal(tiered.presetTier, 'sift');
+    assert.equal(tiered.minViews, 1000);
+    assert.equal(tiered.minLikeRatePct, 2);
+
+    assert.ok(resolveProfileSheetScrollMaxHeightVp(844, 'edit', false) >= 300);
+    assert.ok(resolveProfileSheetScrollMaxHeightVp(844, 'edit', true) >= 220);
+    assert.ok(resolveProfileSheetScrollMaxHeightVp(844, 'edit', true) < resolveProfileSheetScrollMaxHeightVp(844, 'edit', false));
+    assert.ok(resolveProfileSheetScrollMaxHeightVp(340, 'edit', false) >= 120);
+    assert.ok(resolveProfileSheetScrollMaxHeightVp(1200, 'pick') <= 480);
+  });
+
+  it('deep-clones profiles, syncs active edits, upserts/applies/deletes by ID without drift or overwrite', () => {
+    const base = defaultHomeFilterConfig();
+    base.enabled = true;
+    base.presetTier = 'sift';
+    base.minViews = 1000;
+    base.minLikeRatePct = 2;
+    base.blockedKeywords = ['原标题词'];
+    const p1 = HomeFilterEngine.createProfileFromConfig(base, 'fp_1', '日常看片');
+    base.savedProfiles = [p1];
+    base.activeProfileId = 'fp_1';
+
+    // Deep clone isolation
+    const cloned = HomeFilterEngine.cloneConfig(base);
+    cloned.savedProfiles[0].blockedKeywords.push('脏数据');
+    assert.deepEqual(base.savedProfiles[0].blockedKeywords, ['原标题词'], 'cloneConfig must deep-clone savedProfiles');
+
+    // Main-page edits sync back into active profile so re-applying never wipes rules or shows 0
+    const afterMainEdit = HomeFilterEngine.cloneConfig(base);
+    afterMainEdit.onlyKeywords.push('影视解说', '拉片');
+    afterMainEdit.blockedKeywords.push('营销号');
+    const synced = HomeFilterEngine.syncActiveProfile(afterMainEdit);
+    assert.deepEqual(synced.savedProfiles[0].onlyKeywords, ['影视解说', '拉片']);
+    assert.deepEqual(synced.savedProfiles[0].blockedKeywords, ['原标题词', '营销号']);
+
+    // Editing an inactive profile must NOT disturb live active rules
+    const p2 = HomeFilterEngine.createProfileFromConfig(defaultHomeFilterConfig(), 'fp_2', '下饭专用');
+    p2.onlyKeywords = ['下饭', '纪录片'];
+    const withP2 = HomeFilterEngine.upsertProfile(synced, p2, false);
+    assert.equal(withP2.savedProfiles.length, 2);
+    assert.equal(withP2.activeProfileId, 'fp_1');
+    assert.deepEqual(withP2.onlyKeywords, ['影视解说', '拉片']);
+
+    // Editing & renaming active profile syncs both savedProfiles and live rules immediately
+    const editedP1 = cloneHomeFilterProfile(withP2.savedProfiles[0]);
+    editedP1.name = '影视深度看片';
+    editedP1.onlyKeywords.push('万字拆解');
+    const afterEditActive = HomeFilterEngine.upsertProfile(withP2, editedP1, false);
+    assert.equal(afterEditActive.savedProfiles[0].name, '影视深度看片');
+    assert.deepEqual(afterEditActive.onlyKeywords, ['影视解说', '拉片', '万字拆解']);
+
+    // Save & activate inactive profile switches live config and enables master filter
+    const disabledCfg = HomeFilterEngine.cloneConfig(afterEditActive);
+    disabledCfg.enabled = false;
+    const activatedP2 = HomeFilterEngine.upsertProfile(disabledCfg, p2, true);
+    assert.equal(activatedP2.enabled, true);
+    assert.equal(activatedP2.activeProfileId, 'fp_2');
+    assert.deepEqual(activatedP2.onlyKeywords, ['下饭', '纪录片']);
+
+    // Re-applying fp_1 restores all synced edits cleanly (no stale 0-keyword rollback)
+    const backToP1 = HomeFilterEngine.applyProfile(activatedP2, activatedP2.savedProfiles[0]);
+    assert.equal(backToP1.activeProfileId, 'fp_1');
+    assert.deepEqual(backToP1.onlyKeywords, ['影视解说', '拉片', '万字拆解']);
+
+    // Deactivate preserves live rules while clearing activeProfileId
+    const deactivated = HomeFilterEngine.deactivateProfile(backToP1);
+    assert.equal(deactivated.activeProfileId, '');
+    assert.deepEqual(deactivated.onlyKeywords, ['影视解说', '拉片', '万字拆解']);
+
+    // Delete by ID never suffers index drift
+    const delFirst = HomeFilterEngine.deleteProfile(backToP1, 'fp_1');
+    assert.equal(delFirst.activeProfileId, '');
+    assert.equal(delFirst.savedProfiles.length, 1);
+    assert.equal(delFirst.savedProfiles[0].id, 'fp_2');
+
+    // applyProfile tolerates legacy malformed object missing arrays
+    const malformed = { id: 'fp_bad', name: '旧方案', presetTier: 'light', minViews: 500, minLikeRatePct: 1 } as unknown as typeof p1;
+    const appliedBad = HomeFilterEngine.applyProfile(defaultHomeFilterConfig(), malformed);
+    assert.equal(appliedBad.activeProfileId, 'fp_bad');
+    assert.deepEqual(appliedBad.blockedKeywords, []);
+    assert.deepEqual(appliedBad.onlyKeywords, []);
+  });
+
+  it('normalizes savedProfiles during backup merge and filter-rules import', () => {
+    const current = defaultAppSettings();
+    current.homeFilter.savedProfiles = [
+      normalizeHomeFilterProfile({ id: 'p_local', name: '本地', onlyKeywords: ['A'] } as Object)!
+    ];
+    const importedObj: Record<string, Object> = {
+      homeFilter: {
+        savedProfiles: [
+          { id: 'p_imp', name: '导入旧版', presetTier: 'strict', minViews: 10000 }
+        ]
+      }
+    };
+    const merged = mergeBackupSettingsJsonPayload(current, importedObj, 'merge');
+    const mergedHf = merged['homeFilter'] as Record<string, Object>;
+    const mergedProfiles = mergedHf['savedProfiles'] as Array<Record<string, Object>>;
+    assert.equal(mergedProfiles.length, 2);
+    assert.deepEqual(mergedProfiles[1]['blockedKeywords'], []);
+    assert.deepEqual(mergedProfiles[1]['onlyKeywords'], []);
+
+    const rulesTarget = defaultAppSettings();
+    const importRes = applyImportedFilterRulesToSettings(JSON.stringify({
+      schema: 'balabala_filter_rules_v1',
+      homeFilter: {
+        activeProfileId: 'p_imp',
+        savedProfiles: [{ id: 'p_imp', name: '共享方案', blockedKeywords: ['广告', ' 广告 '] }]
+      }
+    }), rulesTarget, 'merge');
+    assert.equal(importRes.ok, true);
+    assert.equal(rulesTarget.homeFilter.savedProfiles.length, 1);
+    assert.deepEqual(rulesTarget.homeFilter.savedProfiles[0].blockedKeywords, ['广告']);
+    assert.equal(rulesTarget.homeFilter.activeProfileId, 'p_imp');
+  });
+
+  it('guards #793 wiring across HomeFilterProfileSheet, SettingsFilterAiPages, SettingsBlacklistPage, PrefsStore & zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rulesSrc = read('entry/src/main/ets/core/filter/HomeFilterProfileRules.ets');
+    const sheetSrc = read('entry/src/main/ets/feature/settings/HomeFilterProfileSheet.ets');
+    const filterPageSrc = read('entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets');
+    const blPageSrc = read('entry/src/main/ets/feature/settings/SettingsBlacklistPage.ets');
+    const engineSrc = read('entry/src/main/ets/core/filter/HomeFilterEngine.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+
+    assert.equal(filterPageSrc.includes('HomeFilterProfileSheet({'), true);
+    assert.equal(filterPageSrc.includes('HomeFilterEngine.syncActiveProfile('), true);
+    assert.equal(filterPageSrc.includes(".id('home_filter_pick_profile_row')"), true);
+    assert.equal(filterPageSrc.includes(".id('home_filter_new_profile_row')"), true);
+    assert.equal(filterPageSrc.includes('n.savedProfiles.splice(idx, 1)'), false, 'must remove legacy index-based splice');
+
+    assert.equal(blPageSrc.includes('HomeFilterEngine.syncActiveProfile(cfg.homeFilter)'), true);
+    assert.equal(prefsSrc.includes('normalizeHomeFilterProfiles('), true);
+    assert.equal(prefsSrc.includes('resolveValidActiveProfileId('), true);
+    assert.equal(engineSrc.includes('cloneHomeFilterProfiles(src.savedProfiles)'), true);
+    assert.equal(backupSrc.includes('normalizeHomeFilterProfile('), true);
+    assert.equal(regSrc.includes('编辑方案'), true);
+
+    for (const anchor of [
+      'home_filter_profile_create_btn',
+      'home_filter_profile_deactivate_btn',
+      'home_filter_profile_edit_',
+      'home_filter_profile_delete_',
+      'home_filter_profile_edit_name_input',
+      'home_filter_profile_edit_rule_input',
+      'home_filter_profile_add_only_kw_btn',
+      'home_filter_profile_add_blk_kw_btn',
+      'home_filter_profile_add_only_up_btn',
+      'home_filter_profile_edit_top_save_btn',
+      'home_filter_profile_edit_save_apply_btn',
+      'home_filter_new_profile_save_edit_btn',
+      'home_filter_new_profile_save_btn'
+    ]) {
+      assert.equal(sheetSrc.includes(anchor), true, 'HomeFilterProfileSheet missing anchor: ' + anchor);
+    }
+    assert.equal(sheetSrc.includes('UnifiedRuleRowView({'), true);
+    assert.equal(sheetSrc.includes('UnifiedUpRowView({'), true);
+    assert.equal(sheetSrc.includes('UnifiedListSearchBar({'), true);
+    assert.equal(sheetSrc.includes('KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false)'), true);
+    assert.equal(sheetSrc.includes('(p: HomeFilterProfile) => p.id'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of [
+      ['HomeFilterProfileRules.ets', rulesSrc],
+      ['HomeFilterProfileSheet.ets', sheetSrc],
+      ['SettingsFilterAiPages.ets', filterPageSrc],
+      ['SettingsBlacklistPage.ets', blPageSrc],
+      ['HomeFilterEngine.ets', engineSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, label + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 372: Independent Live Auto-Play / Background Play & Live Bg-Listen (#794)
+// ============================================================================
+describe('Suite 372: Independent Live Auto-Play / Bg-Play & Background Live Listen (#794)', () => {
+  it('decouples live vs VOD bgPlay and autoBgListen authorization and enforces live policy + PiP priority', () => {
+    // 1. Live vs VOD split resolution
+    assert.equal(liveResolveEffectiveBgPlay(false, true, false), true);
+    assert.equal(liveResolveEffectiveBgPlay(false, false, true), false);
+    assert.equal(liveResolveEffectiveBgPlay(true, true, false), false);
+    assert.equal(liveResolveEffectiveBgPlay(true, false, true), true);
+
+    assert.equal(liveResolveEffectiveAutoBgListen(false, true, false), true);
+    assert.equal(liveResolveEffectiveAutoBgListen(false, false, true), false);
+    assert.equal(liveResolveEffectiveAutoBgListen(true, true, false), false);
+    assert.equal(liveResolveEffectiveAutoBgListen(true, false, true), true);
+
+    // 2. Controller background authorization matrix using decoupled live settings
+    // VOD bgPlay=true, liveBgPlay=false, liveAutoBgListen=false -> live must NOT play in background
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: liveResolveBgPlayPolicy(false, false),
+      audioOnlyActive: false,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: liveResolveEffectiveBgPlay(true, true, false),
+      autoBgListenOnLeave: liveResolveEffectiveAutoBgListen(true, true, false)
+    }), false);
+
+    // VOD bgPlay=false, liveBgPlay=true -> live plays in background
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: liveResolveBgPlayPolicy(false, false),
+      audioOnlyActive: false,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: liveResolveEffectiveBgPlay(true, false, true),
+      autoBgListenOnLeave: liveResolveEffectiveAutoBgListen(true, false, false)
+    }), true);
+
+    // liveBgPlay=false, liveAutoBgListen=true -> live bg-listen authorizes background audio
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: liveResolveBgPlayPolicy(false, false),
+      audioOnlyActive: false,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: liveResolveEffectiveBgPlay(true, false, false),
+      autoBgListenOnLeave: liveResolveEffectiveAutoBgListen(true, false, true)
+    }), true);
+
+    // Manual in-page 听直播 (audioOnlyMode=true, autoBgListenSystemBg=false) always allowed via DEFAULT policy
+    assert.equal(liveResolveBgPlayPolicy(true, false), AV_BG_PLAY_POLICY_DEFAULT);
+    assert.equal(liveResolveBgPlayPolicy(true, true), AV_BG_PLAY_POLICY_BG_LISTEN);
+    assert.equal(liveResolveBgPlayPolicy(false, false), AV_BG_PLAY_POLICY_BG_LISTEN);
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: liveResolveBgPlayPolicy(true, false),
+      audioOnlyActive: true,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: false
+    }), true);
+
+    // 3. Auto system PiP arming yields to liveAutoBgListenOnLeave without mutating VOD autoSystemPipOnBackground
+    assert.equal(liveShouldArmAutoSystemPip(true, false), true);
+    assert.equal(liveShouldArmAutoSystemPip(true, true), false);
+    assert.equal(liveShouldArmAutoSystemPip(false, false), false);
+    assert.equal(liveShouldArmAutoSystemPip(false, true), false);
+  });
+
+  it('arbitrates live leave handoff, system background pure-audio switch, foreground restore, card builder & mini bar copy', () => {
+    const leaveBase = {
+      liveAutoBgListenOnLeave: true,
+      liveBgPlayEnabled: true,
+      roomId: 21452505,
+      remoteCastActive: false,
+      hasPlayError: false,
+      wasPlaying: true,
+      awaitingManualStart: false,
+      hasLiveMediaReady: true
+    };
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...leaveBase, liveAutoBgListenOnLeave: false }), 'none');
+    assert.equal(liveResolveAutoBgListenOnLeave(leaveBase), 'handoff_playing');
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...leaveBase, liveBgPlayEnabled: false }), 'handoff_paused');
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...leaveBase, wasPlaying: false }), 'handoff_paused');
+    // Entering with liveAutoPlayOnEnter=false and backing out without ever starting must NOT pop phantom mini bar
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...leaveBase, wasPlaying: false, awaitingManualStart: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...leaveBase, roomId: 0 }), 'none');
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...leaveBase, remoteCastActive: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...leaveBase, hasPlayError: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...leaveBase, hasLiveMediaReady: false }), 'none');
+
+    const sysBase = {
+      liveAutoBgListenOnLeave: true,
+      liveBgPlayEnabled: false,
+      alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false,
+      pipActiveOrArmed: false,
+      remoteCastActive: false,
+      pageDisposedOrPopped: false,
+      hasPlayError: false,
+      hasLiveMediaReady: true,
+      wasPlaying: true
+    };
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, liveAutoBgListenOnLeave: false }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg(sysBase), 'keep_audio_playing');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, wasPlaying: false }), 'suspend_audio_paused');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, alreadyAudioOnly: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, autoBgListenSystemBgActive: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, pipActiveOrArmed: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, remoteCastActive: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, pageDisposedOrPopped: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, hasPlayError: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, hasLiveMediaReady: false }), 'none');
+
+    assert.deepEqual(liveResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: false,
+      liveBgPlayEnabled: false,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: true,
+      userPausedInBg: false
+    }), { shouldRestoreVideo: false, wantAutoPlay: false });
+
+    assert.deepEqual(liveResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      liveBgPlayEnabled: false,
+      autoResumeOnForeground: false,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: true,
+      userPausedInBg: false
+    }), { shouldRestoreVideo: true, wantAutoPlay: true });
+
+    assert.deepEqual(liveResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      liveBgPlayEnabled: false,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: false,
+      userPausedInBg: true
+    }), { shouldRestoreVideo: true, wantAutoPlay: false });
+
+    assert.deepEqual(liveResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      liveBgPlayEnabled: false,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: false,
+      userPausedInBg: false,
+      bgInterruptedByAudioFocus: true
+    }), { shouldRestoreVideo: true, wantAutoPlay: false });
+
+    assert.deepEqual(liveResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      liveBgPlayEnabled: false,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: false,
+      userPausedInBg: false
+    }), { shouldRestoreVideo: true, wantAutoPlay: true });
+
+    const card = liveBuildAudioHandoffCard({
+      roomId: 21452505,
+      title: '深夜杂谈直播',
+      cover: 'https://cover',
+      ownerName: '主播测试',
+      ownerMid: 88,
+      ownerFace: 'https://face',
+      areaName: '虚拟主播'
+    });
+    assert.equal(card.id, 'live_bg_21452505');
+    assert.equal(card.isLive, true);
+    assert.equal(card.roomId, 21452505);
+    assert.equal(card.bvid, '');
+    assert.equal(card.title, '深夜杂谈直播');
+
+    assert.equal(formatAudioMiniBarSubtitle('', false, '主播测试', '听直播', true, true, true), '听直播中 · 点此回直播 · 主播测试');
+    assert.equal(formatAudioMiniBarSubtitle('', false, '主播测试', '听直播', true, false, true), '已暂停 · 点此回直播 · 主播测试');
+    assert.equal(formatAudioMiniBarSubtitle('', false, '主播测试', '电台', false, true, true), '主播测试 · 电台');
+    assert.ok(formatLiveAutoPlaySettingsSubtitle().includes('独立于视频自动播放'));
+    assert.ok(formatLiveBgPlaySettingsSubtitle(true).includes('独立于视频后台播放'));
+    assert.ok(formatLiveBgPlaySettingsSubtitle(false).includes('不影响视频后台播放'));
+    assert.ok(formatLiveBgListenSettingsSubtitle(true, true).includes('不影响视频画中画'));
+    assert.ok(formatLiveBgListenSettingsSubtitle(false, false).includes('不影响「直播后台播放」开关'));
+  });
+
+  it('closes PrefsStore, PrefsDomains, PrefsBackupHelper, PrefsResetHelper, PrefsTelemetryRules, SettingsRegistry, LivePlayerPage, AvPlayerController, AudioPlayerManager & zero Emoji (#794)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+    // Defaults & domain classification & reset loop
+    const def = defaultAppSettings();
+    assert.equal(def.liveAutoPlayOnEnter, true);
+    assert.equal(def.liveBgPlay, true);
+    assert.equal(def.liveAutoBgListenOnLeave, false);
+    assert.equal(classifyPrefsFieldDomain('liveAutoPlayOnEnter'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('liveBgPlay'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('liveAutoBgListenOnLeave'), 'playback');
+
+    const modified = defaultAppSettings();
+    modified.liveAutoPlayOnEnter = false;
+    modified.liveBgPlay = false;
+    modified.liveAutoBgListenOnLeave = true;
+    const domDiff = computeChangedPrefsDomains(def, modified);
+    assert.equal(domDiff.playback, true);
+    assert.equal(domDiff.general, false);
+    assert.equal(domDiff.appearance, false);
+    const reset = buildResetAppSettings(modified, def, defaultPrefsResetOptions());
+    assert.equal(reset.liveAutoPlayOnEnter, true);
+    assert.equal(reset.liveBgPlay, true);
+    assert.equal(reset.liveAutoBgListenOnLeave, false);
+
+    // Search registry coverage
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_live_playback_behavior');
+    assert.ok(regItem !== undefined, 'sr_live_playback_behavior must be registered in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_player');
+    assert.equal(regItem!.anchorId, 'live_behavior');
+    assert.ok(matchSettingsSearchRank(regItem!, '直播自动播放', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '直播后台播放', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '后台听直播', false, false) > 0);
+
+    // Source wiring checks
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const domainsSrc = read('entry/src/main/ets/core/storage/PrefsDomains.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const teleSrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    const avSrc = read('entry/src/main/ets/core/player/AvPlayerController.ets');
+    const audioMgrSrc = read('entry/src/main/ets/core/player/AudioPlayerManager.ets');
+    const miniBarSrc = read('entry/src/main/ets/feature/listen/AudioMiniBar.ets');
+    const liveRulesSrc = read('entry/src/main/ets/feature/live/LiveBgListenRules.ets');
+    const liveCtrlSrc = read('entry/src/main/ets/feature/live/LiveBgListenController.ets');
+    const livePipSrc = read('entry/src/main/ets/feature/live/LiveSystemPipController.ets');
+    const livePageSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const moreSheetSrc = read('entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets');
+    const settingsSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+
+    assert.equal(keysSrc.includes("LIVE_BG_PLAY: string = 'liveBgPlay'"), true);
+    assert.equal(keysSrc.includes("LIVE_AUTO_PLAY_ON_ENTER: string = 'liveAutoPlayOnEnter'"), true);
+    assert.equal(keysSrc.includes("LIVE_AUTO_BG_LISTEN_ON_LEAVE: string = 'liveAutoBgListenOnLeave'"), true);
+
+    assert.equal(prefsSrc.includes("out.liveBgPlay = mergeBool('liveBgPlay', out.bgPlay);"), true);
+    assert.equal(prefsSrc.includes("out.liveAutoPlayOnEnter = mergeBool('liveAutoPlayOnEnter', out.autoPlayOnEnter);"), true);
+    assert.equal(prefsSrc.includes("out.liveAutoBgListenOnLeave = mergeBool('liveAutoBgListenOnLeave', def.liveAutoBgListenOnLeave);"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.LIVE_BG_PLAY, cfg.liveBgPlay);'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.LIVE_AUTO_PLAY_ON_ENTER, cfg.liveAutoPlayOnEnter);'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.LIVE_AUTO_BG_LISTEN_ON_LEAVE, cfg.liveAutoBgListenOnLeave);'), true);
+
+    assert.equal(domainsSrc.includes("'liveBgPlay'"), true);
+    assert.equal(domainsSrc.includes("'liveAutoPlayOnEnter'"), true);
+    assert.equal(domainsSrc.includes("'liveAutoBgListenOnLeave'"), true);
+    assert.equal(backupSrc.includes("'liveBgPlay', 'liveAutoPlayOnEnter', 'liveAutoBgListenOnLeave'"), true);
+    assert.equal(teleSrc.includes("'liveBgPlay'"), true);
+    assert.equal(teleSrc.includes("'liveAutoPlayOnEnter'"), true);
+    assert.equal(teleSrc.includes("'liveAutoBgListenOnLeave'"), true);
+
+    assert.equal(avSrc.includes('liveResolveEffectiveBgPlay(this.liveStreamMode, cfg.bgPlay, cfg.liveBgPlay)'), true);
+    assert.equal(avSrc.includes('liveResolveEffectiveAutoBgListen('), true);
+    assert.equal(avSrc.includes('setAudioOnlyActive(active: boolean): void'), true);
+    assert.equal(avSrc.includes('setLiveStreamMode(isLive: boolean): void'), true);
+    assert.equal(avSrc.includes('markPendingSurfaceRestoreIfNeeded(wantAutoPlay: boolean): void'), true);
+
+    assert.equal(audioMgrSrc.includes('preloadedLiveUrls?: string[];'), true);
+    assert.equal(audioMgrSrc.includes('this.liveUrlCache.set('), true);
+    assert.equal(audioMgrSrc.includes('const wasPlayingNow: boolean = this.isPlaying || (this.isBuffering && this.loadInFlight);'), true);
+    assert.equal(miniBarSrc.includes('this.audioIsLive'), true);
+
+    assert.equal(livePipSrc.includes('liveShouldArmAutoSystemPip(cfg.autoSystemPipOnBackground, cfg.liveAutoBgListenOnLeave)'), true);
+
+    // Silence-before-handoff ordering in LiveBgListenController
+    const silenceIdx = liveCtrlSrc.indexOf('this.host.silenceCurrentPlayerForHandoff(clearToHome)');
+    const handoffIdx = liveCtrlSrc.indexOf('AudioPlayerManager.shared().handoffFromVideoPlayer(');
+    assert.ok(silenceIdx > 0 && handoffIdx > silenceIdx, 'LiveBgListenController must silence old controller BEFORE handoffFromVideoPlayer');
+
+    // LivePlayerPage consumes liveAutoPlayOnEnter (never shared autoPlayOnEnter) and wires bgListenCtrl + InAppPip reset
+    assert.equal(livePageSrc.includes('cfg.autoPlayOnEnter'), false, 'LivePlayerPage must not read VOD autoPlayOnEnter');
+    assert.equal(livePageSrc.includes('liveStartCfg.autoPlayOnEnter'), false, 'LivePlayerPage must not read VOD autoPlayOnEnter');
+    assert.equal(livePageSrc.includes('PrefsStore.settings().autoPlayOnEnter'), false, 'LivePlayerPage must not read VOD autoPlayOnEnter');
+    assert.equal(livePageSrc.includes('cfg.liveAutoPlayOnEnter'), true);
+    assert.equal(livePageSrc.includes('liveStartCfg.liveAutoPlayOnEnter'), true);
+    assert.equal(livePageSrc.includes('PrefsStore.settings().liveAutoPlayOnEnter'), true);
+    assert.equal(livePageSrc.includes('this.bgListenCtrl.enterSystemBackground('), true);
+    assert.equal(livePageSrc.includes('this.bgListenCtrl.restoreVideoOnForegroundIfNeeded()'), true);
+    assert.equal((livePageSrc.match(/this\.bgListenCtrl\.tryHandoffOnLeave\(/g) || []).length, 3);
+    assert.equal(livePageSrc.includes('handoffCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_DEFAULT);'), true);
+    assert.equal(livePageSrc.includes('fresh.setLiveStreamMode(true);'), true);
+    assert.equal(livePageSrc.includes('this.avCtrl.setAudioOnlyActive(enabled);'), true);
+    assert.equal((livePageSrc.match(/\.setPipAutoFallbackListener\(null\)/g) || []).length >= 4, true);
+
+    // Settings UI stable semantic IDs & foreground resume dependency
+    assert.equal(settingsSrc.includes(".id('settings_player_live_auto_play_on_enter')"), true);
+    assert.equal(settingsSrc.includes(".id('settings_player_live_bg_play')"), true);
+    assert.equal(settingsSrc.includes(".id('settings_player_live_auto_bg_listen')"), true);
+    assert.equal(settingsSrc.includes('disabled: this.cfg.bgPlay && this.cfg.liveBgPlay'), true);
+    assert.equal(moreSheetSrc.includes("this.isLive ? '听直播' : '听视频'"), true);
+
+    // Zero literal Emoji across all touched/new files
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StorageKeys.ets', keysSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsDomains.ets', domainsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['PrefsTelemetryRules.ets', teleSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['AudioPlayerManager.ets', audioMgrSrc],
+      ['AudioMiniBar.ets', miniBarSrc],
+      ['LiveBgListenRules.ets', liveRulesSrc],
+      ['LiveBgListenController.ets', liveCtrlSrc],
+      ['LiveSystemPipController.ets', livePipSrc],
+      ['LivePlayerPage.ets', livePageSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSheetSrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 373: Zero-Perm Non-Bilibili Clipboard False-Popup Suppression (#798)
+// ============================================================================
+describe('Suite 373: Zero-Perm Non-Bilibili Clipboard False-Popup Suppression & Strict Scope Default (#798)', () => {
+  it('suppresses arbitrary external non-Bilibili web links by default while preserving official Bilibili source and opt-in compatibility mode', () => {
+    assert.equal(CLIPBOARD_LINK_PROMPT_SCOPE_DEFAULT, CLIPBOARD_LINK_PROMPT_SCOPE_STRICT);
+    assert.equal(normalizeClipboardLinkPromptScope(undefined), 'strict');
+    assert.equal(normalizeClipboardLinkPromptScope(''), 'strict');
+    assert.equal(normalizeClipboardLinkPromptScope('unknown'), 'strict');
+    assert.equal(normalizeClipboardLinkPromptScope('ALL_WEB'), 'all_web');
+    assert.equal(normalizeClipboardLinkPromptScope('strict'), 'strict');
+
+    // Arbitrary external apps copying ordinary web links MUST NOT pop up in default strict mode (API 24+ & < API 24)
+    const externalSources: string[] = [
+      'com.huawei.hmos.browser',
+      'com.tencent.wechat',
+      'com.tencent.mqq',
+      'com.taobao.taobao',
+      'com.zhihu.harmony',
+      ''
+    ];
+    for (const src of externalSources) {
+      const api24Res = evaluateZeroPermClipboardMeta({
+        hasData: true,
+        isRemoteData: false,
+        changeCount: 31,
+        lastHandledChangeCount: 30,
+        dataSource: src,
+        runtimeBundleName: 'com.balabala.app',
+        hasPlainText: true,
+        hasUriType: false,
+        hasHttpUrlPattern: true,
+        hasUrlPattern: true,
+        hasEmailPattern: false,
+        httpUrlPatternSupported: true
+      });
+      assert.equal(api24Res.allowPrompt, false, 'strict default must block external HTTP_URL from ' + src);
+      assert.equal(api24Res.markHandled, true);
+      assert.equal(api24Res.reason, 'unverified_external_source');
+
+      const legacyRes = evaluateZeroPermClipboardMeta({
+        hasData: true,
+        isRemoteData: false,
+        changeCount: 31,
+        lastHandledChangeCount: 30,
+        dataSource: src,
+        runtimeBundleName: 'com.balabala.app',
+        hasPlainText: true,
+        hasUriType: false,
+        hasHttpUrlPattern: false,
+        hasUrlPattern: true,
+        hasEmailPattern: false,
+        httpUrlPatternSupported: false,
+        promptScope: CLIPBOARD_LINK_PROMPT_SCOPE_STRICT
+      });
+      assert.equal(legacyRes.allowPrompt, false, 'strict default must block legacy external URL from ' + src);
+      assert.equal(legacyRes.markHandled, true);
+      assert.equal(legacyRes.reason, 'unverified_external_source');
+    }
+
+    // Official Bilibili sources with URL/HTTP_URL still auto-prompt in strict default mode
+    for (const biliSrc of ['yylx.danmaku.bili', 'tv.danmaku.bili', 'com.bilibili.app.in', 'tv.danmaku.bilibilihd', 'com.bilibili.app.blue', '哔哩哔哩', 'bilibili']) {
+      assert.equal(isBiliOfficialDataSource(biliSrc), true);
+      const ok = evaluateZeroPermClipboardMeta({
+        hasData: true,
+        isRemoteData: false,
+        changeCount: 32,
+        lastHandledChangeCount: 31,
+        dataSource: biliSrc,
+        hasPlainText: true,
+        hasUriType: false,
+        hasHttpUrlPattern: true,
+        hasUrlPattern: true,
+        hasEmailPattern: false,
+        httpUrlPatternSupported: true,
+        promptScope: CLIPBOARD_LINK_PROMPT_SCOPE_STRICT
+      });
+      assert.equal(ok.allowPrompt, true, 'official Bili source must still prompt: ' + biliSrc);
+      assert.equal(ok.reason, 'bili_source_url');
+    }
+
+    // Official Bilibili plain comment text (no URL pattern) does NOT prompt
+    const biliPlainComment = evaluateZeroPermClipboardMeta({
+      hasData: true,
+      isRemoteData: false,
+      changeCount: 33,
+      lastHandledChangeCount: 32,
+      dataSource: 'yylx.danmaku.bili',
+      hasPlainText: true,
+      hasUriType: false,
+      hasHttpUrlPattern: false,
+      hasUrlPattern: false,
+      hasEmailPattern: false,
+      httpUrlPatternSupported: true,
+      promptScope: CLIPBOARD_LINK_PROMPT_SCOPE_STRICT
+    });
+    assert.equal(biliPlainComment.allowPrompt, false);
+    assert.equal(biliPlainComment.markHandled, true);
+    assert.equal(biliPlainComment.reason, 'bili_source_no_url');
+
+    // Opt-in all_web mode allows external HTTP_URL (while still filtering emails/non-HTTP URIs)
+    const optIn = evaluateZeroPermClipboardMeta({
+      hasData: true,
+      isRemoteData: false,
+      changeCount: 34,
+      lastHandledChangeCount: 33,
+      dataSource: 'com.tencent.mqq',
+      hasPlainText: true,
+      hasUriType: false,
+      hasHttpUrlPattern: true,
+      hasUrlPattern: true,
+      hasEmailPattern: false,
+      httpUrlPatternSupported: true,
+      promptScope: CLIPBOARD_LINK_PROMPT_SCOPE_ALL_WEB
+    });
+    assert.equal(optIn.allowPrompt, true);
+    assert.equal(optIn.reason, 'http_url');
+  });
+
+  it('hardens matchLocalBiliFormat against bare third-party domain paths and auth/pay hosts', () => {
+    const sampleBv = avToBv(170001);
+    const rejected: string[] = [
+      'example.com/blog/av12345',
+      'sub.example.co.uk:8080/video/' + sampleBv,
+      'github.com/owner/repo/issues/798',
+      'https://passport.bilibili.com/login?aid=170001',
+      'https://pay.bilibili.com/order/av170001'
+    ];
+    for (const raw of rejected) {
+      assert.equal(matchLocalBiliFormat(raw), null, 'must reject non-Bili bare/auth URL: ' + raw);
+    }
+
+    // Bare Bilibili shortlink and inline BV/av beside bare third-party image URL still match
+    const bareBili = matchLocalBiliFormat('快看 b23.tv/Share798 很赞');
+    assert.ok(bareBili !== null);
+    assert.equal(bareBili!.candidate, 'https://b23.tv/Share798');
+
+    const mixedBare = matchLocalBiliFormat('封面 cdn.example.com/a.jpg 视频号 ' + sampleBv);
+    assert.ok(mixedBare !== null);
+    assert.equal(mixedBare!.parsed.bvid, sampleBv);
+  });
+
+  it('closes PrefsStore/StorageKeys/PrefsDomains/PrefsBackupHelper/PrefsResetHelper/PrefsTelemetry/Settings/Index wiring (#798)', () => {
+    assert.equal(StorageKeys.CLIPBOARD_LINK_PROMPT_SCOPE, 'clipboardLinkPromptScope');
+    const def = defaultAppSettings();
+    assert.equal(def.clipboardLinkPromptScope, 'strict');
+    assert.equal(classifyPrefsFieldDomain('clipboardLinkPromptScope'), 'general');
+
+    const modified = Object.assign({}, def, { clipboardLinkPromptScope: 'all_web' as const });
+    const domDiff = computeChangedPrefsDomains(def, modified);
+    assert.equal(domDiff.general, true);
+    assert.equal(domDiff.playback, false);
+    assert.equal(domDiff.appearance, false);
+
+    // Telemetry safe extraction & diff
+    const defSafe = extractSafePrefsMap(def, def);
+    const modSafe = extractSafePrefsMap(modified, def);
+    assert.equal(defSafe['clipboardLinkPromptScope'], 'strict');
+    assert.equal(modSafe['clipboardLinkPromptScope'], 'all_web');
+    assert.deepEqual(computeDiffSafePrefKeys(modSafe, defSafe), ['clipboardLinkPromptScope']);
+
+    // Reset restores strict default
+    const reset = buildResetAppSettings(modified, def, defaultPrefsResetOptions());
+    assert.equal(reset.clipboardLinkPromptScope, 'strict');
+
+    // Backup allowlist recognizes clipboardLinkPromptScope
+    const backupSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'),
+      'utf8'
+    );
+    assert.equal(backupSrc.includes("'clipboardLinkPromptScope'"), true);
+
+    // UI & detector wiring + zero literal Emoji
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const detectorSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ClipboardLinkDetector.ets'), 'utf8');
+    const bannerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ClipboardLinkBanner.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+
+    assert.equal(indexSrc.includes('StorageKeys.CLIPBOARD_LINK_PROMPT_SCOPE'), true);
+    assert.equal(indexSrc.includes('normalizeClipboardLinkPromptScope(cfg.clipboardLinkPromptScope)'), true);
+    assert.equal(indexSrc.includes('fromBiliOfficial: this.clipboardBannerFromBiliOfficial'), true);
+    assert.equal(detectorSrc.includes('promptScope: effectiveScope'), true);
+    assert.equal(detectorSrc.includes('hasRemoteData'), true);
+    assert.equal(bannerSrc.includes('fromBiliOfficial'), true);
+    assert.equal(settingsSrc.includes("id('settings_clipboard_scope_strict')"), true);
+    assert.equal(settingsSrc.includes("id('settings_clipboard_scope_all_web')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const src of [indexSrc, detectorSrc, bannerSrc, settingsSrc, backupSrc]) {
+      assert.equal(emojiRe.test(src), false);
+    }
+
+    const srLinks = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_links_fav');
+    assert.ok(srLinks !== undefined);
+    assert.ok(matchSettingsSearchRank(srLinks!, '精准防误弹 非B站链接', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 374: Cross-Issue Synthesis & Sibling Elevation Regression (#791 / #793 / #794 / #798)
+// ============================================================================
+describe('Suite 374: Cross-Issue Synthesis & Sibling Elevation Regression (#791 / #793 / #794 / #798)', () => {
+  it('syncs active HomeFilterProfile across sibling mutators, PrefsStore.saveSettings, PrefsResetHelper & PrefsBackupHelper (#793 elevation)', () => {
+    // 1. syncActiveHomeFilterProfileInList keeps active profile in sync when sibling mutators (e.g. Home Feed card block-zone) mutate HomeFilterConfig
+    const hf = defaultHomeFilterConfig();
+    const pActive = HomeFilterEngine.createProfileFromConfig(hf, 'fp_active', '主力方案');
+    const pIdle = HomeFilterEngine.createProfileFromConfig(hf, 'fp_idle', '备用方案');
+    pIdle.blockedZones = ['生活'];
+    hf.savedProfiles = [pActive, pIdle];
+    hf.activeProfileId = 'fp_active';
+    hf.blockedZones.push('鬼畜');
+    hf.onlyKeywords.push('拉片');
+    const syncedRes = syncActiveHomeFilterProfileInList(hf);
+    assert.equal(syncedRes.activeProfileId, 'fp_active');
+    assert.deepEqual(syncedRes.savedProfiles[0].blockedZones, ['鬼畜']);
+    assert.deepEqual(syncedRes.savedProfiles[0].onlyKeywords, ['拉片']);
+    assert.deepEqual(syncedRes.savedProfiles[1].blockedZones, ['生活'], 'inactive sibling profile must remain untouched');
+
+    // 2. PrefsStore.addBlockedZone + PrefsStore.saveSettings write-boundary normalization
+    const prevSettings = PrefsStore.settings();
+    try {
+      const work = defaultAppSettings();
+      const malformedRaw = { id: 'fp_zone_sync', name: '  测试分区同步  ', presetTier: 'sift', minViews: 1000 } as unknown as typeof pActive;
+      work.homeFilter.savedProfiles = [malformedRaw];
+      work.homeFilter.activeProfileId = 'fp_zone_sync';
+      PrefsStore.saveSettings(work);
+
+      const afterSave = PrefsStore.settings();
+      assert.equal(afterSave.homeFilter.savedProfiles[0].name, '测试分区同步');
+      assert.deepEqual(afterSave.homeFilter.savedProfiles[0].blockedZones, []);
+      assert.equal(PrefsStore.addBlockedZone('娱乐'), true);
+
+      const afterAddZone = PrefsStore.settings();
+      assert.deepEqual(afterAddZone.homeFilter.blockedZones, ['娱乐']);
+      assert.deepEqual(
+        afterAddZone.homeFilter.savedProfiles[0].blockedZones,
+        ['娱乐'],
+        'PrefsStore.addBlockedZone must sync active profile so re-applying profile never drops newly blocked zone'
+      );
+
+      // Invalid activeProfileId is scrubbed at saveSettings write boundary
+      afterAddZone.homeFilter.activeProfileId = 'fp_dangling';
+      PrefsStore.saveSettings(afterAddZone);
+      assert.equal(PrefsStore.settings().homeFilter.activeProfileId, '');
+    } finally {
+      PrefsStore.saveSettings(prevSettings);
+    }
+
+    // 3. PrefsResetHelper keepPersonalRules normalizes savedProfiles via normalizeHomeFilterProfiles
+    const dirtyCurrent = defaultAppSettings();
+    dirtyCurrent.homeFilter.savedProfiles = [
+      { id: 'fp_keep', name: ' 保留方案 ', presetTier: 'bad_tier', blockedKeywords: [' 推广 ', '推广'] } as unknown as typeof pActive
+    ];
+    dirtyCurrent.homeFilter.activeProfileId = 'fp_keep';
+    const keepRulesOpts = Object.assign({}, defaultPrefsResetOptions(), { keepPersonalRules: true });
+    const resetKept = buildResetAppSettings(dirtyCurrent, defaultAppSettings(), keepRulesOpts);
+    assert.equal(resetKept.homeFilter.savedProfiles.length, 1);
+    assert.equal(resetKept.homeFilter.savedProfiles[0].name, '保留方案');
+    assert.equal(resetKept.homeFilter.savedProfiles[0].presetTier, 'off');
+    assert.deepEqual(resetKept.homeFilter.savedProfiles[0].blockedKeywords, ['推广']);
+    assert.deepEqual(resetKept.homeFilter.savedProfiles[0].onlyKeywords, []);
+    assert.equal(resetKept.homeFilter.activeProfileId, '');
+
+    // 4. PrefsBackupHelper.mergeBackupSettingsJsonPayload validates activeProfileId against merged savedProfiles
+    const mergedDangling = mergeBackupSettingsJsonPayload(defaultAppSettings(), {
+      homeFilter: {
+        activeProfileId: 'fp_nonexistent',
+        savedProfiles: [{ id: 'fp_real', name: '真实方案' }]
+      }
+    }, 'overwrite');
+    const mergedDanglingHf = mergedDangling['homeFilter'] as Record<string, Object>;
+    assert.equal(mergedDanglingHf['activeProfileId'], '');
+
+    const mergedValid = mergeBackupSettingsJsonPayload(defaultAppSettings(), {
+      homeFilter: {
+        activeProfileId: 'fp_real',
+        savedProfiles: [{ id: 'fp_real', name: '真实方案' }]
+      }
+    }, 'overwrite');
+    const mergedValidHf = mergedValid['homeFilter'] as Record<string, Object>;
+    assert.equal(mergedValidHf['activeProfileId'], 'fp_real');
+
+    // 5. ArkTS nominal subtyping guard (arkts-no-structural-typing)
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    assert.equal(prefsSrc.includes('export interface HomeFilterConfig extends HomeFilterActiveSnapshotLike'), true);
+  });
+
+  it('aligns sibling AudioPlayerPage, Index audioPlayerCover & InAppPip live stream mode with Live Bg-Listen (#794 elevation)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const audioPageSrc = read('entry/src/main/ets/feature/listen/AudioPlayerPage.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const inAppPipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+
+    // AudioPlayerPage consumes videoReturnMode session when returning to live/video instead of leaving stale session paused
+    assert.equal(audioPageSrc.includes('@StorageLink(StorageKeys.AUDIO_VIDEO_RETURN_MODE) audioVideoReturnMode: boolean = false;'), true);
+    assert.equal(audioPageSrc.includes('AudioPlayerManager.shared().consumeVideoReturnToPlayer()'), true);
+    assert.equal(audioPageSrc.includes("this.audioVideoReturnMode ? '回直播' : '看直播'"), true);
+    assert.equal(audioPageSrc.includes("this.audioVideoReturnMode ? '回视频' : '看视频'"), true);
+    assert.equal(audioPageSrc.includes("this.audioVideoReturnMode ? '听直播' : '直播电台'"), true);
+
+    // Index audioPlayerCover matches AudioMiniBar forceVideoMode + bangumi preload parity
+    assert.equal((indexSrc.match(/p\.forceVideoMode = true;/g) || []).length >= 2, true);
+    assert.equal((indexSrc.match(/PlayPreloadCache\.warmBangumi\(/g) || []).length >= 3, true);
+
+    // InAppPip immediately marks liveStreamMode on both adopted and newly created AvPlayerController instances
+    assert.equal((inAppPipSrc.match(/ctrl\.setLiveStreamMode\(isLive\);/g) || []).length, 2);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['AudioPlayerPage.ets', audioPageSrc],
+      ['Index.ets', indexSrc],
+      ['InAppPip.ets', inAppPipSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+
+  it('verifies joint multi-issue coexistence across ContinuousTaskHub and all 6 PrefsDomains / Telemetry / Backup / Reset (#791 + #793 + #794 + #798)', () => {
+    // 1. Live Bg-Listen (AUDIO_PLAYBACK) + Background Offline Download (DATA_TRANSFER) simultaneous task isolation
+    assert.equal(resolveContinuousTaskEventTarget(101, 101, 202), 'audio');
+    assert.equal(resolveContinuousTaskEventTarget(202, 101, 202), 'data_transfer');
+    assert.equal(resolveBgTaskStopStrategy(202, true), 'stop_by_id');
+    assert.equal(resolveBgTaskStopStrategy(101, true), 'stop_by_id');
+
+    // 2. Simultaneous change of all 4 tickets' settings isolates domains, telemetry diff, backup merge & reset
+    const def = defaultAppSettings();
+    const joint = defaultAppSettings();
+    joint.bgOfflineDownload = false; // #791 (playback)
+    joint.liveBgPlay = false; // #794 (playback)
+    joint.liveAutoPlayOnEnter = false; // #794 (playback)
+    joint.liveAutoBgListenOnLeave = true; // #794 (playback)
+    joint.clipboardLinkPromptScope = 'all_web'; // #798 (general)
+    const pJoint = HomeFilterEngine.createProfileFromConfig(joint.homeFilter, 'fp_joint', '融合方案');
+    pJoint.onlyKeywords = ['科技'];
+    joint.homeFilter = HomeFilterEngine.upsertProfile(joint.homeFilter, pJoint, true); // #793 (filter)
+
+    const domDiff = computeChangedPrefsDomains(def, joint);
+    assert.equal(domDiff.playback, true);
+    assert.equal(domDiff.general, true);
+    assert.equal(domDiff.filter, true);
+    assert.equal(domDiff.appearance, false);
+    assert.equal(domDiff.danmaku, false);
+    assert.equal(domDiff.upRemarks, false);
+
+    const defSafe = extractSafePrefsMap(def, def);
+    const jointSafe = extractSafePrefsMap(joint, def);
+    const diffKeys = computeDiffSafePrefKeys(jointSafe, defSafe).sort();
+    assert.deepEqual(diffKeys, [
+      'bgOfflineDownload',
+      'clipboardLinkPromptScope',
+      'homeFilterEnabled',
+      'liveAutoBgListenOnLeave',
+      'liveAutoPlayOnEnter',
+      'liveBgPlay'
+    ]);
+    const touched = collectNewlyTouchedPrefKeys(def, joint, [], def).sort();
+    assert.deepEqual(touched, diffKeys);
+
+    // Default reset keeps filter profiles safe (keepPersonalRules=true) while resetting active switches, and keepPersonalRules=false clears them
+    const resetAll = buildResetAppSettings(joint, def, defaultPrefsResetOptions());
+    assert.equal(resetAll.bgOfflineDownload, true);
+    assert.equal(resetAll.liveBgPlay, true);
+    assert.equal(resetAll.liveAutoPlayOnEnter, true);
+    assert.equal(resetAll.liveAutoBgListenOnLeave, false);
+    assert.equal(resetAll.clipboardLinkPromptScope, 'strict');
+    assert.equal(resetAll.homeFilter.savedProfiles.length, 1);
+    assert.equal(resetAll.homeFilter.savedProfiles[0].id, 'fp_joint');
+    assert.equal(resetAll.homeFilter.activeProfileId, '');
+
+    const resetWipeRules = buildResetAppSettings(
+      joint,
+      def,
+      Object.assign({}, defaultPrefsResetOptions(), { keepPersonalRules: false })
+    );
+    assert.deepEqual(resetWipeRules.homeFilter.savedProfiles, []);
+    assert.equal(resetWipeRules.homeFilter.activeProfileId, '');
   });
 });

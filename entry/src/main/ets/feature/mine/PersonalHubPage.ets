@@ -49,6 +49,11 @@ import {
   buildVideoCardFromOfflineCache
 } from '../../core/player/OfflinePlaybackRules';
 import { OfflineCacheManager, OfflineQueueTaskSnapshot } from '../../core/storage/OfflineCacheManager';
+import {
+  BG_OFFLINE_DOWNLOAD_DEFAULT,
+  formatBgOfflineDownloadToast,
+  formatOfflineQueueBgBadge
+} from '../../core/storage/OfflineDownloadBgRules';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { resolveVideoCardAutoResumeMs } from './MineNavHelper';
 import { OfflineExportSheetView } from './OfflineExportSheet';
@@ -203,6 +208,8 @@ export struct PersonalHubPage {
   @StorageLink('mineAssetsTick') @Watch('onOfflineSyncTick') mineAssetsTick: number = 0;
   @StorageLink('offlineQueueTick') @Watch('onOfflineQueueTick') offlineQueueTick: number = 0;
   @StorageLink(StorageKeys.OFFLINE_PENDING_GALLERY_COUNT) pendingGalleryCount: number = 0;
+  @StorageLink(StorageKeys.BG_OFFLINE_DOWNLOAD) bgOfflineDownload: boolean = BG_OFFLINE_DOWNLOAD_DEFAULT;
+  @StorageLink(StorageKeys.OFFLINE_BG_TASK_ACTIVE) offlineBgTaskActive: boolean = false;
   @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
   @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
   @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
@@ -1107,6 +1114,36 @@ export struct PersonalHubPage {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
+
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.cloud_and_arrow_down'))
+          .fontSize(13)
+          .fontColor([this.bgOfflineDownload ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : (this.themeDark ? Tokens.dim2 : Tokens.dim2)])
+        Text(formatOfflineQueueBgBadge(this.bgOfflineDownload, this.offlineBgTaskActive))
+          .fontSize(11)
+          .fontColor(this.bgOfflineDownload ? (this.themeDark ? Tokens.dim : Tokens.dim) : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .id('offline_queue_bg_status_pill')
+      .width('100%')
+      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+      .borderRadius(Tokens.rSm)
+      .backgroundColor(this.themeDark ? Tokens.surface2 : Tokens.surface2)
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+      .onClick(() => {
+        if (!this.bgOfflineDownload) {
+          Haptics.toggle(true);
+          PrefsStore.setBgOfflineDownload(true);
+          OfflineCacheManager.syncBackgroundDownloadSetting(true);
+          Toast.info(formatBgOfflineDownloadToast(true));
+        } else {
+          Haptics.tick();
+          Toast.info('后台离线缓存已开启，可直接切后台或息屏继续下载');
+        }
+      })
 
       ForEach(this.visibleQueueTasks(), (t: OfflineQueueTaskSnapshot) => {
         OfflineQueueTaskRow({

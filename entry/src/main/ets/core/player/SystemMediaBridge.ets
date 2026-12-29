@@ -3,8 +3,10 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { AppCtx } from '../../common/AppCtx';
+import { ContinuousTaskHub, ContinuousTaskStartResult } from '../../common/ContinuousTaskHub';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
+import { BgTaskSnapshotLite } from '../storage/OfflineDownloadBgRules';
 import { PrefsStore } from '../storage/PrefsStore';
 
 export { decidePauseAction, PauseNativeAction } from './PlayPauseTransition';
@@ -399,17 +401,13 @@ export class SystemMediaBridge {
   private static lastSessionDestroyedAt: number = 0;
   private static systemCastConnected: boolean = false;
 
-  // UIAbility 级全局后台长时任务状态
+  // UIAbility 级音频后台长时任务状态（经 ContinuousTaskHub 与 DATA_TRANSFER 独立并行隔离）
   private static bgTaskRunning: boolean = false;
   private static bgTaskSuspended: boolean = false;
   private static bgTaskListenersBound: boolean = false;
-  private static bgTaskOpChain: Promise<void> = Promise.resolve();
   private static bgTaskStopTimer: number = -1;
   private static trackSwitchKeepAliveUntil: number = 0;
   private static cachedWantAgent: WantAgent | null = null;
-  private static onBgTaskCancelCb: ((info: backgroundTaskManager.ContinuousTaskCancelInfo) => void) | null = null;
-  private static onBgTaskSuspendCb: ((info: backgroundTaskManager.ContinuousTaskSuspendInfo) => void) | null = null;
-  private static onBgTaskActiveCb: ((info: backgroundTaskManager.ContinuousTaskActiveInfo) => void) | null = null;
 
   static bindActiveOwnerProvider(provider: () => SystemMediaHost | null): void {
     SystemMediaBridge.activeOwnerProvider = provider;
@@ -592,16 +590,7 @@ export class SystemMediaBridge {
   }
 
   private static enqueueBgTaskOp(task: () => Promise<void>): Promise<void> {
-    const run = async (): Promise<void> => {
-      try {
-        await task();
-      } catch (err) {
-        DiagLog.record('BG', 'bgTaskOp err=' + String(err));
-      }
-    };
-    const next: Promise<void> = SystemMediaBridge.bgTaskOpChain.then(run, run);
-    SystemMediaBridge.bgTaskOpChain = next;
-    return next;
+    return ContinuousTaskHub.enqueueOp(task);
   }
 
   private static enqueueSessionOp(task: () => Promise<void>): Promise<void> {
@@ -660,48 +649,35 @@ export class SystemMediaBridge {
       return;
     }
     SystemMediaBridge.bgTaskListenersBound = true;
-    const cancelCb = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
-      SystemMediaBridge.bgTaskRunning = false;
-      SystemMediaBridge.bgTaskSuspended = false;
-      DiagLog.record('BG', 'continuousTaskCancel id=' + String(info.id) + ' reason=' + String(info.reason));
-      if (info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL ||
-        info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL_REMOVE_NOTIFICATION) {
-        const owner: SystemMediaHost | null = SystemMediaBridge.activeOwnerProvider();
-        if (owner !== null && !owner.isDisposed()) {
-          owner.pause();
+    ContinuousTaskHub.registerChannelCallbacks('audio', {
+      onCancel: (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
+        SystemMediaBridge.bgTaskRunning = false;
+        SystemMediaBridge.bgTaskSuspended = false;
+        DiagLog.record('BG', 'continuousTaskCancel id=' + String(info.id) + ' reason=' + String(info.reason));
+        if (info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL ||
+          info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL_REMOVE_NOTIFICATION) {
+          const owner: SystemMediaHost | null = SystemMediaBridge.activeOwnerProvider();
+          if (owner !== null && !owner.isDisposed()) {
+            owner.pause();
+          }
         }
-      }
-    };
-    const suspendCb = (info: backgroundTaskManager.ContinuousTaskSuspendInfo): void => {
-      SystemMediaBridge.bgTaskSuspended = info.suspendState;
-      DiagLog.record('BG', 'continuousTaskSuspend id=' + String(info.continuousTaskId) +
-        ' state=' + (info.suspendState ? '1' : '0') + ' reason=' + String(info.suspendReason));
-      if (info.suspendState && SystemMediaBridge.hasLiveBackgroundOwner()) {
-        const owner: SystemMediaHost | null = SystemMediaBridge.activeOwnerProvider();
-        if (owner !== null && !owner.isDisposed()) {
-          void SystemMediaBridge.ensureSession(owner, false);
+      },
+      onSuspend: (info: backgroundTaskManager.ContinuousTaskSuspendInfo): void => {
+        SystemMediaBridge.bgTaskSuspended = info.suspendState;
+        DiagLog.record('BG', 'continuousTaskSuspend id=' + String(info.continuousTaskId) +
+          ' state=' + (info.suspendState ? '1' : '0') + ' reason=' + String(info.suspendReason));
+        if (info.suspendState && SystemMediaBridge.hasLiveBackgroundOwner()) {
+          const owner: SystemMediaHost | null = SystemMediaBridge.activeOwnerProvider();
+          if (owner !== null && !owner.isDisposed()) {
+            void SystemMediaBridge.ensureSession(owner, false);
+          }
         }
+      },
+      onActive: (info: backgroundTaskManager.ContinuousTaskActiveInfo): void => {
+        SystemMediaBridge.bgTaskSuspended = false;
+        DiagLog.record('BG', 'continuousTaskActive id=' + String(info.id));
       }
-    };
-    const activeCb = (info: backgroundTaskManager.ContinuousTaskActiveInfo): void => {
-      SystemMediaBridge.bgTaskSuspended = false;
-      DiagLog.record('BG', 'continuousTaskActive id=' + String(info.id));
-    };
-    SystemMediaBridge.onBgTaskCancelCb = cancelCb;
-    SystemMediaBridge.onBgTaskSuspendCb = suspendCb;
-    SystemMediaBridge.onBgTaskActiveCb = activeCb;
-    try {
-      backgroundTaskManager.on('continuousTaskCancel', cancelCb);
-    } catch (_ce) {
-    }
-    try {
-      backgroundTaskManager.on('continuousTaskSuspend', suspendCb);
-    } catch (_se) {
-    }
-    try {
-      backgroundTaskManager.on('continuousTaskActive', activeCb);
-    } catch (_ae) {
-    }
+    });
   }
 
   static extendBackgroundSwitchGrace(graceMs: number = 6500): void {
@@ -725,9 +701,9 @@ export class SystemMediaBridge {
       let needStart: boolean = !SystemMediaBridge.bgTaskRunning || SystemMediaBridge.bgTaskSuspended;
       if (!needStart && forceRefresh) {
         try {
-          const activeList: backgroundTaskManager.ContinuousTaskInfo[] =
-            await backgroundTaskManager.getAllContinuousTasks(ctx, false);
+          const activeList: BgTaskSnapshotLite[] = await ContinuousTaskHub.queryChannelTasks(ctx, 'audio', false);
           if (activeList.length > 0) {
+            ContinuousTaskHub.setTrackedTask('audio', activeList[0].continuousTaskId, activeList[0].notificationId);
             SystemMediaBridge.bgTaskRunning = true;
             SystemMediaBridge.bgTaskSuspended = false;
             resultOk = true;
@@ -748,10 +724,7 @@ export class SystemMediaBridge {
         return;
       }
       if (SystemMediaBridge.bgTaskSuspended) {
-        try {
-          await backgroundTaskManager.stopBackgroundRunning(ctx);
-        } catch (_stErr) {
-        }
+        await ContinuousTaskHub.stopChannelTask(ctx, 'audio');
         SystemMediaBridge.bgTaskRunning = false;
         SystemMediaBridge.bgTaskSuspended = false;
       }
@@ -760,66 +733,68 @@ export class SystemMediaBridge {
         resultOk = false;
         return;
       }
-      try {
-        await backgroundTaskManager.startBackgroundRunning(ctx, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, agent);
+      const startRes: ContinuousTaskStartResult = await ContinuousTaskHub.startChannelTask(ctx, 'audio', agent);
+      if (startRes.ok) {
         SystemMediaBridge.bgTaskRunning = true;
         SystemMediaBridge.bgTaskSuspended = false;
-        DiagLog.record('BG', 'startBackgroundRunning ok');
+        DiagLog.record('BG', 'startBackgroundRunning ok id=' + String(startRes.continuousTaskId));
         resultOk = true;
-      } catch (err) {
-        const be: BusinessError = err as BusinessError;
-        DiagLog.record('BG', 'startBackgroundRunning err=' + String(be.code ?? '') + ' ' + String(be.message ?? err));
-        if (be.code === 9800005) {
-          let querySucceeded: boolean = false;
-          let hasActiveAfter: boolean = false;
-          let confirmedSuspendedOnly: boolean = false;
-          try {
-            const activeAfter: backgroundTaskManager.ContinuousTaskInfo[] =
-              await backgroundTaskManager.getAllContinuousTasks(ctx, false);
-            querySucceeded = true;
-            hasActiveAfter = activeAfter.length > 0;
-            if (!hasActiveAfter) {
-              const allWithSuspended: backgroundTaskManager.ContinuousTaskInfo[] =
-                await backgroundTaskManager.getAllContinuousTasks(ctx, true);
-              confirmedSuspendedOnly = allWithSuspended.length > 0;
-            }
-          } catch (_ge) {
+        return;
+      }
+      DiagLog.record('BG', 'startBackgroundRunning err=' + String(startRes.errorCode) + ' ' + startRes.errorMsg);
+      if (startRes.errorCode === 9800005) {
+        let querySucceeded: boolean = false;
+        let hasActiveAfter: boolean = false;
+        let confirmedSuspendedOnly: boolean = false;
+        let adoptedTaskId: number = -1;
+        let adoptedNotifId: number = -1;
+        try {
+          const activeAfter: BgTaskSnapshotLite[] = await ContinuousTaskHub.queryChannelTasks(ctx, 'audio', false);
+          querySucceeded = true;
+          hasActiveAfter = activeAfter.length > 0;
+          if (hasActiveAfter) {
+            adoptedTaskId = activeAfter[0].continuousTaskId;
+            adoptedNotifId = activeAfter[0].notificationId;
+          } else {
+            const allWithSuspended: BgTaskSnapshotLite[] = await ContinuousTaskHub.queryChannelTasks(ctx, 'audio', true);
+            confirmedSuspendedOnly = allWithSuspended.length > 0;
           }
-          const action: BgTask9800005Action = decideBgTask9800005Recovery({
-            hasActiveTasksAfter: hasActiveAfter,
-            appInBackground: SystemMediaBridge.appInBackground,
-            confirmedSuspendedOnly: confirmedSuspendedOnly,
-            querySucceeded: querySucceeded,
-            wasRunningBefore: SystemMediaBridge.bgTaskRunning
-          });
-          if (action === 'already_active') {
-            SystemMediaBridge.bgTaskRunning = true;
-            SystemMediaBridge.bgTaskSuspended = false;
-            resultOk = true;
-            return;
+        } catch (_ge) {
+        }
+        const action: BgTask9800005Action = decideBgTask9800005Recovery({
+          hasActiveTasksAfter: hasActiveAfter,
+          appInBackground: SystemMediaBridge.appInBackground,
+          confirmedSuspendedOnly: confirmedSuspendedOnly,
+          querySucceeded: querySucceeded,
+          wasRunningBefore: SystemMediaBridge.bgTaskRunning
+        });
+        if (action === 'already_active') {
+          if (adoptedTaskId > 0) {
+            ContinuousTaskHub.setTrackedTask('audio', adoptedTaskId, adoptedNotifId);
           }
-          if (action === 'preserve_bg_state') {
-            resultOk = SystemMediaBridge.bgTaskRunning;
-            return;
-          }
-          try {
-            await backgroundTaskManager.stopBackgroundRunning(ctx);
-          } catch (_se2) {
-          }
-          try {
-            await backgroundTaskManager.startBackgroundRunning(ctx, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, agent);
-            SystemMediaBridge.bgTaskRunning = true;
-            SystemMediaBridge.bgTaskSuspended = false;
-            DiagLog.record('BG', 'startBackgroundRunning retry ok');
-            resultOk = true;
-          } catch (retryErr) {
-            SystemMediaBridge.bgTaskRunning = false;
-            DiagLog.record('BG', 'startBackgroundRunning retry fail=' + String(retryErr));
-            resultOk = false;
-          }
+          SystemMediaBridge.bgTaskRunning = true;
+          SystemMediaBridge.bgTaskSuspended = false;
+          resultOk = true;
+          return;
+        }
+        if (action === 'preserve_bg_state') {
+          resultOk = SystemMediaBridge.bgTaskRunning;
+          return;
+        }
+        await ContinuousTaskHub.stopChannelTask(ctx, 'audio');
+        const retryRes: ContinuousTaskStartResult = await ContinuousTaskHub.startChannelTask(ctx, 'audio', agent);
+        if (retryRes.ok) {
+          SystemMediaBridge.bgTaskRunning = true;
+          SystemMediaBridge.bgTaskSuspended = false;
+          DiagLog.record('BG', 'startBackgroundRunning retry ok id=' + String(retryRes.continuousTaskId));
+          resultOk = true;
         } else {
+          SystemMediaBridge.bgTaskRunning = false;
+          DiagLog.record('BG', 'startBackgroundRunning retry fail=' + String(retryRes.errorCode) + ' ' + retryRes.errorMsg);
           resultOk = false;
         }
+      } else {
+        resultOk = false;
       }
     });
     return task.then(() => resultOk);
@@ -841,14 +816,13 @@ export class SystemMediaBridge {
       if (SystemMediaBridge.hasLiveBackgroundOwner()) {
         return;
       }
-      if (!SystemMediaBridge.bgTaskRunning && !SystemMediaBridge.bgTaskSuspended) {
+      if (!SystemMediaBridge.bgTaskRunning &&
+        !SystemMediaBridge.bgTaskSuspended &&
+        ContinuousTaskHub.getTrackedTaskId('audio') <= 0) {
         return;
       }
-      try {
-        await backgroundTaskManager.stopBackgroundRunning(ctx);
-        DiagLog.record('BG', 'stopBackgroundRunning ok');
-      } catch (_e) {
-      }
+      await ContinuousTaskHub.stopChannelTask(ctx, 'audio');
+      DiagLog.record('BG', 'stopBackgroundRunning audio ok');
       SystemMediaBridge.bgTaskRunning = false;
       SystemMediaBridge.bgTaskSuspended = false;
     });
@@ -868,30 +842,7 @@ export class SystemMediaBridge {
     SystemMediaBridge.clearBgTaskStopTimer();
     SystemMediaBridge.clearIdleDestroyTimer();
     SystemMediaBridge.systemCastConnected = false;
-    if (SystemMediaBridge.bgTaskListenersBound) {
-      SystemMediaBridge.bgTaskListenersBound = false;
-      try {
-        if (SystemMediaBridge.onBgTaskCancelCb !== null) {
-          backgroundTaskManager.off('continuousTaskCancel', SystemMediaBridge.onBgTaskCancelCb);
-        }
-      } catch (_ce) {
-      }
-      try {
-        if (SystemMediaBridge.onBgTaskSuspendCb !== null) {
-          backgroundTaskManager.off('continuousTaskSuspend', SystemMediaBridge.onBgTaskSuspendCb);
-        }
-      } catch (_se) {
-      }
-      try {
-        if (SystemMediaBridge.onBgTaskActiveCb !== null) {
-          backgroundTaskManager.off('continuousTaskActive', SystemMediaBridge.onBgTaskActiveCb);
-        }
-      } catch (_ae) {
-      }
-      SystemMediaBridge.onBgTaskCancelCb = null;
-      SystemMediaBridge.onBgTaskSuspendCb = null;
-      SystemMediaBridge.onBgTaskActiveCb = null;
-    }
+    SystemMediaBridge.bgTaskListenersBound = false;
     if (SystemMediaBridge.sharedSession !== null) {
       const deadSess: avSession.AVSession = SystemMediaBridge.sharedSession;
       SystemMediaBridge.clearSharedSessionRefs();
@@ -900,9 +851,7 @@ export class SystemMediaBridge {
       });
     }
     const ctx = AppCtx.abilityOrNull();
-    if (ctx !== null && (SystemMediaBridge.bgTaskRunning || SystemMediaBridge.bgTaskSuspended)) {
-      void backgroundTaskManager.stopBackgroundRunning(ctx).catch(() => {});
-    }
+    ContinuousTaskHub.disposeAll(ctx);
     SystemMediaBridge.bgTaskRunning = false;
     SystemMediaBridge.bgTaskSuspended = false;
     SystemMediaBridge.cachedWantAgent = null;

@@ -24,6 +24,11 @@ import {
   normalizeLocalBlacklistSort,
   sanitizeBlockedUpNote
 } from '../filter/LocalBlacklistHelper';
+import {
+  normalizeHomeFilterProfile,
+  normalizeHomeFilterProfiles,
+  resolveValidActiveProfileId
+} from '../filter/HomeFilterProfileRules';
 
 const BACKUP_SECRETS_AAD: string = 'balabala_api_keys_v1';
 const BACKUP_SECRETS_PBKDF2_ITER: number = 60000;
@@ -261,8 +266,8 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'danmakuAvoidTopControls', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar', 'playerPanelLayoutMode',
-  'mineModules', 'searchLandingOrder', 'listenPlaylistOrder', 'homeTabs', 'homeZonePinned', 'audioOnlyMode', 'autoBgListenOnLeave', 'playerSubRoutePlayMode', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
-  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'playerIntroCollapseChapters', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerHideStatusBar', 'playerNonFsFillAdaptive', 'playerLandscapeFsFillKeepFit', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'imageSaveLocation', 'offlinePlayExpandList', 'carAutoLargeScreen', 'openBiliLinks', 'clipboardLinkPrompt',
+  'mineModules', 'searchLandingOrder', 'listenPlaylistOrder', 'homeTabs', 'homeZonePinned', 'audioOnlyMode', 'autoBgListenOnLeave', 'liveBgPlay', 'liveAutoPlayOnEnter', 'liveAutoBgListenOnLeave', 'playerSubRoutePlayMode', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
+  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'playerIntroCollapseChapters', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerHideStatusBar', 'playerNonFsFillAdaptive', 'playerLandscapeFsFillKeepFit', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'bgOfflineDownload', 'autoSaveCacheToGallery', 'imageSaveLocation', 'offlinePlayExpandList', 'carAutoLargeScreen', 'openBiliLinks', 'clipboardLinkPrompt', 'clipboardLinkPromptScope',
   'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode', 'volumeSlideSensitivity',
   'tapCurrentTabRefresh'
 ];
@@ -766,26 +771,22 @@ function mergeBackupHomeFilterProfiles(
   const order: string[] = [];
   if (strategy === 'merge') {
     for (let i = 0; i < current.length; i++) {
-      const p: HomeFilterProfile = current[i];
-      if (p !== null && p !== undefined && typeof p.id === 'string' && p.id !== '') {
-        if (!byId.has(p.id)) {
-          order.push(p.id);
+      const normCur: HomeFilterProfile | null = normalizeHomeFilterProfile(current[i] as Object);
+      if (normCur !== null) {
+        if (!byId.has(normCur.id)) {
+          order.push(normCur.id);
         }
-        byId.set(p.id, p);
+        byId.set(normCur.id, normCur);
       }
     }
   }
   for (let i = 0; i < imported.length; i++) {
-    const raw: Object = imported[i];
-    if (!isPlainRecord(raw)) {
-      continue;
-    }
-    const p = raw as HomeFilterProfile;
-    if (typeof p.id === 'string' && p.id.trim() !== '') {
-      if (!byId.has(p.id)) {
-        order.push(p.id);
+    const normImp: HomeFilterProfile | null = normalizeHomeFilterProfile(imported[i]);
+    if (normImp !== null) {
+      if (!byId.has(normImp.id)) {
+        order.push(normImp.id);
       }
-      byId.set(p.id, p);
+      byId.set(normImp.id, normImp);
     }
   }
   const out: HomeFilterProfile[] = [];
@@ -857,6 +858,9 @@ function mergeHomeFilterPayload(
       merged[k] = val;
     }
   }
+  const finalProfiles: HomeFilterProfile[] = normalizeHomeFilterProfiles(merged['savedProfiles']);
+  merged['savedProfiles'] = finalProfiles as Object;
+  merged['activeProfileId'] = resolveValidActiveProfileId(merged['activeProfileId'], finalProfiles) as Object;
   return merged;
 }
 
@@ -872,7 +876,20 @@ export function mergeBackupSettingsJsonPayload(
   strategy: BackupImportStrategy
 ): Record<string, Object> {
   if (strategy === 'overwrite') {
-    return JSON.parse(JSON.stringify(importedObj)) as Record<string, Object>;
+    const copy = JSON.parse(JSON.stringify(importedObj)) as Record<string, Object>;
+    if (isPlainRecord(copy['homeFilter'])) {
+      const hfRec = copy['homeFilter'] as Record<string, Object>;
+      if (hfRec['savedProfiles'] !== undefined || hfRec['activeProfileId'] !== undefined) {
+        const cleanProfiles: HomeFilterProfile[] = normalizeHomeFilterProfiles(hfRec['savedProfiles']);
+        if (hfRec['savedProfiles'] !== undefined) {
+          hfRec['savedProfiles'] = cleanProfiles as Object;
+        }
+        if (hfRec['activeProfileId'] !== undefined) {
+          hfRec['activeProfileId'] = resolveValidActiveProfileId(hfRec['activeProfileId'], cleanProfiles) as Object;
+        }
+      }
+    }
+    return copy;
   }
   const merged = JSON.parse(JSON.stringify(current)) as Record<string, Object>;
   const ks: string[] = Object.keys(importedObj);
@@ -994,6 +1011,16 @@ export function applyImportedFilterRulesToSettings(
       if (Array.isArray(hf['onlyZones'])) {
         cfg.homeFilter.onlyZones = mergeBackupStringLists(cfg.homeFilter.onlyZones, hf['onlyZones'] as Object[], strategy);
         touchedAny = true;
+      }
+      if (Array.isArray(hf['savedProfiles'])) {
+        cfg.homeFilter.savedProfiles = mergeBackupHomeFilterProfiles(cfg.homeFilter.savedProfiles, hf['savedProfiles'] as Object[], strategy);
+        touchedAny = true;
+      }
+      if (typeof hf['activeProfileId'] === 'string') {
+        cfg.homeFilter.activeProfileId = resolveValidActiveProfileId(hf['activeProfileId'], cfg.homeFilter.savedProfiles);
+        touchedAny = true;
+      } else {
+        cfg.homeFilter.activeProfileId = resolveValidActiveProfileId(cfg.homeFilter.activeProfileId as Object, cfg.homeFilter.savedProfiles);
       }
       if (typeof hf['enabled'] === 'boolean') {
         cfg.homeFilter.enabled = hf['enabled'] as boolean;

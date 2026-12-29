@@ -23,6 +23,7 @@ export struct ClipboardLinkBanner {
   @Prop verifiedCandidate: string = '';
   @Prop verifiedKindLabel: string = '';
   @Prop verifiedPreview: string = '';
+  @Prop fromBiliOfficial: boolean = false;
   @Consume('stack') stack: NavPathStack;
   onDismiss: () => void = () => {};
 
@@ -61,6 +62,9 @@ export struct ClipboardLinkBanner {
       const label: string = this.verifiedKindLabel !== '' ? this.verifiedKindLabel : '链接';
       return '检测到 B 站' + label;
     }
+    if (this.fromBiliOfficial) {
+      return '检测到哔哩哔哩剪贴板链接';
+    }
     return '检测到剪贴板链接';
   }
 
@@ -69,6 +73,9 @@ export struct ClipboardLinkBanner {
       return this.verifiedPreview !== ''
         ? (this.verifiedPreview + ' · 点右侧立即打开')
         : '点右侧立即打开 B 站内容';
+    }
+    if (this.fromBiliOfficial) {
+      return '点粘贴本地校验后直达';
     }
     return '点粘贴校验 B 站 / BV / av';
   }

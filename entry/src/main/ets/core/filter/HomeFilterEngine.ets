@@ -22,6 +22,16 @@ import {
   normalizeDynLotteryFilterMode,
   shouldFilterDynamicByLotteryMode
 } from './DynamicLotteryRules';
+import {
+  SyncedHomeFilterProfilesResult,
+  cloneHomeFilterProfile,
+  cloneHomeFilterProfiles,
+  homeFilterTierLabel,
+  normalizeHomeFilterProfile,
+  normalizeHomeFilterTier,
+  normalizeProfileStringList,
+  syncActiveHomeFilterProfileInList
+} from './HomeFilterProfileRules';
 
 export interface CommentFilterOutcome {
   items: CommentItem[];
@@ -208,19 +218,7 @@ export class HomeFilterEngine {
   }
 
   static tierLabel(tier: string): string {
-    if (tier === 'light') {
-      return '轻度';
-    }
-    if (tier === 'sift') {
-      return '淘沙';
-    }
-    if (tier === 'strict') {
-      return '严选';
-    }
-    if (tier === 'custom') {
-      return '自定义';
-    }
-    return '不限';
+    return homeFilterTierLabel(tier);
   }
 
   private static cloneUpEntries(list: BlockedUpEntry[]): BlockedUpEntry[] {
@@ -263,26 +261,128 @@ export class HomeFilterEngine {
       blockChargeOnly: src.blockChargeOnly,
       exemptFollowedUps: src.exemptFollowedUps,
       activeProfileId: src.activeProfileId,
-      savedProfiles: src.savedProfiles.slice()
+      savedProfiles: cloneHomeFilterProfiles(src.savedProfiles)
     };
   }
 
   static applyProfile(cfg: HomeFilterConfig, prof: HomeFilterProfile): HomeFilterConfig {
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(cfg);
+    const clean: HomeFilterProfile | null = normalizeHomeFilterProfile(prof as Object, prof.id);
+    if (clean === null) {
+      return next;
+    }
     next.enabled = true;
-    next.activeProfileId = prof.id;
-    next.strictMode = prof.strictMode;
-    next.presetTier = prof.presetTier;
-    next.minViews = prof.minViews;
-    next.minLikeRatePct = prof.minLikeRatePct;
-    next.minDurationSec = prof.minDurationSec;
-    next.maxDurationSec = prof.maxDurationSec;
-    next.maxPubAgeDays = prof.maxPubAgeDays;
-    next.onlyUps = prof.onlyUps.slice();
-    next.blockedKeywords = prof.blockedKeywords.slice();
-    next.onlyKeywords = prof.onlyKeywords.slice();
-    next.blockedZones = prof.blockedZones.slice();
-    next.onlyZones = prof.onlyZones.slice();
+    next.activeProfileId = clean.id;
+    next.strictMode = clean.strictMode;
+    next.presetTier = clean.presetTier;
+    next.minViews = clean.minViews;
+    next.minLikeRatePct = clean.minLikeRatePct;
+    next.minDurationSec = clean.minDurationSec;
+    next.maxDurationSec = clean.maxDurationSec;
+    next.maxPubAgeDays = clean.maxPubAgeDays;
+    next.onlyUps = clean.onlyUps.slice();
+    next.blockedKeywords = clean.blockedKeywords.slice();
+    next.onlyKeywords = clean.onlyKeywords.slice();
+    next.blockedZones = clean.blockedZones.slice();
+    next.onlyZones = clean.onlyZones.slice();
+    return next;
+  }
+
+  /** 将当前首页筛选规则与阈值快照为一条规范化方案 */
+  static createProfileFromConfig(cfg: HomeFilterConfig, id: string, name: string): HomeFilterProfile {
+    const cleanId: string = id.trim() !== '' ? id.trim() : ('fp_' + String(Date.now()));
+    const cleanName: string = name.trim() !== '' ? name.trim() : '未命名方案';
+    return cloneHomeFilterProfile({
+      id: cleanId,
+      name: cleanName,
+      strictMode: cfg.strictMode,
+      presetTier: normalizeHomeFilterTier(cfg.presetTier as Object),
+      minViews: cfg.minViews,
+      minLikeRatePct: cfg.minLikeRatePct,
+      minDurationSec: cfg.minDurationSec,
+      maxDurationSec: cfg.maxDurationSec,
+      maxPubAgeDays: cfg.maxPubAgeDays,
+      onlyUps: normalizeProfileStringList(cfg.onlyUps as Object, true),
+      blockedKeywords: normalizeProfileStringList(cfg.blockedKeywords as Object, false),
+      onlyKeywords: normalizeProfileStringList(cfg.onlyKeywords as Object, false),
+      blockedZones: normalizeProfileStringList(cfg.blockedZones as Object, false),
+      onlyZones: normalizeProfileStringList(cfg.onlyZones as Object, false)
+    });
+  }
+
+  /**
+   * 当存在已启用方案时，将当前生效的阈值/关键词/仅看UP/分区规则写回该方案快照：
+   * 杜绝主页或兄弟页改完规则后方案卡片仍显示旧计数（0 条）以及再次点击方案覆盖新规则的脱节问题。
+   */
+  static syncActiveProfile(cfg: HomeFilterConfig): HomeFilterConfig {
+    const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(cfg);
+    const synced: SyncedHomeFilterProfilesResult = syncActiveHomeFilterProfileInList(next);
+    next.activeProfileId = synced.activeProfileId;
+    next.savedProfiles = synced.savedProfiles;
+    return next;
+  }
+
+  /**
+   * 新增或更新筛选方案：
+   * - `activate === true` 时同步立即启用该方案（与 `applyProfile` 同口径）；
+   * - 若编辑的是当前已启用方案且 `activate === false`，同样同步生效字段到 `next`（保留当前总开关状态）；
+   * - 若编辑的是未启用方案且 `activate === false`，仅写回 `savedProfiles`，不干扰当前生效配置。
+   */
+  static upsertProfile(cfg: HomeFilterConfig, prof: HomeFilterProfile, activate: boolean): HomeFilterConfig {
+    const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(cfg);
+    const clean: HomeFilterProfile | null = normalizeHomeFilterProfile(prof as Object, prof.id);
+    if (clean === null) {
+      return next;
+    }
+    let replaced: boolean = false;
+    for (let i = 0; i < next.savedProfiles.length; i++) {
+      if (next.savedProfiles[i].id === clean.id) {
+        next.savedProfiles[i] = cloneHomeFilterProfile(clean);
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) {
+      next.savedProfiles.push(cloneHomeFilterProfile(clean));
+    }
+    if (activate) {
+      return HomeFilterEngine.applyProfile(next, clean);
+    }
+    if (next.activeProfileId === clean.id) {
+      next.strictMode = clean.strictMode;
+      next.presetTier = clean.presetTier;
+      next.minViews = clean.minViews;
+      next.minLikeRatePct = clean.minLikeRatePct;
+      next.minDurationSec = clean.minDurationSec;
+      next.maxDurationSec = clean.maxDurationSec;
+      next.maxPubAgeDays = clean.maxPubAgeDays;
+      next.onlyUps = clean.onlyUps.slice();
+      next.blockedKeywords = clean.blockedKeywords.slice();
+      next.onlyKeywords = clean.onlyKeywords.slice();
+      next.blockedZones = clean.blockedZones.slice();
+      next.onlyZones = clean.onlyZones.slice();
+    }
+    return next;
+  }
+
+  /** 按稳定 ID 删除筛选方案（严禁按数组下标 splice 规避 ArkUI ForEach 闭包索引漂移） */
+  static deleteProfile(cfg: HomeFilterConfig, profileId: string): HomeFilterConfig {
+    const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(cfg);
+    const cleanId: string = profileId.trim();
+    if (cleanId === '') {
+      return next;
+    }
+    next.savedProfiles = next.savedProfiles.filter((item: HomeFilterProfile) => item.id !== cleanId);
+    if (next.activeProfileId === cleanId) {
+      next.activeProfileId = '';
+    }
+    return next;
+  }
+
+  /** 停用当前方案绑定（保留当前全部筛选规则与已保存方案） */
+  static deactivateProfile(cfg: HomeFilterConfig): HomeFilterConfig {
+    const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(cfg);
+    next.activeProfileId = '';
     return next;
   }
 
