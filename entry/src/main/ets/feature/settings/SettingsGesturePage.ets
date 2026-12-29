@@ -217,6 +217,7 @@ export struct SettingsGesturePage {
   private centerSwipeFsRowY: number = -1;
   private volumeSlideSensRowY: number = -1;
   private longZoomCardY: number = -1;
+  private longPressHideControlsRowY: number = -1;
   private longPressHudRowY: number = -1;
   private pinchFsRowY: number = -1;
   private pinchZoomRowY: number = -1;
@@ -330,7 +331,12 @@ export struct SettingsGesturePage {
     if (this.anchorScrolled || this.longZoomCardY < 0) {
       return;
     }
-    if (this.anchorId === 'long_press_hud' && this.longPressHudRowY >= 0) {
+    if (this.anchorId === 'long_press_hide_controls' && this.longPressHideControlsRowY >= 0) {
+      this.anchorScrolled = true;
+      const absY: number = this.longZoomCardY + this.longPressHideControlsRowY;
+      const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    } else if (this.anchorId === 'long_press_hud' && this.longPressHudRowY >= 0) {
       this.anchorScrolled = true;
       const absY: number = this.longZoomCardY + this.longPressHudRowY;
       const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
@@ -1021,6 +1027,26 @@ export struct SettingsGesturePage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideSpeed = v; }); }
               })
               SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.eye_slash'),
+                title: '长按倍速时自动隐藏控制栏',
+                subtitle: '开启后（默认）长按倍速播放时自动收起顶底播放控制条，避免手势期间常驻遮挡画面；关闭可恢复原行为',
+                isOn: this.cfg.longPressHideControls,
+                disabled: !this.cfg.longPressBoostOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressHideControls = v; }, false); }
+              })
+                .id('settings_gesture_long_press_hide_controls_row')
+                .backgroundColor(this.highlightAnchor === 'long_press_hide_controls' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.longPressHideControlsRowY = rowY;
+                    this.tryScrollLongZoomRowAnchor();
+                  }
+                })
+              SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.textformat_size_square'),
                 title: '长按倍速浮层样式与自动隐藏',
@@ -1326,6 +1352,7 @@ export struct SettingsGesturePage {
                         : (this.cfg.speedLockUnlockMode === 'slide_down' ? ' · 下滑取消' : ' · 长按取消')))
                     : '')
                   + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : '')
+                  + (this.cfg.longPressHideControls ? ' · 自动隐藏控制栏' : '')
                   + ' · 浮层：' + this.longPressHudSummaryText())
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('双指捏合：' + formatPinchGestureSummaryText(this.cfg.pinchZoomOn, this.cfg.pinchFullscreenMode)).fontSize(12).fontColor(Tokens.dim)

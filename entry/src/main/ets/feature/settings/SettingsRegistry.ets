@@ -1153,6 +1153,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'gesture'
   },
   {
+    id: 'sr_long_press_hide_controls',
+    title: '长按倍速时自动隐藏控制栏（避免手势期间控制条常驻遮挡画面）',
+    simpleTitle: '长按倍速时自动隐藏控制栏',
+    subtitle: '播放与手势 → 手势操控 → 长按与缩放',
+    keywords: '长按 长按倍速 倍速 倍速播放 控制条 控制栏 播控 播放控制条 播放控件 自动隐藏 隐藏 隐藏控制条 隐藏控制栏 收起 常驻 遮挡 遮挡画面 挡画面 挡视野 键盘 右方向键 手势 播放页',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'long_press_hide_controls',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
     id: 'sr_long_press_hud_style',
     title: '长按倍速浮层样式与自动隐藏（大小缩放 / 显示内容 / 非全屏自动隐藏）',
     subtitle: '播放与手势 → 手势操控 → 长按与缩放',
@@ -1237,10 +1249,22 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '首页顶部频道标签（官方分区与频道自定义 · 推荐必留 1~12 项）',
     simpleTitle: '首页顶部频道标签（官方分区自定义与排序）',
     subtitle: '首页与动态 → 首页与推荐 → 首页顶部频道标签',
-    keywords: '首页 顶部 顶栏 左边 左侧 顶部左边 顶部菜单 左边菜单 顶部标签 顶栏标签 频道 频道标签 标签页 推荐 热门 番剧 排行 直播 分区 全部分区 官方分区 官方标签 动画 游戏 科技数码 知识 人工智能 音乐 舞蹈 影视 娱乐 鬼畜 美食 汽车 时尚美妆 体育运动 动物 国创 纪录片 电影 电视剧 综艺 自定义 顺序 排序 左右顺序 调整顺序 隐藏热门 隐藏番剧 隐藏排行 隐藏直播 精简首页 首页标签自定义',
+    keywords: '首页 顶部 顶栏 左边 左侧 顶部左边 顶部菜单 左边菜单 顶部标签 顶栏标签 频道 频道标签 标签页 推荐 热门 番剧 排行 直播 分区 全部分区 官方分区 官方标签 常用分区 分区置顶 常用栏目 热门排行 动画 游戏 科技数码 知识 人工智能 音乐 舞蹈 影视 娱乐 鬼畜 美食 汽车 时尚美妆 体育运动 动物 国创 纪录片 电影 电视剧 综艺 自定义 顺序 排序 左右顺序 调整顺序 隐藏热门 隐藏番剧 隐藏排行 隐藏直播 精简首页 首页标签自定义',
     group: '首页与动态',
     route: 'settings_home_feed',
     anchorId: 'home_tabs',
+    basic: true,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_home_zone_pinned',
+    title: '「分区」页常用置顶栏目（热门 / 排行 / 影视 / 官方分区置顶与排序）',
+    simpleTitle: '「分区」页常用置顶栏目',
+    subtitle: '首页与动态 → 首页与推荐 → 首页交互与底部入口',
+    keywords: '分区 分区页 常用 常用栏目 常用分区 分区置顶 置顶 热门 排行 热门与排行 热门排行 番剧 影视 官方分区 顺序 排序 调整顺序 二级条',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'home_zone_pinned',
     basic: true,
     simpleId: 'home_feed'
   },
@@ -1337,6 +1361,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '听视频播控栏展开动效（华为音乐样式上滑/点选展开与收起开关）',
     subtitle: '首页与动态 → 首页与推荐 → 首页交互与底部入口',
     keywords: '听 听视频 音频 独立听 播控 播控条 播控栏 展开 动效 动画 滑动展开 上滑展开 点选展开 下滑收起 华为音乐 播放列表 开关 胶囊',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'entries',
+    basic: true,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_listen_playlist_order',
+    title: '「听」歌单页板块排序（自建歌单置顶 / B 站收藏夹排序）',
+    subtitle: '首页与动态 → 首页与推荐 → 首页交互与底部入口',
+    keywords: '听 听音乐 听歌 歌单 我的歌单 歌单排序 板块排序 自建歌单 自建歌单置顶 本地歌单 置顶 收藏夹 B站收藏夹 离线音频 顺序 排序 调整顺序',
     group: '首页与动态',
     route: 'settings_home_feed',
     anchorId: 'entries',

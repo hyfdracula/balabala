@@ -805,17 +805,21 @@ import {
   resolveSubReplySheetChrome
 } from './PlayerInfoBoxStylePolicy';
 import {
+  LongPressBoostControlsStartOutcome,
   ManualPlayDispatchAction,
   PlayerSessionAutoPlayPrediction,
   predictPlayerSessionAutoPlay,
+  resolveControlsVisibilityOnLongPressBoostStart,
   resolveControlsVisibleOnPlaybackCompleted,
   resolveControlsVisibleOnSessionStart,
   resolveManualPlayDispatchAction,
   shouldAwaitManualStartOnResolvedLoad,
   shouldAwaitManualStartOnSessionStart,
+  shouldDeferAutoHideForLongPress,
   shouldProbeCellularForSessionAutoPlay,
   shouldRevealControlsOnSessionBlocked,
-  shouldSingleTapStageStartPlayback
+  shouldSingleTapStageStartPlayback,
+  shouldSuppressControlsRevealDuringLongPress
 } from './PlayerControlsVisibilityPolicy';
 import { PlayerMusicSheetHost } from './PlayerMusicSheet';
 import { PlayerPlaylistFloatingBar, PlayerPlaylistSheetHost } from './PlayerPlaylistSheet';
@@ -6536,6 +6540,9 @@ export struct PlayerPage {
       if (liveMs > 0 && !this.isDraggingSlider) {
         this.currentMs = liveMs;
       }
+      if (this.controlsVisible && this.isPlaying) {
+        this.scheduleAutoHideControls();
+      }
     }
   }
 
@@ -8432,6 +8439,7 @@ export struct PlayerPage {
     }
     const startSp: number = resolveKeyboardBoostTargetSpeed(wasLocked, this.playbackSpeed, cfg.longPressSpeed);
     this.longPressBoosting = true;
+    this.applyControlsVisibilityOnLongPressBoostStart(cfg);
     this.gestureHud.beginKeyboardSpeedBoost(wasLocked);
     this.playbackSpeed = startSp;
     this.dmHitBridge.setPlaybackSpeed(startSp);
@@ -8448,6 +8456,9 @@ export struct PlayerPage {
     if (!restoreSpeed) {
       if (this.avCtrl !== null) {
         this.avCtrl.setLongPressBoostActive(false);
+      }
+      if (this.controlsVisible && this.isPlaying) {
+        this.scheduleAutoHideControls();
       }
       return;
     }
@@ -8467,6 +8478,9 @@ export struct PlayerPage {
     const liveMs: number = this.dmHitBridge.getTimeMs();
     if (liveMs > 0 && !this.isDraggingSlider) {
       this.currentMs = liveMs;
+    }
+    if (this.controlsVisible && this.isPlaying) {
+      this.scheduleAutoHideControls();
     }
   }
 
@@ -13379,7 +13393,11 @@ export struct PlayerPage {
     if (this.sliderBarTouchActive && !this.isDraggingSlider && (Date.now() - this.sliderBarTouchTs) > 650) {
       this.sliderBarTouchActive = false;
     }
-    if (this.isDraggingSlider || this.sliderBarTouchActive || this.dragMode !== '' || this.isPinching || this.longPressBoosting) {
+    const deferForLongPress: boolean = shouldDeferAutoHideForLongPress(
+      this.longPressBoosting,
+      PrefsStore.settings().longPressHideControls
+    );
+    if (this.isDraggingSlider || this.sliderBarTouchActive || this.dragMode !== '' || this.isPinching || deferForLongPress) {
       return;
     }
     if (!this.sessionScope.hasPageTimer('ui.hideCtrl')) {
@@ -13453,6 +13471,23 @@ export struct PlayerPage {
     }
   }
 
+  private applyControlsVisibilityOnLongPressBoostStart(cfg: AppSettings): void {
+    const decision: LongPressBoostControlsStartOutcome = resolveControlsVisibilityOnLongPressBoostStart({
+      longPressHideControls: cfg.longPressHideControls,
+      controlsVisible: this.controlsVisible,
+      screenLocked: this.screenLocked,
+      videoCollapsed: this.isVideoCollapsedActive(),
+      hasBlockingStageOverlay: this.hasNonSubSheetOpen()
+    });
+    if (decision.shouldClearPendingReveal) {
+      this.clearFsControlsRevealTimer();
+    }
+    if (decision.shouldHideControls) {
+      this.clearHideTimer();
+      this.controlsVisible = false;
+    }
+  }
+
   private scheduleAutoHideControls(): void {
     this.clearHideTimer();
     if (this.pageDisposed || !this.controlsVisible) {
@@ -13466,8 +13501,12 @@ export struct PlayerPage {
       if (this.sliderBarTouchActive && !this.isDraggingSlider && (Date.now() - this.sliderBarTouchTs) > 650) {
         this.sliderBarTouchActive = false;
       }
+      const deferForLongPress: boolean = shouldDeferAutoHideForLongPress(
+        this.longPressBoosting,
+        PrefsStore.settings().longPressHideControls
+      );
       if (this.isDraggingSlider || this.sliderBarTouchActive || this.dragMode !== '' ||
-        this.isPinching || this.longPressBoosting || this.pickedDanmaku !== null || this.hasAnySheetOpen()) {
+        this.isPinching || deferForLongPress || this.pickedDanmaku !== null || this.hasAnySheetOpen()) {
         this.scheduleAutoHideControls();
         return;
       }
@@ -18099,6 +18138,9 @@ export struct PlayerPage {
         this.avCtrl.setLongPressBoostActive(false);
       }
     }
+    if (clearBoostAfterSpeed && this.controlsVisible && this.isPlaying) {
+      this.scheduleAutoHideControls();
+    }
     Toast.playerInfo('倍速 ' + sp + 'x');
   }
 
@@ -18470,6 +18512,9 @@ export struct PlayerPage {
   private scheduleFsControlsReveal(delayMs: number): void {
     this.sessionScope.schedulePage('fs.controlsReveal', delayMs, () => {
       if (this.pageDisposed || !this.pageActive || this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait) {
+        return;
+      }
+      if (shouldSuppressControlsRevealDuringLongPress(this.longPressBoosting, PrefsStore.settings().longPressHideControls)) {
         return;
       }
       this.controlsVisible = true;
@@ -26962,6 +27007,9 @@ export struct PlayerPage {
                       if (!cfg.longPressBoostOn || !this.isPlaying || this.param.isLive === true) {
                         return;
                       }
+                      if (this.pickedDanmaku !== null) {
+                        this.dismissPickedDanmaku();
+                      }
                       Haptics.long();
                       // 若当前已处于「上滑锁定倍速」状态，保留最初锁前原速，绝不被锁定倍速覆盖
                       const wasLocked: boolean = this.gestureHud.speedLockedBySlide;
@@ -26972,6 +27020,7 @@ export struct PlayerPage {
                       this.longPressStartX = this.lastTouchX;
                       this.longPressStartY = this.lastTouchY;
                       this.longPressBoosting = true;
+                      this.applyControlsVisibilityOnLongPressBoostStart(cfg);
                       this.gestureHud.beginLongPress(wasLocked, this.longPressHudAutoHideDelayNow());
                       const startSp: number = wasLocked
                         ? this.playbackSpeed
@@ -27043,6 +27092,9 @@ export struct PlayerPage {
                           this.currentMs = liveMs;
                         }
                         if (liveMs > 0) { this.onProgressTick(liveMs, false); }
+                        if (this.controlsVisible && this.isPlaying) {
+                          this.scheduleAutoHideControls();
+                        }
                       }
                     })
                     .onActionCancel(() => {
@@ -27079,6 +27131,9 @@ export struct PlayerPage {
                           this.currentMs = liveMs;
                         }
                         if (liveMs > 0) { this.onProgressTick(liveMs, false); }
+                        if (this.controlsVisible && this.isPlaying) {
+                          this.scheduleAutoHideControls();
+                        }
                       }
                     }),
                   PanGesture({ fingers: 1, direction: PanDirection.All, distance: 8 })

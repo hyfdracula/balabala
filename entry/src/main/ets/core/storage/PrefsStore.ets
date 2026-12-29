@@ -146,12 +146,22 @@ import {
   serializeSearchLandingOrder
 } from '../../feature/search/SearchLandingConfig';
 import {
+  DEFAULT_LISTEN_PLAYLIST_ORDER,
+  normalizeListenPlaylistOrder,
+  serializeListenPlaylistOrder
+} from '../../feature/listen/ListenPlaylistOrderConfig';
+import {
   DEFAULT_HOME_TABS,
   HomeTabId,
   normalizeHomeTabs,
   resolveEffectiveHomeTab,
   serializeHomeTabs
 } from '../../feature/home/HomeTabsConfig';
+import {
+  DEFAULT_HOME_ZONE_PINNED,
+  normalizeHomeZonePinned,
+  serializeHomeZonePinned
+} from '../../feature/home/HomeZonePinConfig';
 import {
   HOME_BG_COLOR_DEFAULT,
   HOME_BG_DIM_DEFAULT,
@@ -248,7 +258,9 @@ import {
   normalizeHomeRefreshRows
 } from '../../common/HomeRefreshPolicy';
 import {
+  PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT,
   PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT,
+  normalizeLongPressHideControls,
   normalizeShowControlsOnAutoPlay
 } from '../../feature/player/PlayerControlsVisibilityPolicy';
 import {
@@ -704,6 +716,7 @@ export interface AppSettings extends DockCustomSnapshot {
   defaultStartTab: number; // 0 首页 | 1 动态 | 2 我的（对齐 PiliNara）
   defaultHomeTab: string; // 'rcmd' | 'hot' | 'bangumi' | 'rank' | 'live' | 'zone' | 'zone_<tid>' | 'pgc_<st>'
   homeTabs: string[]; // 首页顶部频道标签显隐与左右顺序（'rcmd' 常驻必留，支持官方分区共 1~12 项）
+  homeZonePinned: string[]; // 首页「分区」页顶部「常用」置顶栏目（支持热门 / 排行 / 番剧与影视 / 官方分区共 0~12 项）
   upSpaceDefaultTab: string; // 'videos' | 'dynamics'
   backExitDirect: boolean; // 主页任意 tab 按返回直接退出（关闭则先回首页）
   homeSwipeMode: string; // 'off' | 'normal' | 'anti' | 'strong'（首页横滑防误触阈值）
@@ -882,6 +895,7 @@ export interface AppSettings extends DockCustomSnapshot {
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
   longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
   longPressSlideSpeed: boolean; // 长按倍速时左右滑动切换 0.5x~3.0x
+  longPressHideControls: boolean; // 长按倍速播放时自动隐藏播放控制条，避免手势期间常驻遮挡画面（默认开启）
   longPressHudScalePct: number; // 60..130，长按倍速浮层缩放百分比（默认 100）
   longPressHudShowSpeeds: boolean; // 长按倍速浮层显示倍速档位栏（默认 true，关闭不影响左右滑调速手势）
   longPressHudShowHint: boolean; // 长按倍速浮层显示操作引导文案（默认 true，关闭不影响上滑锁定手势）
@@ -915,6 +929,7 @@ export interface AppSettings extends DockCustomSnapshot {
   storyEntryOn: boolean;
   swapSearchStoryBtn: boolean;
   listenEntryOn: boolean; // 底栏独立「听」音频入口（融合 BiliMusic 纯音频体验）
+  listenPlaylistOrder: string[]; // 「听」歌单页板块上下排序（['fav', 'local', 'offline'] 的完整排列）
   audioMiniRightMode: boolean; // 独立听/听视频悬浮播控改用右侧迷你悬浮球（默认关闭保留底部条）
   audioMiniRightYRatio: number; // 右侧迷你悬浮球纵向位置比例（0..1，从底部安全区起算）
   audioMiniExpandAnimOn: boolean; // 听视频/独立听播控栏滑动与点选展开动效（参考华为音乐样式，默认开启可自由关闭）
@@ -1156,6 +1171,7 @@ export function defaultAppSettings(): AppSettings {
     defaultStartTab: 0,
     defaultHomeTab: 'rcmd',
     homeTabs: DEFAULT_HOME_TABS.slice(),
+    homeZonePinned: DEFAULT_HOME_ZONE_PINNED.slice(),
     upSpaceDefaultTab: 'videos',
     backExitDirect: false,
     homeSwipeMode: 'anti',
@@ -1331,6 +1347,7 @@ export function defaultAppSettings(): AppSettings {
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
     longPressSlideSpeed: true,
+    longPressHideControls: PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT,
     longPressHudScalePct: LONG_PRESS_HUD_SCALE_DEFAULT,
     longPressHudShowSpeeds: true,
     longPressHudShowHint: true,
@@ -1362,6 +1379,7 @@ export function defaultAppSettings(): AppSettings {
     storyEntryOn: false,
     swapSearchStoryBtn: false,
     listenEntryOn: true,
+    listenPlaylistOrder: DEFAULT_LISTEN_PLAYLIST_ORDER.slice(),
     audioMiniRightMode: false,
     audioMiniRightYRatio: 0.12,
     audioMiniExpandAnimOn: AUDIO_MINI_EXPAND_ANIM_DEFAULT,
@@ -2021,6 +2039,7 @@ export class PrefsStore {
         );
         out.defaultStartTab = Math.max(0, Math.min(3, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
         out.homeTabs = normalizeHomeTabs(parsed['homeTabs']);
+        out.homeZonePinned = normalizeHomeZonePinned(parsed['homeZonePinned']);
         out.defaultHomeTab = resolveEffectiveHomeTab(mergeStr('defaultHomeTab', def.defaultHomeTab), out.homeTabs);
         out.upSpaceDefaultTab = mergeStr('upSpaceDefaultTab', def.upSpaceDefaultTab);
         out.backExitDirect = mergeBool('backExitDirect', def.backExitDirect);
@@ -2306,6 +2325,9 @@ export class PrefsStore {
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
         out.longPressSlideSpeed = mergeBool('longPressSlideSpeed', def.longPressSlideSpeed);
+        out.longPressHideControls = normalizeLongPressHideControls(
+          mergeBool('longPressHideControls', def.longPressHideControls)
+        );
         out.longPressHudScalePct = normalizeLongPressHudScalePct(mergeNum('longPressHudScalePct', def.longPressHudScalePct));
         out.longPressHudShowSpeeds = mergeBool('longPressHudShowSpeeds', def.longPressHudShowSpeeds);
         out.longPressHudShowHint = mergeBool('longPressHudShowHint', def.longPressHudShowHint);
@@ -2356,6 +2378,7 @@ export class PrefsStore {
         out.storyEntryOn = mergeBool('storyEntryOn', def.storyEntryOn);
         out.swapSearchStoryBtn = mergeBool('swapSearchStoryBtn', def.swapSearchStoryBtn);
         out.listenEntryOn = mergeBool('listenEntryOn', def.listenEntryOn);
+        out.listenPlaylistOrder = normalizeListenPlaylistOrder(parsed['listenPlaylistOrder']);
         out.audioMiniRightMode = mergeBool('audioMiniRightMode', def.audioMiniRightMode);
         const rawAudioMiniY: number = mergeNum('audioMiniRightYRatio', def.audioMiniRightYRatio);
         out.audioMiniRightYRatio = Number.isFinite(rawAudioMiniY)
@@ -3059,6 +3082,7 @@ export class PrefsStore {
       next.speedLockUnlockMode = 'long_press';
     }
     next.volumeSlideSensitivity = normalizeVolumeSlideSensitivity(next.volumeSlideSensitivity);
+    next.longPressHideControls = normalizeLongPressHideControls(next.longPressHideControls);
     next.longPressHudScalePct = normalizeLongPressHudScalePct(next.longPressHudScalePct);
     next.longPressHudAutoHideMode = normalizeLongPressHudAutoHideMode(next.longPressHudAutoHideMode);
     next.longPressHudAutoHideMs = normalizeLongPressHudAutoHideMs(next.longPressHudAutoHideMs);
@@ -3165,7 +3189,9 @@ export class PrefsStore {
     next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
     next.mineModules = normalizeMineModules(next.mineModules);
     next.searchLandingOrder = normalizeSearchLandingOrder(next.searchLandingOrder);
+    next.listenPlaylistOrder = normalizeListenPlaylistOrder(next.listenPlaylistOrder);
     next.homeTabs = normalizeHomeTabs(next.homeTabs);
+    next.homeZonePinned = normalizeHomeZonePinned(next.homeZonePinned);
     next.defaultHomeTab = resolveEffectiveHomeTab(next.defaultHomeTab, next.homeTabs);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
       ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
@@ -3428,6 +3454,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('homeSwipeMode', cfg.homeSwipeMode);
     const normalizedHomeTabs: HomeTabId[] = normalizeHomeTabs(cfg.homeTabs);
     AppStorage.setOrCreate(StorageKeys.HOME_TABS_KEY, serializeHomeTabs(normalizedHomeTabs));
+    AppStorage.setOrCreate(StorageKeys.HOME_ZONE_PINNED_KEY, serializeHomeZonePinned(cfg.homeZonePinned));
     const curHomeActive: string | undefined = AppStorage.get<string>('homeActiveTab');
     if (curHomeActive !== undefined && curHomeActive !== '') {
       const resolvedActive: HomeTabId = resolveEffectiveHomeTab(curHomeActive, normalizedHomeTabs);
@@ -3614,6 +3641,10 @@ export class PrefsStore {
       StorageKeys.SEARCH_LANDING_ORDER_KEY,
       serializeSearchLandingOrder(cfg.searchLandingOrder)
     );
+    AppStorage.setOrCreate(
+      StorageKeys.LISTEN_PLAYLIST_ORDER_KEY,
+      serializeListenPlaylistOrder(cfg.listenPlaylistOrder)
+    );
     AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);
     AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);
@@ -3680,6 +3711,10 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_SHOW_HINT, cfg.longPressHudShowHint);
     AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_AUTO_HIDE_MODE, normalizeLongPressHudAutoHideMode(cfg.longPressHudAutoHideMode));
     AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_AUTO_HIDE_MS, normalizeLongPressHudAutoHideMs(cfg.longPressHudAutoHideMs));
+    AppStorage.setOrCreate(
+      StorageKeys.LONG_PRESS_HIDE_CONTROLS,
+      normalizeLongPressHideControls(cfg.longPressHideControls)
+    );
     const domainChanges: PrefsDomainChanges = computeChangedPrefsDomains(PrefsStore.lastSyncedSettingsSnap, cfg);
     if (PrefsStore.lastSyncedSettingsSnap !== null && domainChanges.any) {
       try {

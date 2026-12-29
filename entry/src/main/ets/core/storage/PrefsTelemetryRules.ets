@@ -212,6 +212,7 @@ export const PREFS_TELEMETRY_PRIMITIVE_KEYS: string[] = [
   'longPressSpeed',
   'longPressDelayMs',
   'longPressSlideSpeed',
+  'longPressHideControls',
   'longPressHudScalePct',
   'longPressHudShowSpeeds',
   'longPressHudShowHint',
@@ -465,11 +466,13 @@ export function extractSafePrefsMap(cfgObj: Object, defaultCfgObj?: Object): Rec
 
   const listSummaryKeys: string[] = [
     'homeTabs',
+    'homeZonePinned',
     'infoPanelTabs',
     'mineShortcuts',
     'mineModules',
     'mineCardOrder',
     'searchLandingOrder',
+    'listenPlaylistOrder',
     'dockCapsuleItems'
   ];
   for (let i = 0; i < listSummaryKeys.length; i++) {

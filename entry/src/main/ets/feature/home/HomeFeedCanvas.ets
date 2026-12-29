@@ -112,11 +112,13 @@ import {
 } from './HomeSubChannelRules';
 import {
   HOME_TAB_BANGUMI,
+  HOME_TAB_HOT,
+  HOME_TAB_RANK,
   HOME_TAB_ZONE,
+  HomeTabId,
   homeTabHasSubBar,
   homeTabLabel,
   isBangumiStyleHomeTab,
-  isHomeTabEnabled,
   isPgcFeedTab,
   isZoneFeedTab,
   makePgcTabId,
@@ -124,6 +126,12 @@ import {
   parsePgcSeasonType,
   parseZoneTabTid
 } from './HomeTabsConfig';
+import {
+  isZoneHotTid,
+  isZoneRankTid,
+  resolveZoneEntryAction,
+  ZoneEntryAction
+} from './HomeZonePinConfig';
 import { HomeZoneDirectoryView } from './HomeZoneDirectoryView';
 import {
   applyVideoNotInterested,
@@ -709,8 +717,59 @@ export struct HomeFeedCanvas {
     }
   }
 
+  private isEmbeddedZoneSubStripVisible(): boolean {
+    return this.scrollKeyTabId === HOME_TAB_ZONE && (this.tabId === HOME_TAB_HOT || this.tabId === HOME_TAB_RANK);
+  }
+
+  private embeddedZoneSubOptions(): HomeSubSpec[] {
+    return subSpecsForTab(this.tabId);
+  }
+
+  private isEmbeddedSubSelected(opt: HomeSubSpec): boolean {
+    return this.tabId === HOME_TAB_HOT ? (this.subIdStr === opt.strId) : (this.subIdNum === opt.numId);
+  }
+
+  private switchEmbeddedZoneSub(opt: HomeSubSpec): void {
+    if (this.isEmbeddedSubSelected(opt)) {
+      return;
+    }
+    Haptics.tick();
+    this.saveCurrentToCache();
+    this.loadSeq += 1;
+    if (this.tabId === HOME_TAB_HOT) {
+      this.subIdStr = opt.strId;
+    } else {
+      this.subIdNum = opt.numId;
+    }
+    this.errorMsg = '';
+    this.loadMoreError = '';
+    this.loadMoreAutoCooldownUntil = 0;
+    this.channelHasMore = this.supportsLoadMore();
+    this.lastScrollY = 0;
+    this.topBarTracker.reset(0);
+    setTopBarHidden(false);
+    setDockHidden(false);
+    try {
+      this.scroller.scrollEdge(Edge.Top);
+    } catch (_e) {
+    }
+    const cached: VideoCardItem[] | undefined = this.sharedItemsCache.get(this.currentCacheKey());
+    if (cached !== undefined && cached.length > 0) {
+      this.pageNum = resolveCachedPageNum(cached.length, 20);
+      this.setFeedItems(cached.slice(), false);
+      this.loading = false;
+      this.refreshing = false;
+      this.loadingMore = false;
+      return;
+    }
+    this.setFeedItems([], false);
+    void this.loadChannel(true, true);
+  }
+
   private heroOffsetVp(): number {
-    return this.heroCount() > 0 ? 220 : 0;
+    const heroH: number = this.heroCount() > 0 ? 220 : 0;
+    const inlineSubH: number = this.isEmbeddedZoneSubStripVisible() ? 46 : 0;
+    return heroH + inlineSubH;
   }
 
   private pagePadVp(): number {
@@ -2581,6 +2640,52 @@ export struct HomeFeedCanvas {
             controller: this.pullRefreshCtrl
           })
 
+          // 分区页内嵌「热门 / 排行」轻量内联子分类切换条（仅在顶栏未独立切出热门/排行、于分区内直开时呈现，复用 HomeSubChannelRules 单一事实源）
+          if (this.isEmbeddedZoneSubStripVisible()) {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.embeddedZoneSubOptions(), (opt: HomeSubSpec) => {
+                  Text(opt.label)
+                    .id('home_zone_inline_sub_' + this.tabId + '_' + opt.key)
+                    .fontSize(12)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
+                    .fontWeight(this.isEmbeddedSubSelected(opt) ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.isEmbeddedSubSelected(opt) ? this.pal.accentInk : this.pal.fg)
+                    .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.isEmbeddedSubSelected(opt) ? this.pal.accent : Mat.cardBg(this.hdsOn, this.pal))
+                    .border(this.isEmbeddedSubSelected(opt) ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn, this.pal))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      this.switchEmbeddedZoneSub(opt);
+                    })
+                }, (opt: HomeSubSpec) => 'z_in_sub_' + this.tabId + '_' + opt.key)
+              }
+              .padding({ left: this.pagePadVp(), right: this.pagePadVp() })
+              .alignItems(VerticalAlign.Center)
+            }
+            .id('home_zone_inline_sub_strip_' + this.tabId)
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+            .align(Alignment.Start)
+            .nestedScroll({
+              scrollForward: NestedScrollMode.SELF_ONLY,
+              scrollBackward: NestedScrollMode.SELF_ONLY
+            })
+            .onTouch((ev: TouchEvent) => {
+              const now: number = Date.now();
+              if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
+                this.onHeroTouchChange(true, now);
+              } else {
+                this.onHeroTouchChange(false, now);
+              }
+            })
+            .width('100%')
+            .height(36)
+          }
+
           if (this.loading && (this.isBangumiStyle() ? this.bangumis.length === 0 : this.items.length === 0)) {
             Column({ space: 12 }) {
               LoadingProgress()
@@ -3378,24 +3483,21 @@ export struct HomeChannelPane {
     return this.zoneSubBridges.get(this.activeZoneTid);
   }
 
+  private handleSelectZoneEntry(tabId: HomeTabId): void {
+    const action: ZoneEntryAction = resolveZoneEntryAction(tabId, PrefsStore.settings().homeTabs);
+    if (action.kind === 'switch_home_tab') {
+      if (action.bangumiType > 0) {
+        AppStorage.setOrCreate('homeBangumiType', action.bangumiType);
+      }
+      AppStorage.setOrCreate('homeActiveTab', action.homeTabId);
+      return;
+    }
+    AppStorage.setOrCreate('homeZoneTid', action.zoneTid);
+  }
+
   private handleSelectZonePgcSeason(seasonType: number): void {
-    const tabs: string[] = PrefsStore.settings().homeTabs;
-    if (seasonType === 1 && isHomeTabEnabled(tabs, HOME_TAB_BANGUMI)) {
-      AppStorage.setOrCreate('homeBangumiType', 1);
-      AppStorage.setOrCreate('homeActiveTab', HOME_TAB_BANGUMI);
-      return;
-    }
-    const pgcId: string = makePgcTabId(seasonType);
-    if (seasonType > 1 && isHomeTabEnabled(tabs, pgcId)) {
-      AppStorage.setOrCreate('homeActiveTab', pgcId);
-      return;
-    }
-    if (seasonType !== 7 && isHomeTabEnabled(tabs, HOME_TAB_BANGUMI)) {
-      AppStorage.setOrCreate('homeBangumiType', seasonType);
-      AppStorage.setOrCreate('homeActiveTab', HOME_TAB_BANGUMI);
-      return;
-    }
-    AppStorage.setOrCreate('homeZoneTid', -Math.abs(seasonType));
+    const targetId: HomeTabId = seasonType === 1 ? HOME_TAB_BANGUMI : makePgcTabId(seasonType);
+    this.handleSelectZoneEntry(targetId);
   }
 
   private bindZoneHubBridge(): void {
@@ -3730,6 +3832,9 @@ export struct HomeChannelPane {
           onSelectPgcSeason: (seasonType: number) => {
             this.handleSelectZonePgcSeason(seasonType);
           },
+          onSelectZoneEntry: (tabId: HomeTabId) => {
+            this.handleSelectZoneEntry(tabId);
+          },
           onBindScrollToTop: (fn: () => void) => {
             this.zoneDirScrollToTop = fn;
           }
@@ -3737,9 +3842,13 @@ export struct HomeChannelPane {
       } else {
         ForEach([this.activeZoneTid], (tid: number) => {
           HomeFeedCanvas({
-            tabId: tid > 0 ? makeZoneTabId(tid) : (tid === -1 ? HOME_TAB_BANGUMI : makePgcTabId(-tid)),
+            tabId: isZoneHotTid(tid)
+              ? HOME_TAB_HOT
+              : (isZoneRankTid(tid)
+                ? HOME_TAB_RANK
+                : (tid > 0 ? makeZoneTabId(tid) : (tid === -1 ? HOME_TAB_BANGUMI : makePgcTabId(-tid)))),
             initialSubStr: 'popular',
-            initialSubNum: Math.abs(tid),
+            initialSubNum: (isZoneHotTid(tid) || isZoneRankTid(tid)) ? 0 : Math.abs(tid),
             forceHasSubBar: true,
             scrollKeyTabId: HOME_TAB_ZONE,
             isActive: this.isActive,

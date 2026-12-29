@@ -298,6 +298,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'longPressSpeed',
   'longPressDelayMs',
   'longPressSlideSpeed',
+  'longPressHideControls',
   'longPressHudScalePct',
   'longPressHudShowSpeeds',
   'longPressHudShowHint',

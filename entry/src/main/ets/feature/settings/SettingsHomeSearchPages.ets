@@ -29,6 +29,8 @@ import {
   summarizeHomeTabsCompact
 } from '../home/HomeTabsConfig';
 import { HomeTabsCustomSheet } from '../home/HomeTabsCustomSheet';
+import { summarizeHomeZonePinned } from '../home/HomeZonePinConfig';
+import { HomeZonePinnedSheet } from '../home/HomeZonePinnedSheet';
 import {
   PlayerInfoBoxStyle,
   isContinuousPlayerInfoBox,
@@ -41,6 +43,8 @@ import {
   isDefaultSearchLandingOrder,
   summarizeSearchLandingOrder
 } from '../search/SearchLandingConfig';
+import { summarizeListenPlaylistOrder } from '../listen/ListenPlaylistOrderConfig';
+import { ListenPlaylistOrderSheetContent } from '../listen/ListenPlaylistOrderSheet';
 import {
   OptionSheetContent,
   PickOption,
@@ -164,6 +168,8 @@ export struct SettingsHomeFeedPage {
   @State private refreshRowsSheetOpen: boolean = false;
   @State private infoBoxStyleSheetOpen: boolean = false;
   @State private homeTabsSheetOpen: boolean = false;
+  @State private homeZonePinnedSheetOpen: boolean = false;
+  @State private listenPlaylistOrderSheetOpen: boolean = false;
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
@@ -337,6 +343,30 @@ export struct SettingsHomeFeedPage {
       winHeightVp: this.winHeightVp,
       onClose: () => {
         this.homeTabsSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
+  homeZonePinnedSheet() {
+    HomeZonePinnedSheet({
+      bottomInset: this.bottomInset,
+      winHeightVp: this.winHeightVp,
+      idPrefix: 'settings_home_zone_pin',
+      onClose: () => {
+        this.homeZonePinnedSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
+  listenPlaylistOrderSheet() {
+    ListenPlaylistOrderSheetContent({
+      bottomInset: this.bottomInset,
+      idPrefix: 'settings_listen_playlist_order',
+      showCounts: false,
+      onClose: () => {
+        this.listenPlaylistOrderSheetOpen = false;
       }
     })
   }
@@ -653,6 +683,20 @@ export struct SettingsHomeFeedPage {
                 })
                   .id('settings_home_tabs_row')
                 SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.star'),
+                  title: '「分区」页常用置顶栏目',
+                  subtitle: '将热门、排行、番剧影视或官方分区置顶到分区页最上方与顶部二级条前排（0~12 项）',
+                  valueText: summarizeHomeZonePinned(this.cfg.homeZonePinned),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
+                  onTap: () => {
+                    this.homeZonePinnedSheetOpen = true;
+                  }
+                })
+                  .id('settings_home_zone_pinned_row')
+                SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '首页沉浸封面推荐',
@@ -813,6 +857,19 @@ export struct SettingsHomeFeedPage {
                   .id('settings_home_audio_mini_expand_anim_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.music_note_list'),
+                  title: '「听」歌单页板块排序',
+                  subtitle: '自定义本地自建歌单、B 站收藏夹与离线音频的上下顺序（可一键自建置顶，收藏夹保持原顺序）',
+                  valueText: summarizeListenPlaylistOrder(this.cfg.listenPlaylistOrder),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
+                  onTap: () => {
+                    this.listenPlaylistOrderSheetOpen = true;
+                  }
+                })
+                  .id('settings_home_listen_playlist_order_row')
+                SettingsDivider()
+                SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '导航栏自定义（自由拖拽画布 / 任意增删与编组）',
                   subtitle: '支持可视化拖拽排序、自由添删快捷入口、拆合圆钮/胶囊、插入间隔与仅图标态',
@@ -827,7 +884,12 @@ export struct SettingsHomeFeedPage {
               .width('100%')
               .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
               .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'entries' || this.highlightAnchor === 'home_tabs', this.winWidthVp))
+              .border(settingsGroupBorder(
+                this.playerInfoBoxStyle,
+                this.hdsOn,
+                this.highlightAnchor === 'entries' || this.highlightAnchor === 'home_tabs' || this.highlightAnchor === 'home_zone_pinned',
+                this.winWidthVp
+              ))
               .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -846,6 +908,7 @@ export struct SettingsHomeFeedPage {
                 this.wave.record('c_entries', n);
                 this.recordAnchor('entries', n);
                 this.recordAnchor('home_tabs', n);
+                this.recordAnchor('home_zone_pinned', n);
               })
 
               // 4. 关联入口
@@ -929,6 +992,20 @@ export struct SettingsHomeFeedPage {
           .height(0)
           .bindSheet($$this.homeTabsSheetOpen, this.homeTabsSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.homeTabsSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.homeZonePinnedSheetOpen, this.homeZonePinnedSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.homeZonePinnedSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.listenPlaylistOrderSheetOpen, this.listenPlaylistOrderSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.listenPlaylistOrderSheetOpen = false;
           }))
       }
       .width('100%')

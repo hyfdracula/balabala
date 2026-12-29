@@ -557,6 +557,27 @@ import {
   summarizeSearchLandingOrder
 } from '../entry/src/main/ets/feature/search/SearchLandingConfig.ets';
 import {
+  DEFAULT_LISTEN_PLAYLIST_ORDER,
+  DEFAULT_LISTEN_PLAYLIST_ORDER_KEY,
+  LISTEN_PLAYLIST_SECTION_FAV,
+  LISTEN_PLAYLIST_SECTION_LOCAL,
+  LISTEN_PLAYLIST_SECTION_OFFLINE,
+  LOCAL_FIRST_LISTEN_PLAYLIST_ORDER,
+  applyLocalPlaylistTopPin,
+  isDefaultListenPlaylistOrder,
+  isListenPlaylistSectionId,
+  isLocalPlaylistPinnedTop,
+  listenPlaylistSectionDesc,
+  listenPlaylistSectionShortTitle,
+  listenPlaylistSectionTitle,
+  moveListenPlaylistSection,
+  normalizeListenPlaylistOrder,
+  parseListenPlaylistOrderKey,
+  resolveVisibleListenPlaylistSections,
+  serializeListenPlaylistOrder,
+  summarizeListenPlaylistOrder
+} from '../entry/src/main/ets/feature/listen/ListenPlaylistOrderConfig.ets';
+import {
   TABLET_NAV_MIN_WIDTH_VP,
   TABLET_NAV_MODE_BOTTOM,
   TABLET_NAV_MODE_DEFAULT,
@@ -1270,6 +1291,31 @@ import {
   summarizeHomeTabsCompact,
   toggleHomeTab
 } from '../entry/src/main/ets/feature/home/HomeTabsConfig.ets';
+import {
+  DEFAULT_HOME_ZONE_PINNED,
+  DEFAULT_HOME_ZONE_PINNED_KEY,
+  HOME_ZONE_PINNED_MAX_COUNT,
+  ZONE_FEATURED_TILES,
+  ZONE_PGC_TILES,
+  ZONE_SPECIAL_TID_HOT,
+  ZONE_SPECIAL_TID_RANK,
+  buildZoneSubBarOptions,
+  isHomeZonePinned,
+  isZoneHotTid,
+  isZonePgcTid,
+  isZonePinnableId,
+  isZoneRankTid,
+  moveHomeZonePinned,
+  normalizeHomeZonePinned,
+  parseHomeZonePinnedKey,
+  resolveZoneEntryAction,
+  resolveZoneFeedTabId,
+  serializeHomeZonePinned,
+  summarizeHomeZonePinned,
+  toggleHomeZonePinned,
+  zoneIdToZoneTid,
+  zoneTidSupportsLayoutSwitch
+} from '../entry/src/main/ets/feature/home/HomeZonePinConfig.ets';
 import { InAppPipManager } from '../entry/src/main/ets/common/InAppPip.ets';
 import {
   computePipControlLayout,
@@ -2537,18 +2583,23 @@ import {
   resetPlayerCommentSubReplyTapGuard
 } from '../entry/src/main/ets/feature/player/PlayerWatchRules.ets';
 import {
+  PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT,
   PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT,
   formatShowControlsOnAutoPlayStatusLabel,
+  normalizeLongPressHideControls,
   normalizeShowControlsOnAutoPlay,
   predictPlayerSessionAutoPlay,
+  resolveControlsVisibilityOnLongPressBoostStart,
   resolveControlsVisibleOnPlaybackCompleted,
   resolveControlsVisibleOnSessionStart,
   resolveManualPlayDispatchAction,
   shouldAwaitManualStartOnResolvedLoad,
   shouldAwaitManualStartOnSessionStart,
+  shouldDeferAutoHideForLongPress,
   shouldProbeCellularForSessionAutoPlay,
   shouldRevealControlsOnSessionBlocked,
-  shouldSingleTapStageStartPlayback
+  shouldSingleTapStageStartPlayback,
+  shouldSuppressControlsRevealDuringLongPress
 } from '../entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets';
 import {
   AV_BG_PLAY_POLICY_BG_LISTEN,
@@ -3017,7 +3068,8 @@ import {
   exitConfirmModeShortLabel,
   exitConfirmModeSubtitle,
   exitConfirmModeToastFeedback,
-  normalizeExitConfirmMode
+  normalizeExitConfirmMode,
+  resolveRootSubViewBackAction
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
 import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX, SIMPLE_SETTINGS_GROUPS } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
 import {
@@ -68728,5 +68780,619 @@ describe('Home background customization rules and closed-loop wiring (#783)', ()
     assert.equal(managerSrc.includes('BiliFeedApi.fetchRanking'), true);
     assert.equal(managerSrc.includes('BiliFeedApi.fetchHot'), true);
     assert.equal(managerSrc.includes('MAX_LOCAL_IMAGE_BYTES'), true);
+  });
+});
+
+// ============================================================================
+// Suite 366: Zone Directory Hot/Rank Entries & Pinned "Common" Section (#786)
+// ============================================================================
+describe('Suite 366: Zone Directory Hot/Rank Entries & Pinned Common Section (#786)', () => {
+  it('validates pinned whitelist, dedupe, 0..12 bounds, toggle, reorder, summary and serialization', () => {
+    assert.deepEqual(DEFAULT_HOME_ZONE_PINNED, []);
+    assert.equal(DEFAULT_HOME_ZONE_PINNED_KEY, '');
+    assert.equal(HOME_ZONE_PINNED_MAX_COUNT, 12);
+    assert.equal(ZONE_FEATURED_TILES.length, 2);
+    assert.equal(ZONE_PGC_TILES.length, 6);
+
+    assert.equal(isZonePinnableId('hot'), true);
+    assert.equal(isZonePinnableId('rank'), true);
+    assert.equal(isZonePinnableId('bangumi'), true);
+    assert.equal(isZonePinnableId('pgc_4'), true);
+    assert.equal(isZonePinnableId('zone_1008'), true);
+    assert.equal(isZonePinnableId('rcmd'), false);
+    assert.equal(isZonePinnableId('live'), false);
+    assert.equal(isZonePinnableId('zone'), false);
+    assert.equal(isZonePinnableId('unknown_zone'), false);
+
+    assert.deepEqual(normalizeHomeZonePinned(undefined), []);
+    assert.deepEqual(normalizeHomeZonePinned(null), []);
+    assert.deepEqual(normalizeHomeZonePinned('bad'), []);
+    assert.deepEqual(
+      normalizeHomeZonePinned(['hot', 'rcmd', 'rank', 'hot', 'zone', 'zone_1008', 'pgc_4', 'invalid']),
+      ['hot', 'rank', 'zone_1008', 'pgc_4']
+    );
+
+    assert.equal(summarizeHomeZonePinned([]), '未置顶');
+    assert.equal(summarizeHomeZonePinned(['hot']), '热门');
+    assert.equal(summarizeHomeZonePinned(['hot', 'rank']), '热门 / 排行');
+    assert.equal(summarizeHomeZonePinned(['hot', 'rank', 'zone_1008']), '热门 / 排行 等 3 项');
+
+    let list = toggleHomeZonePinned([], 'hot');
+    list = toggleHomeZonePinned(list, 'rank');
+    list = toggleHomeZonePinned(list, 'zone_1012');
+    list = toggleHomeZonePinned(list, 'pgc_4');
+    assert.deepEqual(list, ['hot', 'rank', 'zone_1012', 'pgc_4']);
+    assert.equal(isHomeZonePinned(list, 'hot'), true);
+    assert.equal(isHomeZonePinned(list, 'zone_1005'), false);
+
+    const movedUp = moveHomeZonePinned(list, 'zone_1012', -1);
+    assert.deepEqual(movedUp, ['hot', 'zone_1012', 'rank', 'pgc_4']);
+    assert.deepEqual(moveHomeZonePinned(movedUp, 'hot', -1), movedUp);
+    assert.deepEqual(moveHomeZonePinned(movedUp, 'pgc_4', 1), movedUp);
+
+    const serialized = serializeHomeZonePinned(movedUp);
+    assert.equal(serialized, 'hot,zone_1012,rank,pgc_4');
+    assert.deepEqual(parseHomeZonePinnedKey(serialized), movedUp);
+    assert.deepEqual(parseHomeZonePinnedKey(''), []);
+
+    const removed = toggleHomeZonePinned(movedUp, 'rank', false);
+    assert.deepEqual(removed, ['hot', 'zone_1012', 'pgc_4']);
+
+    const many = [
+      'hot', 'rank', 'bangumi', 'pgc_4', 'pgc_3', 'pgc_2',
+      'zone_1005', 'zone_1008', 'zone_1012', 'zone_1010', 'zone_1011', 'zone_1003', 'zone_1004'
+    ];
+    const capped = normalizeHomeZonePinned(many);
+    assert.equal(capped.length, 12);
+    assert.equal(capped.indexOf('zone_1004'), -1);
+    assert.deepEqual(toggleHomeZonePinned(capped, 'zone_1004', true), capped);
+  });
+
+  it('resolves special hot/rank zone tids, layout switch support, and entry routing cleanly', () => {
+    assert.equal(ZONE_SPECIAL_TID_HOT, -101);
+    assert.equal(ZONE_SPECIAL_TID_RANK, -102);
+    assert.equal(isZoneHotTid(-101), true);
+    assert.equal(isZoneRankTid(-102), true);
+    assert.equal(isZonePgcTid(-1), true);
+    assert.equal(isZonePgcTid(-7), true);
+    assert.equal(isZonePgcTid(-101), false);
+    assert.equal(isZonePgcTid(-102), false);
+
+    assert.equal(zoneTidSupportsLayoutSwitch(0), false);
+    assert.equal(zoneTidSupportsLayoutSwitch(-1), false);
+    assert.equal(zoneTidSupportsLayoutSwitch(-4), false);
+    assert.equal(zoneTidSupportsLayoutSwitch(1008), true);
+    assert.equal(zoneTidSupportsLayoutSwitch(ZONE_SPECIAL_TID_HOT), true);
+    assert.equal(zoneTidSupportsLayoutSwitch(ZONE_SPECIAL_TID_RANK), true);
+
+    assert.equal(resolveZoneFeedTabId(ZONE_SPECIAL_TID_HOT), 'hot');
+    assert.equal(resolveZoneFeedTabId(ZONE_SPECIAL_TID_RANK), 'rank');
+    assert.equal(resolveZoneFeedTabId(-1), 'bangumi');
+    assert.equal(resolveZoneFeedTabId(-4), 'pgc_4');
+    assert.equal(resolveZoneFeedTabId(1008), 'zone_1008');
+
+    assert.equal(zoneIdToZoneTid('hot'), -101);
+    assert.equal(zoneIdToZoneTid('rank'), -102);
+    assert.equal(zoneIdToZoneTid('bangumi'), -1);
+    assert.equal(zoneIdToZoneTid('pgc_7'), -7);
+    assert.equal(zoneIdToZoneTid('zone_1012'), 1012);
+
+    // 精简顶栏（仅 直播 / 推荐 / 分区，未启用热门/排行/番剧）-> 在分区内无缝承接
+    const minimalTabs = ['live', 'rcmd', 'zone'];
+    const hotEmbedded = resolveZoneEntryAction('hot', minimalTabs);
+    assert.equal(hotEmbedded.kind, 'open_zone_tid');
+    assert.equal(hotEmbedded.zoneTid, ZONE_SPECIAL_TID_HOT);
+    const rankEmbedded = resolveZoneEntryAction('rank', minimalTabs);
+    assert.equal(rankEmbedded.kind, 'open_zone_tid');
+    assert.equal(rankEmbedded.zoneTid, ZONE_SPECIAL_TID_RANK);
+    const pgcEmbedded = resolveZoneEntryAction('pgc_4', minimalTabs);
+    assert.equal(pgcEmbedded.kind, 'open_zone_tid');
+    assert.equal(pgcEmbedded.zoneTid, -4);
+    const vidEmbedded = resolveZoneEntryAction('zone_1008', minimalTabs);
+    assert.equal(vidEmbedded.kind, 'open_zone_tid');
+    assert.equal(vidEmbedded.zoneTid, 1008);
+
+    // 顶栏已启用热门/排行/番剧 -> 优先切至顶栏对应频道
+    const fullTabs = ['rcmd', 'hot', 'bangumi', 'rank', 'live', 'zone'];
+    const hotTop = resolveZoneEntryAction('hot', fullTabs);
+    assert.equal(hotTop.kind, 'switch_home_tab');
+    assert.equal(hotTop.homeTabId, 'hot');
+    const rankTop = resolveZoneEntryAction('rank', fullTabs);
+    assert.equal(rankTop.kind, 'switch_home_tab');
+    assert.equal(rankTop.homeTabId, 'rank');
+    const bgmTop = resolveZoneEntryAction('pgc_4', fullTabs);
+    assert.equal(bgmTop.kind, 'switch_home_tab');
+    assert.equal(bgmTop.homeTabId, 'bangumi');
+    assert.equal(bgmTop.bangumiType, 4);
+  });
+
+  it('builds deduplicated zone sub-bar placing pinned items ahead of hot/rank and official partitions', () => {
+    const defaultOpts = buildZoneSubBarOptions([], 0);
+    assert.equal(defaultOpts[0].id, '0');
+    assert.equal(defaultOpts[0].label, '全部分区');
+    assert.equal(defaultOpts[1].id, String(ZONE_SPECIAL_TID_HOT));
+    assert.equal(defaultOpts[1].label, '热门');
+    assert.equal(defaultOpts[2].id, String(ZONE_SPECIAL_TID_RANK));
+    assert.equal(defaultOpts[2].label, '排行');
+    assert.equal(defaultOpts.length, 1 + 2 + OFFICIAL_ZONE_CATALOG.length);
+
+    const pinnedOpts = buildZoneSubBarOptions(['zone_1012', 'rank', 'pgc_4'], 0);
+    assert.equal(pinnedOpts[0].id, '0');
+    assert.equal(pinnedOpts[1].id, '1012');
+    assert.equal(pinnedOpts[2].id, String(ZONE_SPECIAL_TID_RANK));
+    assert.equal(pinnedOpts[3].id, '-4');
+    assert.equal(pinnedOpts[4].id, String(ZONE_SPECIAL_TID_HOT));
+    const idSet = new Set(pinnedOpts.map((o) => o.id));
+    assert.equal(idSet.size, pinnedOpts.length, 'zone sub-bar options must have strictly unique ids');
+
+    const withActiveUnpinnedPgc = buildZoneSubBarOptions(['zone_1012'], -7);
+    assert.equal(withActiveUnpinnedPgc[0].id, '0');
+    assert.equal(withActiveUnpinnedPgc[1].id, '-7');
+    assert.equal(withActiveUnpinnedPgc[1].label, '综艺');
+    assert.equal(withActiveUnpinnedPgc[2].id, '1012');
+  });
+
+  it('guards #786 full persistence closed-loop, Settings & UI wiring anchors, and zero literal Emoji', () => {
+    const files: Array<[string, string]> = [
+      ['HomeZonePinConfig.ets', 'entry/src/main/ets/feature/home/HomeZonePinConfig.ets'],
+      ['HomeZonePinnedSheet.ets', 'entry/src/main/ets/feature/home/HomeZonePinnedSheet.ets'],
+      ['HomeZoneDirectoryView.ets', 'entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets'],
+      ['HomeFeedCanvas.ets', 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'],
+      ['ShellTopBar.ets', 'entry/src/main/ets/feature/shell/ShellTopBar.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['PrefsTelemetryRules.ets', 'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets'],
+      ['SettingsHomeSearchPages.ets', 'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets']
+    ];
+    const byName = new Map<string, string>();
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      byName.set(name, src);
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+
+    assert.equal(byName.get('StorageKeys.ets')!.includes("HOME_ZONE_PINNED_KEY: string = 'homeZonePinnedKey'"), true);
+    const prefsSrc = byName.get('PrefsStore.ets')!;
+    assert.equal(prefsSrc.includes('homeZonePinned: string[];'), true);
+    assert.equal(prefsSrc.includes('out.homeZonePinned = normalizeHomeZonePinned'), true);
+    assert.equal(prefsSrc.includes('next.homeZonePinned = normalizeHomeZonePinned'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.HOME_ZONE_PINNED_KEY'), true);
+    assert.equal(byName.get('PrefsBackupHelper.ets')!.includes("'homeZonePinned'"), true);
+    assert.equal(byName.get('PrefsTelemetryRules.ets')!.includes("'homeZonePinned'"), true);
+
+    const dirSrc = byName.get('HomeZoneDirectoryView.ets')!;
+    assert.equal(dirSrc.includes(".id('home_zone_pinned_section')"), true);
+    assert.equal(dirSrc.includes(".id('home_zone_pin_edit_btn')"), true);
+    assert.equal(dirSrc.includes(".id('home_zone_featured_section')"), true);
+    assert.equal(dirSrc.includes("'home_zone_featured_' + spec.id"), true);
+    assert.equal(dirSrc.includes('HomeZonePinnedSheet({'), true);
+
+    const sheetSrc = byName.get('HomeZonePinnedSheet.ets')!;
+    assert.equal(sheetSrc.includes("'home_zone_pin_sheet_root'"), true);
+    assert.equal(sheetSrc.includes("'home_zone_pin_sheet_clear_btn'"), true);
+    assert.equal(sheetSrc.includes("'home_zone_pin_sheet_done_btn'"), true);
+    assert.equal(sheetSrc.includes('this.pinned.indexOf(tabId)'), true);
+
+    const topBarSrc = byName.get('ShellTopBar.ets')!;
+    assert.equal(topBarSrc.includes('StorageKeys.HOME_ZONE_PINNED_KEY'), true);
+    assert.equal(topBarSrc.includes('buildZoneSubBarOptions('), true);
+    assert.equal(topBarSrc.includes('zoneTidSupportsLayoutSwitch(this.homeZoneTid)'), true);
+
+    const canvasSrc = byName.get('HomeFeedCanvas.ets')!;
+    assert.equal(canvasSrc.includes('resolveZoneEntryAction('), true);
+    assert.equal(canvasSrc.includes('isZoneHotTid(tid)'), true);
+    assert.equal(canvasSrc.includes('isZoneRankTid(tid)'), true);
+    assert.equal(canvasSrc.includes("'home_zone_inline_sub_strip_' + this.tabId"), true);
+  });
+});
+
+// ============================================================================
+// Suite 367: Listen Playlist Section Ordering & Pin Local Playlists Top (#788)
+// ============================================================================
+describe('Suite 367: Listen Playlist Section Ordering & Pin Local Playlists Top (#788)', () => {
+  it('normalizes, serializes, pins local playlists top and moves sections safely (#788)', () => {
+    assert.deepEqual(DEFAULT_LISTEN_PLAYLIST_ORDER, ['fav', 'local', 'offline']);
+    assert.deepEqual(LOCAL_FIRST_LISTEN_PLAYLIST_ORDER, ['local', 'fav', 'offline']);
+    assert.equal(DEFAULT_LISTEN_PLAYLIST_ORDER_KEY, 'fav,local,offline');
+
+    assert.equal(isListenPlaylistSectionId('fav'), true);
+    assert.equal(isListenPlaylistSectionId('local'), true);
+    assert.equal(isListenPlaylistSectionId('offline'), true);
+    assert.equal(isListenPlaylistSectionId('unknown'), false);
+
+    // Corrupt, partial, duplicate or non-array inputs always recover to a complete 3-section order
+    assert.deepEqual(normalizeListenPlaylistOrder(null), ['fav', 'local', 'offline']);
+    assert.deepEqual(normalizeListenPlaylistOrder(undefined), ['fav', 'local', 'offline']);
+    assert.deepEqual(normalizeListenPlaylistOrder('bad' as unknown as Object), ['fav', 'local', 'offline']);
+    assert.deepEqual(normalizeListenPlaylistOrder(['local', 'local', 'bogus']), ['local', 'fav', 'offline']);
+    assert.deepEqual(normalizeListenPlaylistOrder(['offline']), ['offline', 'fav', 'local']);
+
+    // Serialize / parse roundtrip
+    assert.equal(serializeListenPlaylistOrder(['local', 'fav', 'offline']), 'local,fav,offline');
+    assert.deepEqual(parseListenPlaylistOrderKey('local,fav,offline'), ['local', 'fav', 'offline']);
+    assert.deepEqual(parseListenPlaylistOrderKey(''), ['fav', 'local', 'offline']);
+    assert.deepEqual(parseListenPlaylistOrderKey('offline,local'), ['offline', 'local', 'fav']);
+
+    // Default and pinned-top checks
+    assert.equal(isDefaultListenPlaylistOrder(['fav', 'local', 'offline']), true);
+    assert.equal(isDefaultListenPlaylistOrder(['local', 'fav', 'offline']), false);
+    assert.equal(isLocalPlaylistPinnedTop(['fav', 'local', 'offline']), false);
+    assert.equal(isLocalPlaylistPinnedTop(['local', 'fav', 'offline']), true);
+    assert.equal(isLocalPlaylistPinnedTop(['offline', 'local', 'fav']), false);
+
+    // One-tap pin toggle preserves relative order of non-head sections and is reversible
+    const pinned = applyLocalPlaylistTopPin(DEFAULT_LISTEN_PLAYLIST_ORDER, true);
+    assert.deepEqual(pinned, ['local', 'fav', 'offline']);
+    assert.equal(isLocalPlaylistPinnedTop(pinned), true);
+    const unpinned = applyLocalPlaylistTopPin(pinned, false);
+    assert.deepEqual(unpinned, ['fav', 'local', 'offline']);
+    assert.equal(isDefaultListenPlaylistOrder(unpinned), true);
+    assert.deepEqual(applyLocalPlaylistTopPin(['offline', 'fav', 'local'], true), ['local', 'offline', 'fav']);
+
+    // Boundary-safe up/down movement
+    assert.deepEqual(moveListenPlaylistSection(['fav', 'local', 'offline'], 'fav', -1), ['fav', 'local', 'offline']);
+    assert.deepEqual(moveListenPlaylistSection(['fav', 'local', 'offline'], 'local', -1), ['local', 'fav', 'offline']);
+    assert.deepEqual(moveListenPlaylistSection(['fav', 'local', 'offline'], 'offline', -1), ['fav', 'offline', 'local']);
+    assert.deepEqual(moveListenPlaylistSection(['fav', 'local', 'offline'], 'offline', 1), ['fav', 'local', 'offline']);
+    assert.deepEqual(moveListenPlaylistSection(['fav', 'local', 'offline'], 'invalid', -1), ['fav', 'local', 'offline']);
+    assert.deepEqual(moveListenPlaylistSection(['fav', 'local', 'offline'], 'local', 0), ['fav', 'local', 'offline']);
+    assert.deepEqual(moveListenPlaylistSection(['fav', 'local', 'offline'], 'local', Number.NaN), ['fav', 'local', 'offline']);
+
+    // Visible section filtering hides offline when empty without losing custom slot
+    assert.deepEqual(resolveVisibleListenPlaylistSections(['local', 'fav', 'offline'], false), ['local', 'fav']);
+    assert.deepEqual(resolveVisibleListenPlaylistSections(['local', 'fav', 'offline'], true), ['local', 'fav', 'offline']);
+    assert.deepEqual(resolveVisibleListenPlaylistSections(['offline', 'local', 'fav'], false), ['local', 'fav']);
+    assert.deepEqual(resolveVisibleListenPlaylistSections(['offline', 'local', 'fav'], true), ['offline', 'local', 'fav']);
+
+    // Labels & summaries
+    assert.equal(listenPlaylistSectionTitle(LISTEN_PLAYLIST_SECTION_LOCAL), '本地自建歌单');
+    assert.equal(listenPlaylistSectionTitle(LISTEN_PLAYLIST_SECTION_FAV), 'B 站收藏夹歌单');
+    assert.equal(listenPlaylistSectionTitle(LISTEN_PLAYLIST_SECTION_OFFLINE), '本地离线音频');
+    assert.equal(listenPlaylistSectionShortTitle(LISTEN_PLAYLIST_SECTION_LOCAL), '自建歌单');
+    assert.ok(listenPlaylistSectionDesc(LISTEN_PLAYLIST_SECTION_FAV).includes('原顺序'));
+    assert.equal(summarizeListenPlaylistOrder(['fav', 'local', 'offline']), '收藏夹在前');
+    assert.equal(summarizeListenPlaylistOrder(['local', 'fav', 'offline']), '自建歌单置顶');
+    assert.equal(summarizeListenPlaylistOrder(['offline', 'local', 'fav']), '离线音频 > 自建歌单 > 收藏夹');
+  });
+
+  it('closes PrefsStore/PrefsDomains/reset/backup/telemetry/Settings/ListenTabPage loop with zero Emoji (#788)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+    const def = defaultAppSettings();
+    assert.deepEqual(def.listenPlaylistOrder, ['fav', 'local', 'offline']);
+
+    const changed = defaultAppSettings();
+    changed.listenPlaylistOrder = ['local', 'fav', 'offline'];
+    const diff = computeChangedPrefsDomains(def, changed);
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+
+    const reset = buildResetAppSettings(changed, def, defaultPrefsResetOptions());
+    assert.deepEqual(reset.listenPlaylistOrder, ['fav', 'local', 'offline']);
+
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const telemetrySrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    const settingsSrc = read('entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets');
+    const registrySrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    const listenSrc = read('entry/src/main/ets/feature/listen/ListenTabPage.ets');
+    const configSrc = read('entry/src/main/ets/feature/listen/ListenPlaylistOrderConfig.ets');
+    const sheetSrc = read('entry/src/main/ets/feature/listen/ListenPlaylistOrderSheet.ets');
+
+    assert.equal(keysSrc.includes("LISTEN_PLAYLIST_ORDER_KEY: string = 'listenPlaylistOrderKey'"), true);
+    assert.equal(prefsSrc.includes('listenPlaylistOrder: string[];'), true);
+    assert.equal(prefsSrc.includes('listenPlaylistOrder: DEFAULT_LISTEN_PLAYLIST_ORDER.slice()'), true);
+    assert.equal(prefsSrc.includes("out.listenPlaylistOrder = normalizeListenPlaylistOrder(parsed['listenPlaylistOrder'])"), true);
+    assert.equal(prefsSrc.includes('next.listenPlaylistOrder = normalizeListenPlaylistOrder(next.listenPlaylistOrder)'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.LISTEN_PLAYLIST_ORDER_KEY'), true);
+    assert.equal(backupSrc.includes("'listenPlaylistOrder'"), true);
+    assert.equal(telemetrySrc.includes("'listenPlaylistOrder'"), true);
+
+    assert.equal(settingsSrc.includes("id('settings_home_listen_playlist_order_row')"), true);
+    assert.equal(settingsSrc.includes("idPrefix: 'settings_listen_playlist_order'"), true);
+    assert.equal(registrySrc.includes("id: 'sr_listen_playlist_order'"), true);
+
+    // ListenTabPage dynamic ordering, quick pin button, dedicated sheet anchor, untouched favFolders order
+    assert.equal(listenSrc.includes("id('listen_playlist_order_bar')"), true);
+    assert.equal(listenSrc.includes("id('listen_playlist_pin_local_btn')"), true);
+    assert.equal(listenSrc.includes("id('listen_playlist_order_btn')"), true);
+    assert.equal(listenSrc.includes("id('listen_playlist_section_fav')"), true);
+    assert.equal(listenSrc.includes("id('listen_playlist_section_local')"), true);
+    assert.equal(listenSrc.includes("id('listen_playlist_section_offline')"), true);
+    assert.equal(listenSrc.includes("idPrefix: 'listen_playlist_order'"), true);
+    assert.equal(listenSrc.includes('this.favFolders.sort('), false, 'Bilibili favorite folders must preserve original API order');
+    assert.equal(sheetSrc.includes('Scroll('), false, 'bindSheet content must not nest unconstrained Scroll');
+    assert.equal(sheetSrc.includes('Tokens.accentInk'), false, 'ListenPlaylistOrderSheet must bind reactive this.pal.accentInk');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['ListenPlaylistOrderConfig.ets', configSrc],
+      ['ListenPlaylistOrderSheet.ets', sheetSrc],
+      ['ListenTabPage.ets', listenSrc],
+      ['SettingsHomeSearchPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 368: Long-Press Speed Boost Auto-Hide Controls Policy (#789)
+// ============================================================================
+describe('Suite 368: Long-press speed boost auto-hide controls policy and closed-loop wiring (#789)', () => {
+  it('resolves controls hide, timer deferral, and fullscreen reveal suppression cleanly across all guards', () => {
+    assert.equal(PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT, true);
+    assert.equal(normalizeLongPressHideControls(undefined), true);
+    assert.equal(normalizeLongPressHideControls(null), true);
+    assert.equal(normalizeLongPressHideControls(true), true);
+    assert.equal(normalizeLongPressHideControls(false), false);
+
+    assert.deepEqual(resolveControlsVisibilityOnLongPressBoostStart({
+      longPressHideControls: true,
+      controlsVisible: true,
+      screenLocked: false,
+      videoCollapsed: false,
+      hasBlockingStageOverlay: false
+    }), { shouldHideControls: true, shouldClearPendingReveal: true });
+
+    assert.deepEqual(resolveControlsVisibilityOnLongPressBoostStart({
+      longPressHideControls: true,
+      controlsVisible: false,
+      screenLocked: false,
+      videoCollapsed: false,
+      hasBlockingStageOverlay: false
+    }), { shouldHideControls: false, shouldClearPendingReveal: true });
+
+    assert.deepEqual(resolveControlsVisibilityOnLongPressBoostStart({
+      longPressHideControls: true,
+      controlsVisible: true,
+      screenLocked: true,
+      videoCollapsed: false,
+      hasBlockingStageOverlay: false
+    }), { shouldHideControls: false, shouldClearPendingReveal: false });
+    assert.deepEqual(resolveControlsVisibilityOnLongPressBoostStart({
+      longPressHideControls: true,
+      controlsVisible: true,
+      screenLocked: false,
+      videoCollapsed: true,
+      hasBlockingStageOverlay: false
+    }), { shouldHideControls: false, shouldClearPendingReveal: false });
+    assert.deepEqual(resolveControlsVisibilityOnLongPressBoostStart({
+      longPressHideControls: true,
+      controlsVisible: true,
+      screenLocked: false,
+      videoCollapsed: false,
+      hasBlockingStageOverlay: true
+    }), { shouldHideControls: false, shouldClearPendingReveal: false });
+
+    assert.deepEqual(resolveControlsVisibilityOnLongPressBoostStart({
+      longPressHideControls: false,
+      controlsVisible: true,
+      screenLocked: false,
+      videoCollapsed: false,
+      hasBlockingStageOverlay: false
+    }), { shouldHideControls: false, shouldClearPendingReveal: false });
+
+    assert.equal(shouldDeferAutoHideForLongPress(false, true), false);
+    assert.equal(shouldDeferAutoHideForLongPress(false, false), false);
+    assert.equal(shouldDeferAutoHideForLongPress(true, true), false);
+    assert.equal(shouldDeferAutoHideForLongPress(true, undefined), false);
+    assert.equal(shouldDeferAutoHideForLongPress(true, false), true);
+
+    assert.equal(shouldSuppressControlsRevealDuringLongPress(true, true), true);
+    assert.equal(shouldSuppressControlsRevealDuringLongPress(true, undefined), true);
+    assert.equal(shouldSuppressControlsRevealDuringLongPress(true, false), false);
+    assert.equal(shouldSuppressControlsRevealDuringLongPress(false, true), false);
+  });
+
+  it('closes PrefsStore/PrefsDomains/PrefsBackupHelper/PrefsResetHelper/PrefsTelemetry/SettingsRegistry/SettingsGesturePage/PlayerPage loop with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const def = defaultAppSettings();
+    assert.equal(def.longPressHideControls, PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT);
+
+    const toggled = defaultAppSettings();
+    toggled.longPressHideControls = false;
+    const diff = computeChangedPrefsDomains(def, toggled);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+
+    const reset = buildResetAppSettings(toggled, def, defaultPrefsResetOptions());
+    assert.equal(reset.longPressHideControls, PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT);
+
+    const storageKeysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    assert.equal(storageKeysSrc.includes("LONG_PRESS_HIDE_CONTROLS: string = 'longPressHideControls'"), true);
+
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    assert.equal(prefsSrc.includes('longPressHideControls: PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT'), true);
+    assert.equal(/AppStorage\.setOrCreate\(\s*StorageKeys\.LONG_PRESS_HIDE_CONTROLS/.test(prefsSrc), true);
+
+    const domainsSrc = read('entry/src/main/ets/core/storage/PrefsDomains.ets');
+    assert.equal(domainsSrc.includes("'longPressHideControls'"), true);
+
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    assert.equal(backupSrc.includes("'longPressHideControls'"), true);
+
+    const telemetrySrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    assert.equal(telemetrySrc.includes("'longPressHideControls'"), true);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((item) => item.id === 'sr_long_press_hide_controls');
+    assert.ok(regItem !== undefined, 'sr_long_press_hide_controls must exist in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_gesture');
+    assert.equal(regItem!.anchorId, 'long_press_hide_controls');
+    assert.ok(matchSettingsSearchRank(regItem!, '长按倍速隐藏控制条') > 0);
+
+    const gesturePageSrc = read('entry/src/main/ets/feature/settings/SettingsGesturePage.ets');
+    assert.equal(gesturePageSrc.includes("id('settings_gesture_long_press_hide_controls_row')"), true);
+    assert.equal(gesturePageSrc.includes("this.anchorId === 'long_press_hide_controls'"), true);
+    assert.equal(gesturePageSrc.includes('c.longPressHideControls = v'), true);
+
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    assert.equal(playerSrc.includes('applyControlsVisibilityOnLongPressBoostStart(cfg)'), true);
+    assert.equal(playerSrc.includes('shouldDeferAutoHideForLongPress('), true);
+    assert.equal(playerSrc.includes('shouldSuppressControlsRevealDuringLongPress('), true);
+    const hookCount = playerSrc.split('this.applyControlsVisibilityOnLongPressBoostStart(cfg);').length - 1;
+    assert.equal(hookCount, 2, 'Both touch long-press and keyboard right-arrow boost must invoke applyControlsVisibilityOnLongPressBoostStart');
+    assert.equal(
+      playerSrc.includes('if (clearBoostAfterSpeed && this.controlsVisible && this.isPlaying)'),
+      true,
+      'applySpeed interrupting keyboard boost must re-arm auto-hide timer when controls remain visible'
+    );
+
+    const touchedFiles = [
+      'entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsGesturePage.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of touchedFiles) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must remain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 369: Cross-Issue Synthesis & Architectural Elevations (#786 + #788 + #789)
+// ============================================================================
+describe('Suite 369: Cross-issue synthesis, SSOT sub-channel labels, Settings closed-loop & root sub-view back-out (#786/#788/#789)', () => {
+  it('unifies HomeSubChannelRules as label SSOT across ShellTopBar and HomeFeedCanvas embedded Hot/Rank sub-strips', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.deepEqual(HOT_SUB_SPECS.map((s) => s.label), ['综合热门', '每周必看', '入站必刷']);
+    assert.deepEqual(BANGUMI_SUB_SPECS.map((s) => s.label), ['番剧', '国创', '纪录片', '电影', '电视剧']);
+    assert.equal(RANK_SUB_SPECS[0].label, '全站');
+    assert.equal(RANK_SUB_SPECS[RANK_SUB_SPECS.length - 1].label, '影视');
+    assert.equal(LIVE_SUB_SPECS[0].label, '推荐');
+    assert.equal(LIVE_SUB_SPECS[1].label, '关注');
+
+    const topBarSrc = read('entry/src/main/ets/feature/shell/ShellTopBar.ets');
+    const canvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    assert.equal(topBarSrc.includes('subSpecsToSegments(HOT_SUB_SPECS)'), true);
+    assert.equal(topBarSrc.includes('subSpecsToSegments(RANK_SUB_SPECS)'), true);
+    assert.equal(canvasSrc.includes('return subSpecsForTab(this.tabId);'), true);
+    assert.equal(canvasSrc.includes('ZONE_HOT_INLINE_SUBS'), false, 'HomeFeedCanvas must not duplicate Hot sub-tab definitions');
+    assert.equal(canvasSrc.includes('ZONE_RANK_INLINE_SUBS'), false, 'HomeFeedCanvas must not duplicate Rank sub-tab definitions');
+  });
+
+  it('arbitrates root sub-view back-out across Home Zone sub-feeds (#786), Dynamic UP filter, and Listen Playlist detail (#788)', () => {
+    // 1. Home Zone sub-feed (-101 Hot / -102 Rank / -4 PGC / 1008 Zone) -> reset_home_zone
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 0, homeActiveTab: 'zone', homeZoneTid: -101,
+      dynSelectedMid: 0, listenActiveSub: 'music', listenPlaylistDetailOpen: false
+    }), 'reset_home_zone');
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 0, homeActiveTab: 'zone', homeZoneTid: -102,
+      dynSelectedMid: 0, listenActiveSub: 'music', listenPlaylistDetailOpen: false
+    }), 'reset_home_zone');
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 0, homeActiveTab: 'zone', homeZoneTid: 1008,
+      dynSelectedMid: 0, listenActiveSub: 'music', listenPlaylistDetailOpen: false
+    }), 'reset_home_zone');
+    // Already at Zone Directory Plaza (0) or on another Home tab -> none
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 0, homeActiveTab: 'zone', homeZoneTid: 0,
+      dynSelectedMid: 0, listenActiveSub: 'music', listenPlaylistDetailOpen: false
+    }), 'none');
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 0, homeActiveTab: 'rcmd', homeZoneTid: 1008,
+      dynSelectedMid: 0, listenActiveSub: 'music', listenPlaylistDetailOpen: false
+    }), 'none');
+
+    // 2. Dynamic UP filter -> reset_dyn_up
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 1, homeActiveTab: 'rcmd', homeZoneTid: 0,
+      dynSelectedMid: 401742377, listenActiveSub: 'music', listenPlaylistDetailOpen: false
+    }), 'reset_dyn_up');
+
+    // 3. Listen Playlist drilled-in detail -> reset_listen_playlist_detail
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 3, homeActiveTab: 'rcmd', homeZoneTid: 0,
+      dynSelectedMid: 0, listenActiveSub: 'playlist', listenPlaylistDetailOpen: true
+    }), 'reset_listen_playlist_detail');
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 3, homeActiveTab: 'rcmd', homeZoneTid: 0,
+      dynSelectedMid: 0, listenActiveSub: 'playlist', listenPlaylistDetailOpen: false
+    }), 'none');
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 3, homeActiveTab: 'rcmd', homeZoneTid: 0,
+      dynSelectedMid: 0, listenActiveSub: 'music', listenPlaylistDetailOpen: true
+    }), 'none');
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const listenSrc = read('entry/src/main/ets/feature/listen/ListenTabPage.ets');
+    const exitSrc = read('entry/src/main/ets/common/ExitConfirmPolicy.ets');
+    assert.equal((indexSrc.match(/this\.tryConsumeRootSubViewBack\(curTab\)/g) || []).length, 2,
+      'Both Index.onBackPress and Index.handleShortcutBack must route through tryConsumeRootSubViewBack');
+    assert.equal(listenSrc.includes('StorageKeys.LISTEN_PLAYLIST_DETAIL_OPEN'), true);
+    assert.equal(listenSrc.includes('StorageKeys.LISTEN_RESET_PLAYLIST_DETAIL_TICK'), true);
+    assert.equal(/[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(exitSrc), false);
+    assert.equal(/[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(indexSrc), false);
+  });
+
+  it('verifies joint persistence/telemetry/reset & SettingsHomeFeedPage idPrefix isolation across #786, #788, and #789', () => {
+    const def = defaultAppSettings();
+    const joint = defaultAppSettings();
+    joint.homeZonePinned = ['hot', 'rank', 'zone_1008'];
+    joint.listenPlaylistOrder = ['local', 'fav', 'offline'];
+    joint.longPressHideControls = false;
+
+    // Domain isolation: general + playback both fire, appearance/danmaku/filter/upRemarks stay untouched
+    const domDiff = computeChangedPrefsDomains(def, joint);
+    assert.equal(domDiff.general, true);
+    assert.equal(domDiff.playback, true);
+    assert.equal(domDiff.appearance, false);
+    assert.equal(domDiff.danmaku, false);
+    assert.equal(domDiff.filter, false);
+    assert.equal(domDiff.upRemarks, false);
+
+    // Telemetry safe map & diff detection covers all 3 new preferences simultaneously
+    const defSafe = extractSafePrefsMap(def, def);
+    const jointSafe = extractSafePrefsMap(joint, def);
+    assert.equal(defSafe['homeZonePinned'], '');
+    assert.equal(jointSafe['homeZonePinned'], 'hot,rank,zone_1008');
+    assert.equal(jointSafe['listenPlaylistOrder'], 'local,fav,offline');
+    assert.equal(jointSafe['longPressHideControls'], false);
+    const diffKeys = computeDiffSafePrefKeys(jointSafe, defSafe);
+    assert.deepEqual(diffKeys, ['homeZonePinned', 'listenPlaylistOrder', 'longPressHideControls']);
+    const touched = collectNewlyTouchedPrefKeys(def, joint, [], def);
+    assert.deepEqual(touched, ['homeZonePinned', 'listenPlaylistOrder', 'longPressHideControls']);
+
+    // Global reset restores all 3 preferences cleanly to defaults
+    const reset = buildResetAppSettings(joint, def, defaultPrefsResetOptions());
+    assert.deepEqual(reset.homeZonePinned, []);
+    assert.deepEqual(reset.listenPlaylistOrder, ['fav', 'local', 'offline']);
+    assert.equal(reset.longPressHideControls, true);
+
+    // SettingsHomeFeedPage exposes both #786 and #788 entries with distinct cross-page idPrefix values
+    const settingsHomeSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'),
+      'utf8'
+    );
+    assert.equal(settingsHomeSrc.includes("id('settings_home_zone_pinned_row')"), true);
+    assert.equal(settingsHomeSrc.includes("idPrefix: 'settings_home_zone_pin'"), true);
+    assert.equal(settingsHomeSrc.includes("id('settings_home_listen_playlist_order_row')"), true);
+    assert.equal(settingsHomeSrc.includes("idPrefix: 'settings_listen_playlist_order'"), true);
+
+    const srZonePin = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_home_zone_pinned');
+    assert.ok(srZonePin !== undefined, 'sr_home_zone_pinned must exist in SettingsRegistry');
+    assert.equal(srZonePin!.route, 'settings_home_feed');
+    assert.equal(srZonePin!.anchorId, 'home_zone_pinned');
+    assert.ok(matchSettingsSearchRank(srZonePin!, '常用分区置顶') > 0);
   });
 });

@@ -89,3 +89,42 @@ export function exitConfirmModeToastFeedback(mode: ExitConfirmMode): string {
   }
   return '已切换为「确认弹框」退出确认';
 }
+
+export type RootSubViewBackAction =
+  | 'none'
+  | 'reset_home_zone'
+  | 'reset_dyn_up'
+  | 'reset_listen_playlist_detail';
+
+export interface RootSubViewBackInput {
+  curTab: number;
+  homeActiveTab: string;
+  homeZoneTid: number;
+  dynSelectedMid: number;
+  listenActiveSub: string;
+  listenPlaylistDetailOpen: boolean;
+}
+
+/**
+ * 统一仲裁根外壳各主标签内部钻取子视图的系统侧滑返回 / 键盘返回优先级：
+ * 1) 首页「分区」频道处于具体分区或内嵌热门/排行/影视子流（`homeZoneTid !== 0`）时，优先退回分区总览广场（`0`）；
+ * 2) 动态页查看单个 UP 主动态（`dynSelectedMid > 0`）时，优先退回全部动态；
+ * 3) 「听 → 歌单」处于具体收藏夹或自建歌单曲目详情（`listenPlaylistDetailOpen === true`）时，优先退回歌单总览。
+ */
+export function resolveRootSubViewBackAction(input: RootSubViewBackInput): RootSubViewBackAction {
+  if (
+    input.curTab === 0 &&
+    input.homeActiveTab === 'zone' &&
+    Number.isFinite(input.homeZoneTid) &&
+    Math.floor(input.homeZoneTid) !== 0
+  ) {
+    return 'reset_home_zone';
+  }
+  if (input.curTab === 1 && Number.isFinite(input.dynSelectedMid) && input.dynSelectedMid > 0) {
+    return 'reset_dyn_up';
+  }
+  if (input.curTab === 3 && input.listenActiveSub === 'playlist' && input.listenPlaylistDetailOpen) {
+    return 'reset_listen_playlist_detail';
+  }
+  return 'none';
+}

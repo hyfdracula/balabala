@@ -125,6 +125,9 @@ export class StorageKeys {
   static readonly AUDIO_PLAYER_EXPAND_DRAGGING: string = 'audioPlayerExpandDragging';
   static readonly AUDIO_PLAYER_MINI_ANCHOR_BOTTOM: string = 'audioPlayerMiniAnchorBottom';
   static readonly AUDIO_PLAYER_MINI_ANCHOR_HEIGHT: string = 'audioPlayerMiniAnchorHeight';
+  static readonly LISTEN_PLAYLIST_ORDER_KEY: string = 'listenPlaylistOrderKey';
+  static readonly LISTEN_PLAYLIST_DETAIL_OPEN: string = 'listenPlaylistDetailOpen';
+  static readonly LISTEN_RESET_PLAYLIST_DETAIL_TICK: string = 'listenResetPlaylistDetailTick';
 
   // ===================== 消息未读与评论/AI 过滤偏好 =====================
   static readonly MINE_UNREAD_MSG: string = 'mineUnreadMsg';
@@ -153,6 +156,7 @@ export class StorageKeys {
   static readonly IN_APP_PIP_SHOW_EPISODE_BTNS: string = 'inAppPipShowEpisodeBtns';
   static readonly IN_APP_PIP_SHOW_TIME_INFO: string = 'inAppPipShowTimeInfo';
   static readonly HOME_TABS_KEY: string = 'homeTabsKey';
+  static readonly HOME_ZONE_PINNED_KEY: string = 'homeZonePinnedKey';
   static readonly HOME_REFRESH_ROWS: string = 'homeRefreshRows';
   static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
   static readonly SHOW_COVER_VIEW_COUNT: string = 'showCoverViewCount';
@@ -167,6 +171,7 @@ export class StorageKeys {
   static readonly LONG_PRESS_HUD_SHOW_HINT: string = 'longPressHudShowHint';
   static readonly LONG_PRESS_HUD_AUTO_HIDE_MODE: string = 'longPressHudAutoHideMode';
   static readonly LONG_PRESS_HUD_AUTO_HIDE_MS: string = 'longPressHudAutoHideMs';
+  static readonly LONG_PRESS_HIDE_CONTROLS: string = 'longPressHideControls';
   static readonly DYN_SWIPE_MODE: string = 'dynSwipeMode';
   static readonly DYN_DETAIL_TOP_BAR_AUTO_HIDE: string = 'dynDetailTopBarAutoHide';
   static readonly PLAYER_ACTION_BAR_KEY: string = 'playerActionBarKey';

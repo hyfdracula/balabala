@@ -44,68 +44,39 @@ import {
   HOME_TAB_ZONE,
   HomeTabId,
   HomeTopCapsuleLayout,
-  OFFICIAL_ZONE_CATALOG,
   homeTabHasSubBar,
   homeTabLabel,
   isBangumiStyleHomeTab,
   parseHomeTabsKey,
-  pgcSeasonLabel,
   resolveEffectiveHomeTab,
   resolveHomeTopCapsuleLayout
 } from '../home/HomeTabsConfig';
+import {
+  BANGUMI_SUB_SPECS,
+  HOT_SUB_SPECS,
+  HomeSubSpec,
+  LIVE_SUB_SPECS,
+  RANK_SUB_SPECS
+} from '../home/HomeSubChannelRules';
+import {
+  DEFAULT_HOME_ZONE_PINNED_KEY,
+  buildZoneSubBarOptions,
+  parseHomeZonePinnedKey,
+  zoneTidSupportsLayoutSwitch
+} from '../home/HomeZonePinConfig';
 
-const HOT_SUB_TABS: SegmentOption[] = [
-  { id: 'popular', label: '综合热门' },
-  { id: 'weekly', label: '每周必看' },
-  { id: 'precious', label: '入站必刷' }
-];
-
-const BANGUMI_SUB_TABS: SegmentOption[] = [
-  { id: '1', label: '番剧' },
-  { id: '4', label: '国创' },
-  { id: '3', label: '纪录片' },
-  { id: '2', label: '电影' },
-  { id: '5', label: '电视剧' }
-];
-
-const RANK_PARTITIONS: SegmentOption[] = [
-  { id: '0', label: '全站' },
-  { id: '1', label: '动画' },
-  { id: '3', label: '音乐' },
-  { id: '4', label: '游戏' },
-  { id: '36', label: '知识' },
-  { id: '188', label: '科技' },
-  { id: '234', label: '运动' },
-  { id: '223', label: '汽车' },
-  { id: '160', label: '生活' },
-  { id: '211', label: '美食' },
-  { id: '119', label: '鬼畜' },
-  { id: '181', label: '影视' }
-];
-
-const LIVE_AREAS: SegmentOption[] = [
-  { id: '0', label: '推荐' },
-  { id: '-1', label: '关注' },
-  { id: '2', label: '网游' },
-  { id: '3', label: '手游' },
-  { id: '6', label: '单机' },
-  { id: '1', label: '娱乐' },
-  { id: '9', label: '虚拟' },
-  { id: '5', label: '电台' }
-];
-
-function buildZoneSubTabs(): SegmentOption[] {
-  const out: SegmentOption[] = [{ id: '0', label: '全部分区' }];
-  for (let i = 0; i < OFFICIAL_ZONE_CATALOG.length; i++) {
-    out.push({
-      id: String(OFFICIAL_ZONE_CATALOG[i].tid),
-      label: OFFICIAL_ZONE_CATALOG[i].label
-    });
+function subSpecsToSegments(specs: HomeSubSpec[]): SegmentOption[] {
+  const out: SegmentOption[] = [];
+  for (let i = 0; i < specs.length; i++) {
+    out.push({ id: specs[i].key, label: specs[i].label });
   }
   return out;
 }
 
-const ZONE_SUB_TABS: SegmentOption[] = buildZoneSubTabs();
+const HOT_SUB_TABS: SegmentOption[] = subSpecsToSegments(HOT_SUB_SPECS);
+const BANGUMI_SUB_TABS: SegmentOption[] = subSpecsToSegments(BANGUMI_SUB_SPECS);
+const RANK_PARTITIONS: SegmentOption[] = subSpecsToSegments(RANK_SUB_SPECS);
+const LIVE_AREAS: SegmentOption[] = subSpecsToSegments(LIVE_SUB_SPECS);
 
 const DYN_FILTER_TABS: SegmentOption[] = [
   { id: 'all', label: '全部' },
@@ -230,6 +201,7 @@ export struct ShellTopBar {
 
   // 首页状态同步
   @StorageLink(StorageKeys.HOME_TABS_KEY) @Watch('onHomeTabsKeyChange') homeTabsKey: string = DEFAULT_HOME_TABS_KEY;
+  @StorageLink(StorageKeys.HOME_ZONE_PINNED_KEY) homeZonePinnedKey: string = DEFAULT_HOME_ZONE_PINNED_KEY;
   @StorageLink('homeActiveTab') @Watch('onHomeTabSwitch') homeActiveTab: string = 'rcmd';
   @StorageLink('homeTabDragProgress') homeTabDragProgress: number = -1;
   @StorageLink('homeHotSub') homeHotSub: string = 'popular';
@@ -644,24 +616,14 @@ export struct ShellTopBar {
   }
 
   private zoneSubOptions(): SegmentOption[] {
-    if (this.homeZoneTid < 0) {
-      const out: SegmentOption[] = [
-        ZONE_SUB_TABS[0],
-        { id: String(this.homeZoneTid), label: pgcSeasonLabel(-this.homeZoneTid) }
-      ];
-      for (let i = 1; i < ZONE_SUB_TABS.length; i++) {
-        out.push(ZONE_SUB_TABS[i]);
-      }
-      return out;
-    }
-    return ZONE_SUB_TABS;
+    return buildZoneSubBarOptions(parseHomeZonePinnedKey(this.homeZonePinnedKey), this.homeZoneTid);
   }
 
   private shouldShowHomeLayoutSwitch(): boolean {
     if (isBangumiStyleHomeTab(this.homeActiveTab)) {
       return false;
     }
-    if (this.homeActiveTab === HOME_TAB_ZONE && this.homeZoneTid <= 0) {
+    if (this.homeActiveTab === HOME_TAB_ZONE && !zoneTidSupportsLayoutSwitch(this.homeZoneTid)) {
       return false;
     }
     return true;
@@ -932,19 +894,21 @@ export struct ShellTopBar {
         }
         if (this.homeActiveTab === HOME_TAB_ZONE) {
           Row() {
-            SlidingSegment({
-              options: this.zoneSubOptions(),
-              selected: String(this.homeZoneTid),
-              compact: true,
-              floatingGlass: true,
-              scrollable: true,
-              onSelect: (id: string) => {
-                const nextNum: number = Number(id);
-                if (Number.isFinite(nextNum) && this.homeZoneTid !== nextNum) {
-                  this.homeZoneTid = nextNum;
+            ForEach([this.homeZonePinnedKey], (_pinKey: string) => {
+              SlidingSegment({
+                options: this.zoneSubOptions(),
+                selected: String(this.homeZoneTid),
+                compact: true,
+                floatingGlass: true,
+                scrollable: true,
+                onSelect: (id: string) => {
+                  const nextNum: number = Number(id);
+                  if (Number.isFinite(nextNum) && this.homeZoneTid !== nextNum) {
+                    this.homeZoneTid = nextNum;
+                  }
                 }
-              }
-            })
+              })
+            }, (pinKey: string) => 'zone_sub_seg_' + pinKey)
           }
           .id('shell_home_zone_sub_bar')
           .width('100%')

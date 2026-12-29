@@ -10,11 +10,87 @@
 
 export const PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT: boolean = true;
 
+/** 长按倍速播放时自动隐藏顶底播放控制条默认开关（开启后长按起速即刻收起控条避免常驻遮挡画面，关闭可恢复原行为）。 */
+export const PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT: boolean = true;
+
 export function normalizeShowControlsOnAutoPlay(raw: boolean | undefined | null): boolean {
   if (typeof raw === 'boolean') {
     return raw;
   }
   return PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT;
+}
+
+export function normalizeLongPressHideControls(raw: boolean | undefined | null): boolean {
+  if (typeof raw === 'boolean') {
+    return raw;
+  }
+  return PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT;
+}
+
+export interface LongPressBoostControlsStartInput {
+  longPressHideControls: boolean | undefined | null;
+  controlsVisible: boolean;
+  screenLocked: boolean;
+  videoCollapsed: boolean;
+  hasBlockingStageOverlay: boolean;
+}
+
+export interface LongPressBoostControlsStartOutcome {
+  shouldHideControls: boolean;
+  shouldClearPendingReveal: boolean;
+}
+
+/**
+ * 决策触屏长按或键盘右方向键长按进入倍速播放瞬间对播放控制栏的显隐动作：
+ * - 开关开启（默认）且非锁屏、非收起态、无阻塞型舞台浮层/面板时：
+ *   - 清理待触发的全屏控制栏延时弹出定时器（`shouldClearPendingReveal = true`），杜绝旋转进全屏后 300ms 竞态反手弹出控制条；
+ *   - 若控制条当前可见则立即收起（`shouldHideControls = true`），并让顶部倍速浮层自然上移至顶边安全区、恢复弹幕不透明度且仅保留极细底边进度线；
+ * - 开关关闭时完整保留既有行为，不强制隐藏控制条。
+ */
+export function resolveControlsVisibilityOnLongPressBoostStart(
+  input: LongPressBoostControlsStartInput
+): LongPressBoostControlsStartOutcome {
+  if (!normalizeLongPressHideControls(input.longPressHideControls)) {
+    return {
+      shouldHideControls: false,
+      shouldClearPendingReveal: false
+    };
+  }
+  if (input.screenLocked || input.videoCollapsed || input.hasBlockingStageOverlay) {
+    return {
+      shouldHideControls: false,
+      shouldClearPendingReveal: false
+    };
+  }
+  return {
+    shouldHideControls: input.controlsVisible,
+    shouldClearPendingReveal: true
+  };
+}
+
+/**
+ * 判定自动隐藏定时器（`scheduleAutoHideControls` / `ensureAutoHideArmedIfNeeded`）是否应因长按倍速而暂缓收起控制栏：
+ * - 开启「长按倍速时自动隐藏控制栏」时恒返回 `false`，根治长按期间定时器被 `longPressBoosting` 永久挂起导致控制条常驻遮挡画面；
+ * - 关闭该开关时返回 `longPressBoosting`，完整保留旧版长按期间维持当前控制栏不中途自动消失的行为。
+ */
+export function shouldDeferAutoHideForLongPress(
+  longPressBoosting: boolean,
+  longPressHideControls: boolean | undefined | null
+): boolean {
+  if (!longPressBoosting) {
+    return false;
+  }
+  return !normalizeLongPressHideControls(longPressHideControls);
+}
+
+/**
+ * 判定全屏切屏后的延时弹出控制栏回调（`fs.controlsReveal`）是否应因正在长按倍速而被抑制。
+ */
+export function shouldSuppressControlsRevealDuringLongPress(
+  longPressBoosting: boolean,
+  longPressHideControls: boolean | undefined | null
+): boolean {
+  return longPressBoosting && normalizeLongPressHideControls(longPressHideControls);
 }
 
 export function formatShowControlsOnAutoPlayStatusLabel(enabled: boolean): string {

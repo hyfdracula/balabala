@@ -46,8 +46,10 @@ import {
   DOUBLE_BACK_EXIT_WINDOW_MS,
   ExitConfirmMode,
   RootExitDecision,
+  RootSubViewBackAction,
   evaluateRootBackExit,
-  normalizeExitConfirmMode
+  normalizeExitConfirmMode,
+  resolveRootSubViewBackAction
 } from '../common/ExitConfirmPolicy';
 import { Format } from '../common/Format';
 import { GlassToastHost } from '../common/GlassToastHost';
@@ -595,12 +597,8 @@ struct Index {
       this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
     );
     const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
-    // 动态页查看单个 UP 主动态时（含左右滑动切换进入），按返回直接回到总动态页（全部动态）
-    const dynMid: number = AppStorage.get<number>('dynSelectedMid') ?? 0;
-    if (curTab === 1 && dynMid > 0) {
+    if (this.tryConsumeRootSubViewBack(curTab)) {
       this.resetDoubleBackExitState();
-      const prevTick: number = AppStorage.get<number>('dynResetUpTick') ?? 0;
-      AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
       return true;
     }
     const cfg: AppSettings = PrefsStore.settings();
@@ -662,10 +660,7 @@ struct Index {
       this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
     );
     const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
-    const dynMid: number = AppStorage.get<number>('dynSelectedMid') ?? 0;
-    if (curTab === 1 && dynMid > 0) {
-      const prevTick: number = AppStorage.get<number>('dynResetUpTick') ?? 0;
-      AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
+    if (this.tryConsumeRootSubViewBack(curTab)) {
       return;
     }
     if (!fromAltLeft) {
@@ -674,6 +669,33 @@ struct Index {
         AppStorage.setOrCreate('shellTab', homeFallback);
       }
     }
+  }
+
+  private tryConsumeRootSubViewBack(curTab: number): boolean {
+    const subAction: RootSubViewBackAction = resolveRootSubViewBackAction({
+      curTab: curTab,
+      homeActiveTab: this.homeActiveTab,
+      homeZoneTid: AppStorage.get<number>('homeZoneTid') ?? 0,
+      dynSelectedMid: AppStorage.get<number>('dynSelectedMid') ?? 0,
+      listenActiveSub: AppStorage.get<string>('listenActiveSub') ?? '',
+      listenPlaylistDetailOpen: AppStorage.get<boolean>(StorageKeys.LISTEN_PLAYLIST_DETAIL_OPEN) ?? false
+    });
+    if (subAction === 'reset_home_zone') {
+      Haptics.soft();
+      AppStorage.setOrCreate('homeZoneTid', 0);
+      return true;
+    }
+    if (subAction === 'reset_dyn_up') {
+      const prevTick: number = AppStorage.get<number>('dynResetUpTick') ?? 0;
+      AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
+      return true;
+    }
+    if (subAction === 'reset_listen_playlist_detail') {
+      const prevTick: number = AppStorage.get<number>(StorageKeys.LISTEN_RESET_PLAYLIST_DETAIL_TICK) ?? 0;
+      AppStorage.setOrCreate(StorageKeys.LISTEN_RESET_PLAYLIST_DETAIL_TICK, Math.max(Date.now(), prevTick + 1));
+      return true;
+    }
+    return false;
   }
 
   private handleShortcutSearch(): void {

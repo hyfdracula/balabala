@@ -11,46 +11,47 @@ export interface HomeSubSpec {
   key: string;
   strId: string;
   numId: number;
+  label: string;
 }
 
 export const HOT_SUB_SPECS: HomeSubSpec[] = [
-  { key: 'popular', strId: 'popular', numId: 0 },
-  { key: 'weekly', strId: 'weekly', numId: 0 },
-  { key: 'precious', strId: 'precious', numId: 0 }
+  { key: 'popular', strId: 'popular', numId: 0, label: '综合热门' },
+  { key: 'weekly', strId: 'weekly', numId: 0, label: '每周必看' },
+  { key: 'precious', strId: 'precious', numId: 0, label: '入站必刷' }
 ];
 
 export const BANGUMI_SUB_SPECS: HomeSubSpec[] = [
-  { key: '1', strId: '', numId: 1 },
-  { key: '4', strId: '', numId: 4 },
-  { key: '3', strId: '', numId: 3 },
-  { key: '2', strId: '', numId: 2 },
-  { key: '5', strId: '', numId: 5 }
+  { key: '1', strId: '', numId: 1, label: '番剧' },
+  { key: '4', strId: '', numId: 4, label: '国创' },
+  { key: '3', strId: '', numId: 3, label: '纪录片' },
+  { key: '2', strId: '', numId: 2, label: '电影' },
+  { key: '5', strId: '', numId: 5, label: '电视剧' }
 ];
 
 export const RANK_SUB_SPECS: HomeSubSpec[] = [
-  { key: '0', strId: '', numId: 0 },
-  { key: '1', strId: '', numId: 1 },
-  { key: '3', strId: '', numId: 3 },
-  { key: '4', strId: '', numId: 4 },
-  { key: '36', strId: '', numId: 36 },
-  { key: '188', strId: '', numId: 188 },
-  { key: '234', strId: '', numId: 234 },
-  { key: '223', strId: '', numId: 223 },
-  { key: '160', strId: '', numId: 160 },
-  { key: '211', strId: '', numId: 211 },
-  { key: '119', strId: '', numId: 119 },
-  { key: '181', strId: '', numId: 181 }
+  { key: '0', strId: '', numId: 0, label: '全站' },
+  { key: '1', strId: '', numId: 1, label: '动画' },
+  { key: '3', strId: '', numId: 3, label: '音乐' },
+  { key: '4', strId: '', numId: 4, label: '游戏' },
+  { key: '36', strId: '', numId: 36, label: '知识' },
+  { key: '188', strId: '', numId: 188, label: '科技' },
+  { key: '234', strId: '', numId: 234, label: '运动' },
+  { key: '223', strId: '', numId: 223, label: '汽车' },
+  { key: '160', strId: '', numId: 160, label: '生活' },
+  { key: '211', strId: '', numId: 211, label: '美食' },
+  { key: '119', strId: '', numId: 119, label: '鬼畜' },
+  { key: '181', strId: '', numId: 181, label: '影视' }
 ];
 
 export const LIVE_SUB_SPECS: HomeSubSpec[] = [
-  { key: '0', strId: '', numId: 0 },
-  { key: '-1', strId: '', numId: -1 },
-  { key: '2', strId: '', numId: 2 },
-  { key: '3', strId: '', numId: 3 },
-  { key: '6', strId: '', numId: 6 },
-  { key: '1', strId: '', numId: 1 },
-  { key: '9', strId: '', numId: 9 },
-  { key: '5', strId: '', numId: 5 }
+  { key: '0', strId: '', numId: 0, label: '推荐' },
+  { key: '-1', strId: '', numId: -1, label: '关注' },
+  { key: '2', strId: '', numId: 2, label: '网游' },
+  { key: '3', strId: '', numId: 3, label: '手游' },
+  { key: '6', strId: '', numId: 6, label: '单机' },
+  { key: '1', strId: '', numId: 1, label: '娱乐' },
+  { key: '9', strId: '', numId: 9, label: '虚拟' },
+  { key: '5', strId: '', numId: 5, label: '电台' }
 ];
 
 export function subSpecsForTab(tabId: string): HomeSubSpec[] {

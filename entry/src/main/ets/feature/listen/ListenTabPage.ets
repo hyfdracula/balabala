@@ -31,8 +31,9 @@ import {
   disposeHiddenRefreshContent
 } from '../../common/FloatingRefreshIndicator';
 import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   AudioTrackItem,
   FavFolderItem,
@@ -46,8 +47,22 @@ import { BiliUserApi, FavFolderPageResult } from '../../core/api/BiliUserApi';
 import { filterGuardedRemovedWatchLater, sharedWatchLaterStore } from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
+import {
+  DEFAULT_LISTEN_PLAYLIST_ORDER,
+  DEFAULT_LISTEN_PLAYLIST_ORDER_KEY,
+  LISTEN_PLAYLIST_SECTION_FAV,
+  LISTEN_PLAYLIST_SECTION_LOCAL,
+  LISTEN_PLAYLIST_SECTION_OFFLINE,
+  ListenPlaylistSectionId,
+  applyLocalPlaylistTopPin,
+  isLocalPlaylistPinnedTop,
+  normalizeListenPlaylistOrder,
+  parseListenPlaylistOrderKey,
+  resolveVisibleListenPlaylistSections
+} from './ListenPlaylistOrderConfig';
+import { ListenPlaylistOrderSheetContent } from './ListenPlaylistOrderSheet';
 
 interface ListenPartitionOpt {
   rid: number;
@@ -83,6 +98,7 @@ export struct ListenTabPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
@@ -97,6 +113,10 @@ export struct ListenTabPage {
   @StorageLink('listenActiveSub') @Watch('onSubTabChanged') listenActiveSub: string = 'music';
   @StorageLink('listenQueueSub') listenQueueSub: string = 'search';
   @StorageLink('listenPlaylistRev') @Watch('reloadLocalPlaylists') listenPlaylistRev: number = 0;
+  @StorageLink(StorageKeys.LISTEN_PLAYLIST_ORDER_KEY) @Watch('onPlaylistOrderKeyChanged') listenPlaylistOrderKey: string =
+    DEFAULT_LISTEN_PLAYLIST_ORDER_KEY;
+  @StorageLink(StorageKeys.LISTEN_PLAYLIST_DETAIL_OPEN) listenPlaylistDetailOpen: boolean = false;
+  @StorageLink(StorageKeys.LISTEN_RESET_PLAYLIST_DETAIL_TICK) @Watch('onResetPlaylistDetailTick') listenResetDetailTick: number = 0;
   @StorageLink('listenSearchFocusTick') @Watch('onSearchTrigger') listenSearchFocusTick: number = 0;
 
   @StorageLink('audioActive') audioActive: boolean = false;
@@ -123,13 +143,15 @@ export struct ListenTabPage {
   @State private isLoggedIn: boolean = false;
   @State private favFolders: FavFolderItem[] = [];
   @State private favFoldersLoading: boolean = false;
-  @State private selectedFavFolder: FavFolderItem | null = null;
+  @State @Watch('syncPlaylistDetailFlag') private selectedFavFolder: FavFolderItem | null = null;
   @State private favFolderTracks: VideoCardItem[] = [];
   @State private favFolderLoading: boolean = false;
   @State private favFilterText: string = '';
   @State private localPlaylists: LocalAudioPlaylist[] = [];
-  @State private selectedLocalPlaylist: LocalAudioPlaylist | null = null;
+  @State @Watch('syncPlaylistDetailFlag') private selectedLocalPlaylist: LocalAudioPlaylist | null = null;
   @State private offlineCaches: OfflineCacheItem[] = [];
+  @State private playlistOrder: ListenPlaylistSectionId[] = DEFAULT_LISTEN_PLAYLIST_ORDER.slice();
+  @State private playlistOrderSheetOpen: boolean = false;
 
   // 听单：稍后再看 / 最近听过 / 搜歌
   @State private watchLaterItems: VideoCardItem[] = [];
@@ -198,6 +220,8 @@ export struct ListenTabPage {
     this.isLoggedIn = BiliHttp.hasLoginCookie();
     this.localPlaylists = PrefsStore.loadLocalAudioPlaylists();
     this.offlineCaches = PrefsStore.loadOfflineCaches();
+    this.playlistOrder = normalizeListenPlaylistOrder(PrefsStore.settings().listenPlaylistOrder);
+    this.syncPlaylistDetailFlag();
     this.recentTracks = PrefsStore.loadRecentAudioTracks();
     if (this.isLoggedIn && this.listenQueueSub === 'search' && this.watchLaterItems.length === 0) {
       this.listenQueueSub = 'watch_later';
@@ -208,6 +232,7 @@ export struct ListenTabPage {
   }
 
   aboutToDisappear(): void {
+    this.listenPlaylistDetailOpen = false;
     this.pullRefreshCtrl.reset();
     disposeHiddenRefreshContent(this.hiddenRefreshContent);
     this.hiddenRefreshContent = undefined;
@@ -218,6 +243,7 @@ export struct ListenTabPage {
       this.onListenVisibilityDepChange();
       this.isLoggedIn = BiliHttp.hasLoginCookie();
       this.reloadLocalPlaylists();
+      this.playlistOrder = normalizeListenPlaylistOrder(PrefsStore.settings().listenPlaylistOrder);
       this.recentTracks = PrefsStore.loadRecentAudioTracks();
       this.offlineCaches = PrefsStore.loadOfflineCaches();
       this.ensureActiveSubLoaded(false);
@@ -302,6 +328,46 @@ export struct ListenTabPage {
       this.mainScroller.scrollEdge(Edge.Top);
     } catch (_e) {
     }
+  }
+
+  private syncPlaylistDetailFlag(): void {
+    const isOpen: boolean = this.selectedFavFolder !== null || this.selectedLocalPlaylist !== null;
+    if (this.listenPlaylistDetailOpen !== isOpen) {
+      this.listenPlaylistDetailOpen = isOpen;
+    }
+  }
+
+  private onResetPlaylistDetailTick(): void {
+    if (this.listenResetDetailTick > 0 && (this.selectedFavFolder !== null || this.selectedLocalPlaylist !== null)) {
+      Haptics.soft();
+      this.selectedFavFolder = null;
+      this.selectedLocalPlaylist = null;
+    }
+  }
+
+  private onPlaylistOrderKeyChanged(): void {
+    this.playlistOrder = parseListenPlaylistOrderKey(this.listenPlaylistOrderKey);
+  }
+
+  private visiblePlaylistSections(): ListenPlaylistSectionId[] {
+    return resolveVisibleListenPlaylistSections(this.playlistOrder, this.offlineCaches.length > 0);
+  }
+
+  private toggleLocalPlaylistsTop(): void {
+    Haptics.tick();
+    const pinned: boolean = isLocalPlaylistPinnedTop(this.playlistOrder);
+    const next: ListenPlaylistSectionId[] = applyLocalPlaylistTopPin(this.playlistOrder, !pinned);
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.listenPlaylistOrder = next;
+    PrefsStore.saveSettings(cfg);
+    this.playlistOrder = next;
+    Toast.ok(!pinned ? '已将自建歌单置顶，B 站收藏夹排在下方' : '已恢复默认排序（B 站收藏夹在前）');
+  }
+
+  private openPlaylistOrderSheet(): void {
+    Haptics.tick();
+    this.playlistOrder = normalizeListenPlaylistOrder(PrefsStore.settings().listenPlaylistOrder);
+    this.playlistOrderSheetOpen = true;
   }
 
   private reloadLocalPlaylists(): void {
@@ -1051,6 +1117,341 @@ export struct ListenTabPage {
   }
 
   @Builder
+  playlistFavFoldersSection() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('B 站收藏夹歌单')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.pal.fg)
+          .layoutWeight(1)
+        if (this.isLoggedIn) {
+          Text('刷新')
+            .fontSize(12)
+            .fontColor(this.pal.dim)
+            .onClick(() => {
+              void this.loadFavFolders();
+            })
+        }
+      }
+      .width('100%')
+
+      if (!this.isLoggedIn) {
+        Row({ space: 12 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.star_fill'))
+              .fontSize(22)
+              .fontColor([this.pal.accent])
+          }
+          .width(44)
+          .height(44)
+          .borderRadius(12)
+          .backgroundColor(this.pal.accentSoft)
+
+          Column({ space: 3 }) {
+            Text('登录同步 B 站收藏夹变歌单')
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.pal.fg)
+            Text('将收藏的翻唱、MV、歌单合集一键连播')
+              .fontSize(12)
+              .fontColor(this.pal.dim)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Text('去登录')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.pal.accentInk)
+            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.pal.accent)
+            .onClick(() => {
+              Haptics.tap();
+              this.stack.pushPathByName('login', null);
+            })
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+        .border(Mat.cardBorder(this.hdsOn, this.pal))
+      } else if (this.favFoldersLoading && this.favFolders.length === 0) {
+        Row() {
+          LoadingProgress().width(24).height(24).color(this.pal.accent)
+          Text('正在同步 B 站收藏夹...').fontSize(12.5).fontColor(this.pal.dim).margin({ left: 8 })
+        }
+        .width('100%')
+        .padding({ top: 18, bottom: 18 })
+        .justifyContent(FlexAlign.Center)
+      } else if (this.favFolders.length === 0) {
+        Text('暂无可读取的收藏夹')
+          .fontSize(12.5)
+          .fontColor(this.pal.dim2)
+          .padding({ top: 8, bottom: 8 })
+      } else {
+        Grid() {
+          ForEach(this.favFolders, (folder: FavFolderItem) => {
+            GridItem() {
+              Column({ space: 6 }) {
+                Stack({ alignContent: Alignment.BottomEnd }) {
+                  if (folder.cover !== '') {
+                    Image(folder.cover)
+                      .width('100%')
+                      .aspectRatio(1.45)
+                      .borderRadius(12)
+                      .objectFit(ImageFit.Cover)
+                  } else {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.folder_fill'))
+                        .fontSize(28)
+                        .fontColor([this.pal.accent])
+                    }
+                    .width('100%')
+                    .aspectRatio(1.45)
+                    .borderRadius(12)
+                    .backgroundColor(this.pal.accentSoft)
+                  }
+                  Text(String(folder.mediaCount) + ' 首')
+                    .fontSize(10.5)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#A6000000')
+                    .margin({ right: 6, bottom: 6 })
+                }
+                .width('100%')
+                .borderRadius(12)
+                .clip(true)
+
+                Text(folder.title)
+                  .fontSize(13.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.pal.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
+              .width('100%')
+              .padding(8)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .onClick(() => {
+                void this.openFavFolderDetail(folder);
+              })
+            }
+          }, (folder: FavFolderItem) => 'ff_' + String(folder.id))
+        }
+        .columnsTemplate(columnsTemplateOf(resolveFolderColumns(this.appliedWinWidthVp)))
+        .columnsGap(10)
+        .rowsGap(10)
+        .width('100%')
+      }
+    }
+    .id('listen_playlist_section_fav')
+    .width('100%')
+  }
+
+  @Builder
+  playlistLocalSection() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Text('本地自建歌单（' + String(this.localPlaylists.length) + '）')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.pal.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ minWidth: 0 })
+          .layoutWeight(1)
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.plus'))
+            .fontSize(13)
+            .maxFontScale(1.15)
+            .fontColor([this.pal.accent])
+          Text('新建歌单')
+            .fontSize(12)
+            .maxFontScale(1.18)
+            .maxLines(1)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.accent)
+        }
+        .id('listen_playlist_create_btn')
+        .padding({ left: 10, right: 11, top: 5, bottom: 5 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(this.pal.accentSoft)
+        .flexShrink(0)
+        .onClick(() => {
+          this.openCreatePlaylistSheet();
+        })
+      }
+      .width('100%')
+
+      if (this.localPlaylists.length === 0) {
+        Row({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.folder'))
+            .fontSize(20)
+            .fontColor([this.pal.dim2])
+          Text('创建专属本地歌单，把 B 站翻唱、学习播客、白噪音自由分类')
+            .fontSize(12.5)
+            .fontColor(this.pal.dim)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+        .border(Mat.cardBorder(this.hdsOn, this.pal))
+        .onClick(() => {
+          this.openCreatePlaylistSheet();
+        })
+      } else {
+        Column({ space: 8 }) {
+          ForEach(this.localPlaylists, (pl: LocalAudioPlaylist) => {
+            Row({ space: 12 }) {
+              if (pl.cover !== '') {
+                Image(pl.cover)
+                  .width(50)
+                  .height(50)
+                  .borderRadius(10)
+                  .objectFit(ImageFit.Cover)
+              } else {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.headphones'))
+                    .fontSize(20)
+                    .fontColor([this.pal.accent])
+                }
+                .width(50)
+                .height(50)
+                .borderRadius(10)
+                .backgroundColor(this.pal.accentSoft)
+              }
+
+              Column({ space: 3 }) {
+                Text(pl.name)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.pal.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(String(pl.tracks.length) + ' 首曲目')
+                  .fontSize(12)
+                  .fontColor(this.pal.dim)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (pl.tracks.length > 0) {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.play_fill'))
+                    .fontSize(15)
+                    .fontColor([this.pal.accent])
+                }
+                .width(34)
+                .height(34)
+                .borderRadius(17)
+                .backgroundColor(this.pal.accentSoft)
+                .onClick(() => {
+                  Haptics.tap();
+                  void AudioPlayerManager.shared().playQueue(pl.tracks, 0, 0, true);
+                })
+              }
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.trash'))
+                  .fontSize(14)
+                  .fontColor([this.pal.dim2])
+              }
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .onClick(() => {
+                Haptics.soft();
+                this.localPlaylists = PrefsStore.deleteLocalAudioPlaylist(pl.id);
+                Toast.info('已删除歌单「' + pl.name + '」');
+              })
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+            .borderRadius(Tokens.rCard)
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(Mat.cardBorder(this.hdsOn, this.pal))
+            .onClick(() => {
+              Haptics.tap();
+              this.selectedLocalPlaylist = pl;
+            })
+          }, (pl: LocalAudioPlaylist) => 'lpl_' + pl.id + '_' + String(pl.tracks.length))
+        }
+        .width('100%')
+      }
+    }
+    .id('listen_playlist_section_local')
+    .width('100%')
+  }
+
+  @Builder
+  playlistOfflineSection() {
+    if (this.offlineCaches.length > 0) {
+      Column({ space: 10 }) {
+        Row() {
+          Text('本地离线音频（' + String(this.offlineCaches.length) + '）')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.pal.fg)
+            .layoutWeight(1)
+          Text('全部离线听')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.accent)
+            .onClick(() => {
+              const list: AudioTrackItem[] = [];
+              for (let i = 0; i < this.offlineCaches.length; i++) {
+                list.push(AudioPlayerManager.fromOfflineCache(this.offlineCaches[i]));
+              }
+              void AudioPlayerManager.shared().playQueue(list, 0, 0, true);
+            })
+        }
+        .width('100%')
+
+        Column({ space: 8 }) {
+          ForEach(this.offlineCaches, (c: OfflineCacheItem, idx: number) => {
+            this.audioTrackRow(
+              AudioPlayerManager.fromOfflineCache(c),
+              idx,
+              this.offlineCaches.map((x: OfflineCacheItem) => AudioPlayerManager.fromOfflineCache(x))
+            )
+          }, (c: OfflineCacheItem) => 'oc_' + c.bvid + '_' + String(c.cid))
+        }
+        .width('100%')
+      }
+      .id('listen_playlist_section_offline')
+      .width('100%')
+    }
+  }
+
+  @Builder
+  playlistOrderSheetBuilder() {
+    ListenPlaylistOrderSheetContent({
+      bottomInset: this.bottomInset,
+      idPrefix: 'listen_playlist_order',
+      showCounts: true,
+      isLoggedIn: this.isLoggedIn,
+      favFolderCount: this.favFolders.length,
+      localPlaylistCount: this.localPlaylists.length,
+      offlineCacheCount: this.offlineCaches.length,
+      onClose: () => {
+        this.playlistOrderSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
   playlistPane() {
     Column({ space: 14 }) {
       // 1. 收藏夹钻取详情态
@@ -1197,314 +1598,71 @@ export struct ListenTabPage {
           .width('100%')
         }
       } else {
-        // 3. 歌单总览：B 站收藏夹歌单 + 本地自建歌单 + 离线缓存音频
-        Column({ space: 10 }) {
-          Row() {
-            Text('B 站收藏夹歌单')
-              .fontSize(Tokens.fsSection)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
-              .layoutWeight(1)
-            if (this.isLoggedIn) {
-              Text('刷新')
-                .fontSize(12)
-                .fontColor(Tokens.dim)
-                .onClick(() => {
-                  void this.loadFavFolders();
-                })
-            }
-          }
-          .width('100%')
-
-          if (!this.isLoggedIn) {
-            Row({ space: 12 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.star_fill'))
-                  .fontSize(22)
-                  .fontColor([Tokens.accent])
-              }
-              .width(44)
-              .height(44)
-              .borderRadius(12)
-              .backgroundColor(Tokens.accentSoft)
-
-              Column({ space: 3 }) {
-                Text('登录同步 B 站收藏夹变歌单')
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(Tokens.fg)
-                Text('将收藏的翻唱、MV、歌单合集一键连播')
-                  .fontSize(12)
-                  .fontColor(Tokens.dim)
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Text('去登录')
-                .fontSize(12.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.accentInk)
-                .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accent)
-                .onClick(() => {
-                  Haptics.tap();
-                  this.stack.pushPathByName('login', null);
-                })
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(Tokens.rCard)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-          } else if (this.favFoldersLoading && this.favFolders.length === 0) {
-            Row() {
-              LoadingProgress().width(24).height(24).color(Tokens.accent)
-              Text('正在同步 B 站收藏夹...').fontSize(12.5).fontColor(Tokens.dim).margin({ left: 8 })
-            }
-            .width('100%')
-            .padding({ top: 18, bottom: 18 })
-            .justifyContent(FlexAlign.Center)
-          } else if (this.favFolders.length === 0) {
-            Text('暂无可读取的收藏夹')
+        // 3. 歌单总览：支持自建歌单置顶与自定义板块顺序（默认保持 B 站收藏夹在前，且收藏夹内部保持 B 站原顺序）
+        Row({ space: 8 }) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.pin'))
               .fontSize(12.5)
-              .fontColor(Tokens.dim2)
-              .padding({ top: 8, bottom: 8 })
-          } else {
-            Grid() {
-              ForEach(this.favFolders, (folder: FavFolderItem) => {
-                GridItem() {
-                  Column({ space: 6 }) {
-                    Stack({ alignContent: Alignment.BottomEnd }) {
-                      if (folder.cover !== '') {
-                        Image(folder.cover)
-                          .width('100%')
-                          .aspectRatio(1.45)
-                          .borderRadius(12)
-                          .objectFit(ImageFit.Cover)
-                      } else {
-                        Stack({ alignContent: Alignment.Center }) {
-                          SymbolGlyph($r('sys.symbol.folder_fill'))
-                            .fontSize(28)
-                            .fontColor([Tokens.accent])
-                        }
-                        .width('100%')
-                        .aspectRatio(1.45)
-                        .borderRadius(12)
-                        .backgroundColor(Tokens.accentSoft)
-                      }
-                      Text(String(folder.mediaCount) + ' 首')
-                        .fontSize(10.5)
-                        .maxFontScale(1.15)
-                        .maxLines(1)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor('#FFFFFF')
-                        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor('#A6000000')
-                        .margin({ right: 6, bottom: 6 })
-                    }
-                    .width('100%')
-                    .borderRadius(12)
-                    .clip(true)
-
-                    Text(folder.title)
-                      .fontSize(13.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.fg)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .width('100%')
-                  }
-                  .width('100%')
-                  .padding(8)
-                  .borderRadius(Tokens.rCard)
-                  .backgroundColor(Mat.cardBg(this.hdsOn))
-                  .border(Mat.cardBorder(this.hdsOn))
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-                  .onClick(() => {
-                    void this.openFavFolderDetail(folder);
-                  })
-                }
-              }, (folder: FavFolderItem) => 'ff_' + String(folder.id))
-            }
-            .columnsTemplate(columnsTemplateOf(resolveFolderColumns(this.appliedWinWidthVp)))
-            .columnsGap(10)
-            .rowsGap(10)
-            .width('100%')
-          }
-        }
-        .width('100%')
-
-        // 本地自建歌单
-        Column({ space: 10 }) {
-          Row({ space: 8 }) {
-            Text('本地自建歌单（' + String(this.localPlaylists.length) + '）')
-              .fontSize(Tokens.fsSection)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .maxFontScale(1.15)
+              .fontColor([isLocalPlaylistPinnedTop(this.playlistOrder) ? this.pal.accent : this.pal.dim])
+            Text(isLocalPlaylistPinnedTop(this.playlistOrder) ? '自建已置顶' : '自建置顶')
+              .fontSize(12)
+              .maxFontScale(1.18)
               .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ minWidth: 0 })
-              .layoutWeight(1)
-            Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.plus'))
-                .fontSize(13)
-                .maxFontScale(1.15)
-                .fontColor([Tokens.accent])
-              Text('新建歌单')
-                .fontSize(12)
-                .maxFontScale(1.18)
-                .maxLines(1)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
-            }
-            .padding({ left: 10, right: 11, top: 5, bottom: 5 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
-            .flexShrink(0)
-            .onClick(() => {
-              this.openCreatePlaylistSheet();
-            })
+              .fontWeight(isLocalPlaylistPinnedTop(this.playlistOrder) ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(isLocalPlaylistPinnedTop(this.playlistOrder) ? this.pal.accent : this.pal.fg)
           }
-          .width('100%')
+          .id('listen_playlist_pin_local_btn')
+          .accessibilityText(isLocalPlaylistPinnedTop(this.playlistOrder)
+            ? '取消自建歌单置顶，恢复收藏夹在前'
+            : '将本地自建歌单置顶显示')
+          .padding({ left: 10, right: 11, top: 6, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(isLocalPlaylistPinnedTop(this.playlistOrder) ? this.pal.accentSoft : this.pal.surface2)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.toggleLocalPlaylistsTop();
+          })
 
-          if (this.localPlaylists.length === 0) {
-            Row({ space: 10 }) {
-              SymbolGlyph($r('sys.symbol.folder'))
-                .fontSize(20)
-                .fontColor([Tokens.dim2])
-              Text('创建专属本地歌单，把 B 站翻唱、学习播客、白噪音自由分类')
-                .fontSize(12.5)
-                .fontColor(Tokens.dim)
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(Tokens.rCard)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .onClick(() => {
-              this.openCreatePlaylistSheet();
-            })
-          } else {
-            Column({ space: 8 }) {
-              ForEach(this.localPlaylists, (pl: LocalAudioPlaylist) => {
-                Row({ space: 12 }) {
-                  if (pl.cover !== '') {
-                    Image(pl.cover)
-                      .width(50)
-                      .height(50)
-                      .borderRadius(10)
-                      .objectFit(ImageFit.Cover)
-                  } else {
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.headphones'))
-                        .fontSize(20)
-                        .fontColor([Tokens.accent])
-                    }
-                    .width(50)
-                    .height(50)
-                    .borderRadius(10)
-                    .backgroundColor(Tokens.accentSoft)
-                  }
+          Blank()
 
-                  Column({ space: 3 }) {
-                    Text(pl.name)
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(String(pl.tracks.length) + ' 首曲目')
-                      .fontSize(12)
-                      .fontColor(Tokens.dim)
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-
-                  if (pl.tracks.length > 0) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.play_fill'))
-                        .fontSize(15)
-                        .fontColor([Tokens.accent])
-                    }
-                    .width(34)
-                    .height(34)
-                    .borderRadius(17)
-                    .backgroundColor(Tokens.accentSoft)
-                    .onClick(() => {
-                      Haptics.tap();
-                      void AudioPlayerManager.shared().playQueue(pl.tracks, 0, 0, true);
-                    })
-                  }
-
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.trash'))
-                      .fontSize(14)
-                      .fontColor([Tokens.dim2])
-                  }
-                  .width(30)
-                  .height(30)
-                  .borderRadius(15)
-                  .onClick(() => {
-                    Haptics.soft();
-                    this.localPlaylists = PrefsStore.deleteLocalAudioPlaylist(pl.id);
-                    Toast.info('已删除歌单「' + pl.name + '」');
-                  })
-                }
-                .width('100%')
-                .padding({ left: 10, right: 10, top: 9, bottom: 9 })
-                .borderRadius(Tokens.rCard)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .onClick(() => {
-                  Haptics.tap();
-                  this.selectedLocalPlaylist = pl;
-                })
-              }, (pl: LocalAudioPlaylist) => 'lpl_' + pl.id + '_' + String(pl.tracks.length))
-            }
-            .width('100%')
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+              .fontSize(12.5)
+              .maxFontScale(1.15)
+              .fontColor([this.pal.dim])
+            Text(this.appliedWinWidthVp < 340 ? '排序' : '板块排序')
+              .fontSize(12)
+              .maxFontScale(1.18)
+              .maxLines(1)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.dim)
           }
+          .id('listen_playlist_order_btn')
+          .accessibilityText('自定义歌单页板块排序')
+          .padding({ left: 10, right: 11, top: 6, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.pal.surface2)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.openPlaylistOrderSheet();
+          })
         }
+        .id('listen_playlist_order_bar')
         .width('100%')
+        .alignItems(VerticalAlign.Center)
 
-        // 离线缓存音频
-        if (this.offlineCaches.length > 0) {
-          Column({ space: 10 }) {
-            Row() {
-              Text('本地离线音频（' + String(this.offlineCaches.length) + '）')
-                .fontSize(Tokens.fsSection)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
-                .layoutWeight(1)
-              Text('全部离线听')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
-                .onClick(() => {
-                  const list: AudioTrackItem[] = [];
-                  for (let i = 0; i < this.offlineCaches.length; i++) {
-                    list.push(AudioPlayerManager.fromOfflineCache(this.offlineCaches[i]));
-                  }
-                  void AudioPlayerManager.shared().playQueue(list, 0, 0, true);
-                })
-            }
-            .width('100%')
-
-            Column({ space: 8 }) {
-              ForEach(this.offlineCaches, (c: OfflineCacheItem, idx: number) => {
-                this.audioTrackRow(
-                  AudioPlayerManager.fromOfflineCache(c),
-                  idx,
-                  this.offlineCaches.map((x: OfflineCacheItem) => AudioPlayerManager.fromOfflineCache(x))
-                )
-              }, (c: OfflineCacheItem) => 'oc_' + c.bvid + '_' + String(c.cid))
-            }
-            .width('100%')
+        ForEach(this.visiblePlaylistSections(), (secId: ListenPlaylistSectionId) => {
+          if (secId === LISTEN_PLAYLIST_SECTION_FAV) {
+            this.playlistFavFoldersSection()
+          } else if (secId === LISTEN_PLAYLIST_SECTION_LOCAL) {
+            this.playlistLocalSection()
+          } else if (secId === LISTEN_PLAYLIST_SECTION_OFFLINE) {
+            this.playlistOfflineSection()
           }
-          .width('100%')
-        }
+        }, (secId: ListenPlaylistSectionId) => 'lps_' + secId)
       }
     }
     .width('100%')
@@ -2208,6 +2366,18 @@ export struct ListenTabPage {
             this.sheetOpen = false;
           }
         })
+
+      // 独立 0x0 锚点承载歌单板块排序弹窗（避免与歌单创建/曲目菜单共享槽位并联动原生液态玻璃）
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet(
+          $$this.playlistOrderSheetOpen,
+          this.playlistOrderSheetBuilder(),
+          Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.playlistOrderSheetOpen = false;
+          })
+        )
     }
     .width('100%')
     .height('100%')
