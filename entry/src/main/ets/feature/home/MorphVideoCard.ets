@@ -22,9 +22,11 @@ import { shouldRunMorphPositionAnim } from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
+import { resolveFeedCoverSourceSize } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
+import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
@@ -146,9 +148,7 @@ export struct MorphVideoCard {
   private cachedPubTime: CoverPubTimePlan | null = null;
   private cachedViewCountKey: string = '';
   private cachedViewCount: CoverViewCountPlan | null = null;
-  private touchDownX: number = 0;
-  private touchDownY: number = 0;
-  private touchWarmed: boolean = false;
+  private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
   private lastLongPressAt: number = 0;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
   private readonly onHeroSourceVisChange: (hidden: boolean) => void = (hidden: boolean): void => {
@@ -215,7 +215,7 @@ export struct MorphVideoCard {
     if (this.popupArmed) {
       this.popupArmed = false;
     }
-    this.touchWarmed = false;
+    this.touchPrewarm.clear();
     this.lastLongPressAt = 0;
     if (this.failedLocalCoverUrl !== '') {
       this.failedLocalCoverUrl = '';
@@ -258,11 +258,12 @@ export struct MorphVideoCard {
     }
     this.menuOpen = false;
     this.dislikeMenuOpen = false;
-    this.touchWarmed = false;
+    this.touchPrewarm.clear();
     this.heroCoverHidden = false;
   }
 
   aboutToDisappear(): void {
+    this.touchPrewarm.clear();
     HeroTransition.unregisterSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
     this.heroCoverHidden = false;
     this.clearAllTimers();
@@ -388,22 +389,7 @@ export struct MorphVideoCard {
     if (this.item.isLive || this.item.bvid === '') {
       return;
     }
-    if (ev.type === TouchType.Down && ev.touches.length > 0) {
-      this.touchDownX = ev.touches[0].displayX;
-      this.touchDownY = ev.touches[0].displayY;
-      this.touchWarmed = true;
-      PlayPreloadCache.warmOnTouch(this.item.bvid, this.item.cid);
-    } else if (ev.type === TouchType.Move && this.touchWarmed && ev.touches.length > 0) {
-      const dx: number = Math.abs(ev.touches[0].displayX - this.touchDownX);
-      const dy: number = Math.abs(ev.touches[0].displayY - this.touchDownY);
-      if (dx > 14 || dy > 14) {
-        this.touchWarmed = false;
-        PlayPreloadCache.cancelTouchPrewarm(this.item.bvid, this.item.cid);
-      }
-    } else if (ev.type === TouchType.Cancel && this.touchWarmed) {
-      this.touchWarmed = false;
-      PlayPreloadCache.cancelTouchPrewarm(this.item.bvid, this.item.cid);
-    }
+    this.touchPrewarm.handleVideoTouch(ev, this.item.bvid, this.item.cid);
   }
 
   private ownerDisplayName(): string {
@@ -1126,6 +1112,7 @@ export struct MorphVideoCard {
             .height('100%')
             .objectFit(ImageFit.Cover)
             .autoResize(true)
+            .sourceSize(resolveFeedCoverSourceSize(this.layoutMode, 1, this.layoutMode === 'large', false))
             .draggable(false)
             .syncLoad(this.shouldSyncLoadCover())
             .opacity(this.coverVisible ? 1 : 0)
@@ -1332,6 +1319,7 @@ export struct MorphVideoCard {
               .opacity(this.layoutMode === 'large' ? 1 : 0)
               .objectFit(ImageFit.Cover)
               .autoResize(true)
+              .sourceSize({ width: 128, height: 128 })
               .draggable(false)
               .backgroundColor(Tokens.surface2)
               .animation(this.morphAnim())
@@ -1527,7 +1515,7 @@ export struct MorphVideoCard {
         if ((Date.now() - this.lastLongPressAt) < 420) {
           return;
         }
-        this.touchWarmed = false;
+        this.touchPrewarm.disarm();
         if (!this.item.isLive && this.item.bvid !== '') {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }

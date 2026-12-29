@@ -4,8 +4,11 @@
  * Sync strategy in `sync(next, keyOf)`:
  * - Identical length, keys, and item references -> zero notifications (avoids unnecessary rebinds/flicker).
  * - Strict tail append (prefix keys & refs unchanged) -> fires `onDataAdd(i)` for each appended item.
+ * - Sliding-window head trim + optional tail append (e.g. live chat capped at 180 messages) -> mutates in
+ *   lockstep with `onDataDelete(0)` + targeted `onDataChange(i)` + `onDataAdd(i)` so LazyForEach never tears
+ *   down visible items or resets scroll position.
  * - Same length & keys with targeted item replacements -> fires `onDataChange(i)` only for mutated indices.
- * - Any other structural mutation (reset, sort, filter, delete, prepend) -> fires `onDataReloaded()`.
+ * - Any other structural mutation (reset, sort, filter, prepend) -> fires `onDataReloaded()`.
  */
 
 export interface ArrayDataChangeListener {
@@ -171,7 +174,60 @@ export class ArrayDataSource<T> implements IDataSource {
       }
     }
 
-    // 3. Fallback: full reload
+    // 3. Sliding-window head trim + optional tail append (e.g. live chat capped at 180 rows):
+    // mutate backing arrays in lockstep with each notification so synchronous DataChangeListener reads
+    // always observe exact totalCount() / getData(i) without triggering full onDataReloaded() rebuilds.
+    if (prevLen >= 2 && nextLen > 0 && prevKeys.length === prevLen) {
+      const maxDrop: number = Math.min(prevLen - 1, 32);
+      let matchedDrop: number = -1;
+      for (let d = 1; d <= maxDrop; d++) {
+        if (prevKeys[d] === nextKeys[0]) {
+          matchedDrop = d;
+          break;
+        }
+      }
+      if (matchedDrop > 0) {
+        const overlapLen: number = prevLen - matchedDrop;
+        const appendCount: number = nextLen - overlapLen;
+        const minOverlap: number = Math.min(4, prevLen - 1);
+        if (overlapLen >= minOverlap && overlapLen <= nextLen && appendCount >= 0 && appendCount <= 32) {
+          let overlapIntact: boolean = true;
+          const changedOverlap: number[] = [];
+          for (let i = 0; i < overlapLen; i++) {
+            if (prevKeys[matchedDrop + i] !== nextKeys[i]) {
+              overlapIntact = false;
+              break;
+            }
+            const unchanged: boolean = sameItem !== undefined
+              ? sameItem(prev[matchedDrop + i], next[i])
+              : (prev[matchedDrop + i] === next[i]);
+            if (!unchanged) {
+              changedOverlap.push(i);
+            }
+          }
+          if (overlapIntact && changedOverlap.length <= 4) {
+            for (let d = 0; d < matchedDrop; d++) {
+              this.items.shift();
+              this.keys.shift();
+              this.notifyDelete(0);
+            }
+            for (let j = 0; j < changedOverlap.length; j++) {
+              const cIdx: number = changedOverlap[j];
+              this.items[cIdx] = next[cIdx];
+              this.notifyChange(cIdx);
+            }
+            for (let a = overlapLen; a < nextLen; a++) {
+              this.items.push(next[a]);
+              this.keys.push(nextKeys[a]);
+              this.notifyAdd(a);
+            }
+            return;
+          }
+        }
+      }
+    }
+
+    // 4. Fallback: full reload
     this.items = next.slice();
     this.keys = nextKeys;
     this.notifyReload();

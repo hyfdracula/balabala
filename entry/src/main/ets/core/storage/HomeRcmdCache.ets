@@ -181,6 +181,8 @@ export class HomeRcmdCache {
   private static refillDeferredByMotion: boolean = false;
   private static userScrolling: boolean = false;
   private static scrollIdleTimer: number = -1;
+  private static externalScrollSources: Set<string> = new Set<string>();
+  private static externalScrollIdleTimer: number = -1;
 
   private static hashUrl(url: string): string {
     const cached: string | undefined = HomeRcmdCache.urlToHashCache.get(url);
@@ -226,8 +228,46 @@ export class HomeRcmdCache {
     }, 800);
   }
 
+  static setExternalScrollActive(sourceId: string, active: boolean): void {
+    const key: string = sourceId.trim();
+    if (key === '') {
+      return;
+    }
+    if (active) {
+      if (HomeRcmdCache.externalScrollIdleTimer >= 0) {
+        clearTimeout(HomeRcmdCache.externalScrollIdleTimer);
+        HomeRcmdCache.externalScrollIdleTimer = -1;
+      }
+      HomeRcmdCache.externalScrollSources.add(key);
+      return;
+    }
+    if (!HomeRcmdCache.externalScrollSources.has(key)) {
+      return;
+    }
+    HomeRcmdCache.externalScrollSources.delete(key);
+    if (HomeRcmdCache.externalScrollSources.size === 0 && !HomeRcmdCache.userScrolling) {
+      if (HomeRcmdCache.externalScrollIdleTimer >= 0) {
+        clearTimeout(HomeRcmdCache.externalScrollIdleTimer);
+      }
+      HomeRcmdCache.externalScrollIdleTimer = setTimeout(() => {
+        HomeRcmdCache.externalScrollIdleTimer = -1;
+        if (HomeRcmdCache.isUserScrolling()) {
+          return;
+        }
+        if (HomeRcmdCache.persistDeferredByScroll) {
+          HomeRcmdCache.persistDeferredByScroll = false;
+          HomeRcmdCache.schedulePersistAndPrune();
+        }
+        if (HomeRcmdCache.refillDeferredByScroll) {
+          HomeRcmdCache.refillDeferredByScroll = false;
+          HomeRcmdCache.scheduleRefill(HomeRcmdCache.refillPageSize);
+        }
+      }, 400);
+    }
+  }
+
   static isUserScrolling(): boolean {
-    return HomeRcmdCache.userScrolling;
+    return HomeRcmdCache.userScrolling || HomeRcmdCache.externalScrollSources.size > 0;
   }
 
   private static isPlayerRouteActive(): boolean {
@@ -1147,7 +1187,7 @@ export class HomeRcmdCache {
     for (let w = 0; w < workerCount; w++) {
       workers.push((async (): Promise<void> => {
         while (cursor < unique.length && expectedGen === HomeRcmdCache.generation) {
-          if (pauseOnScroll && HomeRcmdCache.userScrolling) {
+          if (pauseOnScroll && HomeRcmdCache.isUserScrolling()) {
             HomeRcmdCache.refillDeferredByScroll = true;
             break;
           }
@@ -1156,7 +1196,7 @@ export class HomeRcmdCache {
             if (expectedGen !== HomeRcmdCache.generation || cursor >= unique.length) {
               break;
             }
-            if (pauseOnScroll && HomeRcmdCache.userScrolling) {
+            if (pauseOnScroll && HomeRcmdCache.isUserScrolling()) {
               HomeRcmdCache.refillDeferredByScroll = true;
               break;
             }
@@ -1266,7 +1306,7 @@ export class HomeRcmdCache {
       return;
     }
     setTimeout(() => {
-      if (gen !== HomeRcmdCache.generation || HomeRcmdCache.userScrolling) {
+      if (gen !== HomeRcmdCache.generation || HomeRcmdCache.isUserScrolling()) {
         return;
       }
       void HomeRcmdCache.downloadUrlsWithLimit(urls, gen);

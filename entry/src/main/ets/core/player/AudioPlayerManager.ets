@@ -638,7 +638,7 @@ export class AudioPlayerManager {
       : ((track.localFilePath ?? '') !== '' ? '离线' : '听视频');
     this.syncAppStorage(true);
     this.bumpMetaRev();
-    this.persistSnapshot(true);
+    this.persistSnapshot(false);
   }
 
   async playSingleCard(
@@ -1089,7 +1089,7 @@ export class AudioPlayerManager {
     this.isBuffering = false;
     AppStorage.setOrCreate('audioPlaying', false);
     AppStorage.setOrCreate('audioBuffering', false);
-    this.persistSnapshot(true);
+    this.persistSnapshot(false);
   }
 
   seekTo(ms: number): void {
@@ -1195,7 +1195,7 @@ export class AudioPlayerManager {
     AppStorage.setOrCreate('audioPlayerSheetOpen', false);
     this.syncAppStorage(true);
     this.bumpMetaRev();
-    this.persistSnapshot(true);
+    this.persistSnapshot(false);
   }
 
   /** 将当前多 P 稿件或合集一键展开为专辑曲目并替换/插入当前播放队列 */
@@ -1317,7 +1317,7 @@ export class AudioPlayerManager {
     this.syncAppStorage(true);
     this.bumpMetaRev();
     PrefsStore.recordRecentAudioTrack(track);
-    this.persistSnapshot(true);
+    this.persistSnapshot(false);
 
     try {
       const ctrl: AvPlayerController = this.ensureController();

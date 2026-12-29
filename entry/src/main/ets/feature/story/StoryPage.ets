@@ -554,6 +554,7 @@ export struct StoryPage {
     onPrepareLeaveForAudioHandoff: (): void => {
       this.popCommitted = true;
       this.pageActive = false;
+      Motion.beginTransitionPriority('story_pop', 760);
       this.setStoryScreenLocked(false, false);
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
@@ -5194,6 +5195,7 @@ export struct StoryPage {
   }
 
   private cleanupDeferredStoryPopSideEffects(deferDiskAndRelease: boolean = true): void {
+    Motion.endTransitionPriority('story_pop');
     if (!this.popCommitted || this.storyPopCleanupDone) {
       return;
     }
@@ -5227,6 +5229,7 @@ export struct StoryPage {
     this.storyPopDeferTeardown = true;
     this.storyPopCleanupDone = false;
     this.pageActive = false;
+    Motion.beginTransitionPriority('story_pop', 760);
     if (unlockScreen) {
       this.setStoryScreenLocked(false, false);
     }
@@ -5236,6 +5239,7 @@ export struct StoryPage {
   private triggerPopWithVisualPrep(hadPushInFlight: boolean, skipSilence: boolean = false): void {
     this.storyPopDeferTeardown = true;
     this.storyPopCleanupDone = false;
+    Motion.beginTransitionPriority('story_pop', 760);
     const commitPop = (): void => {
       if (this.pageDisposed) {
         return;
@@ -5899,6 +5903,7 @@ export struct StoryPage {
     Motion.endTransitionPriority('story_swiper');
     Motion.endTransitionPriority('story_comment_sheet');
     Motion.endTransitionPriority('story_comment_ime');
+    Motion.endTransitionPriority('story_pop');
     this.commentStageTransitioning = false;
     this.storyPopDeferTeardown = false;
     this.capturingVideoFrame = false;

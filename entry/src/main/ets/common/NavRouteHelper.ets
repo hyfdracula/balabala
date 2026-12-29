@@ -2,6 +2,7 @@ import { HeroTransition } from './HeroTransition';
 import { PageTransitionEngine } from './PageTransitionEngine';
 import { PlayerRouteParam, StoryRouteParam, VideoCardItem } from './Types';
 import { NetUtil } from '../core/net/NetUtil';
+import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import {
   playerResolveInitialAudioOnlyMode,
@@ -147,6 +148,9 @@ export function pushFreshPlayerRoute(stack: NavPathStack, param: PlayerRoutePara
     return;
   }
   param.routeToken = allocateRouteToken();
+  if (param.isLive === true && (param.roomId ?? 0) > 0 && param.fromInAppPip !== true) {
+    PlayPreloadCache.warmLive(Math.floor(param.roomId!));
+  }
   const info: NavPathInfo = new NavPathInfo('player', param);
   const opts: NavigationOptions = {
     launchMode: LaunchMode.NEW_INSTANCE,

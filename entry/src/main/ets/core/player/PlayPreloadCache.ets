@@ -1,5 +1,6 @@
 import { SafeArea } from '../../common/SafeArea';
-import { PlayStreamBundle, VideoDetailModel, VideoStreamTrack } from '../../common/Types';
+import { LivePlayInfo, PlayStreamBundle, VideoDetailModel, VideoStreamTrack } from '../../common/Types';
+import { BiliLiveApi } from '../api/BiliLiveApi';
 import { BiliVideoApi, isDolbyVisionQuality, isDolbyVisionTrack, isHdrQuality, isHdrTrack } from '../api/BiliVideoApi';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
@@ -44,14 +45,24 @@ export interface WarmBangumiEntry {
   streamTask: Promise<PlayStreamBundle | null>;
 }
 
+export interface WarmLiveEntry {
+  roomId: number;
+  qn: number;
+  createdAt: number;
+  failed: boolean;
+  task: Promise<LivePlayInfo>;
+}
+
 interface WarmTrackPair {
   initial: VideoStreamTrack | null;
   upgradeTarget: VideoStreamTrack | null;
 }
 
 const CACHE_TTL_MS: number = 90000;
+const LIVE_CACHE_TTL_MS: number = 12000;
 const MAX_CACHE_SIZE: number = 8;
 const MAX_BANGUMI_CACHE_SIZE: number = 4;
+const MAX_LIVE_CACHE_SIZE: number = 4;
 
 function matchesCodecPref(codecs: string, prefer: string): boolean {
   const low: string = codecs.toLowerCase().trim();
@@ -311,6 +322,8 @@ export class PlayPreloadCache {
   private static order: string[] = [];
   private static bangumiEntries: Map<string, WarmBangumiEntry> = new Map<string, WarmBangumiEntry>();
   private static bangumiOrder: string[] = [];
+  private static liveEntries: Map<string, WarmLiveEntry> = new Map<string, WarmLiveEntry>();
+  private static liveOrder: string[] = [];
   private static readonly staleCidRedirects: StaleCidRedirectCache = new StaleCidRedirectCache();
 
   /** 解析已知换源失效旧 cid 的权威重定向（未记录时原样返回，不干扰多分 P 有效 cid） */
@@ -1063,5 +1076,90 @@ export class PlayPreloadCache {
     hit.touchCancelled = false;
     PlayPreloadCache.pinEntrySlots(hit);
     return hit;
+  }
+
+  private static makeLiveKey(roomId: number, qn: number): string {
+    return String(Math.floor(roomId)) + '_' + String(Math.floor(qn));
+  }
+
+  /** 进入直播间路由瞬间并发预拉直播流地址并预热空闲 AVPlayer，与入场推页动画并行缩短首帧耗时 */
+  static warmLive(roomId: number, qualityOverride?: number): void {
+    const rid: number = Math.floor(roomId);
+    if (rid <= 0) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (!cfg.liveAutoPlayOnEnter) {
+      return;
+    }
+    const qn: number = qualityOverride !== undefined && qualityOverride > 0
+      ? Math.floor(qualityOverride)
+      : (cfg.liveQuality > 0 ? Math.floor(cfg.liveQuality) : 150);
+    AvPlayerController.warmPool();
+    const key: string = PlayPreloadCache.makeLiveKey(rid, qn);
+    const now: number = Date.now();
+    const existing: WarmLiveEntry | undefined = PlayPreloadCache.liveEntries.get(key);
+    if (existing !== undefined && !existing.failed && (now - existing.createdAt) <= LIVE_CACHE_TTL_MS) {
+      return;
+    }
+    const emptyLive: LivePlayInfo = {
+      roomId: rid,
+      liveStatus: 0,
+      currentQn: qn,
+      qualities: [],
+      candidates: [],
+      errorMsg: ''
+    };
+    const entry: WarmLiveEntry = {
+      roomId: rid,
+      qn: qn,
+      createdAt: now,
+      failed: false,
+      task: Promise.resolve(emptyLive)
+    };
+    entry.task = BiliLiveApi.fetchLivePlayInfo(rid, qn).then((info: LivePlayInfo): LivePlayInfo => {
+      if (info.candidates.length === 0) {
+        entry.failed = true;
+      }
+      return info;
+    }).catch((): LivePlayInfo => {
+      entry.failed = true;
+      return emptyLive;
+    });
+    PlayPreloadCache.liveEntries.set(key, entry);
+    const oldIdx: number = PlayPreloadCache.liveOrder.indexOf(key);
+    if (oldIdx >= 0) {
+      PlayPreloadCache.liveOrder.splice(oldIdx, 1);
+    }
+    PlayPreloadCache.liveOrder.push(key);
+    while (PlayPreloadCache.liveOrder.length > MAX_LIVE_CACHE_SIZE) {
+      const oldKey: string | undefined = PlayPreloadCache.liveOrder.shift();
+      if (oldKey !== undefined && oldKey !== key) {
+        PlayPreloadCache.liveEntries.delete(oldKey);
+      }
+    }
+  }
+
+  /** 消费匹配房号与画质的在途直播流预拉任务（过期或失败自动忽略，退回实时拉取） */
+  static takeLive(roomId: number, qn: number): Promise<LivePlayInfo> | null {
+    const rid: number = Math.floor(roomId);
+    const targetQn: number = Math.floor(qn);
+    if (rid <= 0 || targetQn <= 0) {
+      return null;
+    }
+    const key: string = PlayPreloadCache.makeLiveKey(rid, targetQn);
+    const hit: WarmLiveEntry | undefined = PlayPreloadCache.liveEntries.get(key);
+    if (hit === undefined) {
+      return null;
+    }
+    PlayPreloadCache.liveEntries.delete(key);
+    const idx: number = PlayPreloadCache.liveOrder.indexOf(key);
+    if (idx >= 0) {
+      PlayPreloadCache.liveOrder.splice(idx, 1);
+    }
+    if (hit.failed || (Date.now() - hit.createdAt) > LIVE_CACHE_TTL_MS) {
+      return null;
+    }
+    return hit.task;
   }
 }

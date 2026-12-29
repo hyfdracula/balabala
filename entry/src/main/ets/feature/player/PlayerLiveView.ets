@@ -263,6 +263,7 @@ export struct PlayerLivePanelView {
 
   @Prop liveScRev: number = 0;
   @Prop @Watch('syncLiveDanmakuSource') liveDanmakuRev: number = 0;
+  @Prop navPushTransitionActive: boolean = false;
   @Prop danmakuLiveShowMedal: boolean = true;
   @Prop danmakuLiveChatFontSize: number = 13;
 
@@ -635,7 +636,7 @@ export struct PlayerLivePanelView {
         }
         .width('100%')
         .height('100%')
-        .cachedCount(6)
+        .cachedCount(this.navPushTransitionActive ? 1 : 6)
         .contentEndOffset(glassOverlap ? (this.resolvedLiveInputBarHeight() + 6) : 0)
         .padding({
           left: this.liveBoxLayout().listPadH,

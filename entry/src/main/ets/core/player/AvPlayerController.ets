@@ -60,6 +60,11 @@ import {
   LiveAudioLoudnessController,
   shouldApplyLoudnessGainUpdate
 } from './LiveAudioLoudnessRules';
+import {
+  LivePlaybackStrategyPlan,
+  resolveLivePlaybackStrategy,
+  resolveLivePrepareWatchdogMs
+} from './LiveStreamStrategyRules';
 import { PitchAudioSidecar, PitchSidecarSyncContext } from './PitchAudioSidecar';
 import { computeEffectiveAvVolume, resolveDirectFallbackAudioUrl } from './PitchAudioSyncRules';
 import { SleepTimerManager } from './SleepTimerManager';
@@ -2689,17 +2694,18 @@ export class AvPlayerController implements SystemMediaHost {
     const hasNextFallback: boolean = this.fallbackProxyBundle !== null || this.fallbackAltBundle !== null ||
       this.fallbackDirectUrl !== '' || this.fallbackDirectResolver !== null ||
       (this.pureAudioStream && this.pureAudioFallbackQueue.length > 0);
-    if (this.currentDashMode === 'live' && this.hasNextLiveCandidate()) {
-      // 直播节点（含 1.0~1.5s 抗抖动起播缓冲）6.8s 未完成准备才判定超时，避免误杀正常拉流中的高清/原画线路
+    if (this.currentDashMode === 'live') {
+      const isFinalLive: boolean = !this.hasNextLiveCandidate();
+      const livePrepMs: number = resolveLivePrepareWatchdogMs(this.activePrimaryVideoUrl, isFinalLive);
       this.startupWatchdogTimer = setTimeout(() => {
         this.startupWatchdogTimer = -1;
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
           this.firstFrameEmitted || this.currentState !== 'initialized') {
           return;
         }
-        DiagLog.record('PLAYER', 'live prepare stalled >6.8s idx=' + String(this.liveCandidateIdx) + ' -> failover');
-        this.handlePlaybackError(gen, attempt, '直播线路准备超时，自动切换备用线路');
-      }, 6800);
+        DiagLog.record('PLAYER', 'live prepare stalled >' + String(livePrepMs) + 'ms idx=' + String(this.liveCandidateIdx) + ' -> failover');
+        this.handlePlaybackError(gen, attempt, isFinalLive ? '直播线路准备超时，请重试' : '直播线路准备超时，自动切换备用线路');
+      }, livePrepMs);
     } else if (this.currentDashMode === 'proxy' && stageAtArm < 3 && hasNextFallback) {
       // 1080P 及以上清晰度或播中切画质带 seek 场景适当放宽准备超时，避免未完成切流即误触发直连/降级兜底
       const proxyPrepMs: number = (this.pendingSeekMs > 1500 || this.activeQualityId >= 80) ? 5500 : 3800;
@@ -2748,8 +2754,9 @@ export class AvPlayerController implements SystemMediaHost {
     if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || this.firstFrameEmitted || !this.autoPlayNextPrepare) {
       return;
     }
-    if (this.currentDashMode === 'live' && this.hasNextLiveCandidate()) {
-      // 直播 prepared 后 6.5s 仍未渲染首帧，判定该协议/节点无数据流或解码异常，自动切下一候选
+    if (this.currentDashMode === 'live') {
+      const isFinalLive: boolean = !this.hasNextLiveCandidate();
+      const liveFirstFrameMs: number = isFinalLive ? 7500 : 6000;
       this.startupWatchdogTimer = setTimeout(() => {
         this.startupWatchdogTimer = -1;
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
@@ -2759,9 +2766,9 @@ export class AvPlayerController implements SystemMediaHost {
         if (this.currentState !== 'prepared' && this.currentState !== 'playing') {
           return;
         }
-        DiagLog.record('PLAYER', 'live firstFrame stalled >6.5s idx=' + String(this.liveCandidateIdx) + ' -> failover');
-        this.handlePlaybackError(gen, attempt, '直播首帧拉流超时，自动切换备用线路');
-      }, 6500);
+        DiagLog.record('PLAYER', 'live firstFrame stalled >' + String(liveFirstFrameMs) + 'ms idx=' + String(this.liveCandidateIdx) + ' -> failover');
+        this.handlePlaybackError(gen, attempt, isFinalLive ? '直播首帧拉流超时，请重试' : '直播首帧拉流超时，自动切换备用线路');
+      }, liveFirstFrameMs);
       return;
     }
     const stageAtArm: number = this.fallbackStage;
@@ -5615,29 +5622,36 @@ export class AvPlayerController implements SystemMediaHost {
         }
         const cfgNow: AppSettings = PrefsStore.settings();
         const isCell: boolean = NetUtil.isCellular();
-        // 直播缓冲与抗抖动策略（对齐华为官方流媒体优化标准）：
-        // 1. 环形缓冲由原 4MB（低于官方 5MB 下限）提升至 12~18MB，使原画/蓝光直播具备与普通点播同等级的抗网络抖动能力；
-        // 2. 起播/复播水位线由 0.5s 提升至 1.0s（蜂窝/长缓冲 1.5s），兼顾秒开与覆盖完整 1s fMP4 分片/GOP，避免 0.5s 欠载循环卡顿；
-        // 3. 启用鸿蒙原生直播智能追帧水位线 thresholdForAutoQuickPlay（5.0s+），大缓冲下依然自动 1.2x 追帧控制延迟不累积。
-        const livePlayWaterline: number = isCell ? 1.5 : (cfgNow.bufferDurationSec >= 8 ? 1.5 : 1.0);
-        const directBuf: number = isLiveStream
-          ? (this.compactBufferMode
-            ? 6
-            : (cfgNow.smoothPriority === 'on'
-              ? Math.min(12, Math.max(8, cfgNow.bufferDurationSec * 2))
-              : Math.min(18, Math.max(12, cfgNow.bufferDurationSec * 2 + 2))))
-          : (this.compactBufferMode
-            ? 4
-            : Math.min(20, Math.max(10, cfgNow.bufferDurationSec * 2)));
         const src: media.MediaSource = media.createMediaSourceWithUrl(url, this.buildHeaders(isLiveStream));
-        const directStrategy: media.PlaybackStrategy = {
-          preferredBufferDuration: directBuf,
-          preferredBufferDurationForPlaying: isLiveStream ? livePlayWaterline : 0.15,
-          showFirstFrameOnPrepare: !this.pureAudioStream && (isLiveStream || this.pendingSeekMs <= 1500),
-          preferredHdr: !isLiveStream && !this.pureAudioStream && cfgNow.hdrPlayEnabled && SafeArea.isDisplayHdrSupported()
-        };
+        const directStrategy: media.PlaybackStrategy = {};
         if (isLiveStream) {
-          directStrategy.thresholdForAutoQuickPlay = Math.max(5.0, livePlayWaterline + 3.5);
+          const livePlan: LivePlaybackStrategyPlan = resolveLivePlaybackStrategy({
+            url: url,
+            compactBufferMode: this.compactBufferMode,
+            pureAudioStream: this.pureAudioStream,
+            isCellular: isCell,
+            smoothPriority: cfgNow.smoothPriority,
+            bufferDurationSec: cfgNow.bufferDurationSec
+          });
+          if (livePlan.preferredBufferDuration !== undefined) {
+            directStrategy.preferredBufferDuration = livePlan.preferredBufferDuration;
+          }
+          if (livePlan.preferredBufferDurationForPlaying !== undefined) {
+            directStrategy.preferredBufferDurationForPlaying = livePlan.preferredBufferDurationForPlaying;
+          }
+          if (livePlan.thresholdForAutoQuickPlay !== undefined) {
+            directStrategy.thresholdForAutoQuickPlay = livePlan.thresholdForAutoQuickPlay;
+          }
+          directStrategy.showFirstFrameOnPrepare = livePlan.showFirstFrameOnPrepare;
+          directStrategy.preferredHdr = livePlan.preferredHdr;
+        } else {
+          const directBuf: number = this.compactBufferMode
+            ? 4
+            : Math.min(20, Math.max(10, cfgNow.bufferDurationSec * 2));
+          directStrategy.preferredBufferDuration = directBuf;
+          directStrategy.preferredBufferDurationForPlaying = 0.15;
+          directStrategy.showFirstFrameOnPrepare = !this.pureAudioStream && this.pendingSeekMs <= 1500;
+          directStrategy.preferredHdr = !this.pureAudioStream && cfgNow.hdrPlayEnabled && SafeArea.isDisplayHdrSupported();
         }
         this.sourceGen = gen;
         this.activeAttemptGen = attempt;

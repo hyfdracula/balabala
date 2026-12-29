@@ -42,6 +42,7 @@ import {
 } from '../../common/CommentSendGlassPolicy';
 import { CommentSendGlassButton } from '../../common/CommentSendGlassUi';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -1510,6 +1511,8 @@ export struct DynamicTabPage {
     const wasSwiper: boolean = this.prevNativeSwiperMode;
     this.prevNativeSwiperMode = nowSwiper;
     if (nowSwiper && !wasSwiper) {
+      HomeRcmdCache.setExternalScrollActive('dynamic_tab', false);
+      this.pullRefreshCtrl.reset();
       this.saveCurrentFeedToCache();
       this.resetDragVisualState();
       this.resetSwiperTransientState();
@@ -1523,6 +1526,7 @@ export struct DynamicTabPage {
     }
     if (!nowSwiper && wasSwiper) {
       Motion.endTransitionPriority('dyn_swiper');
+      this.pullRefreshCtrl.reset();
       this.resetSwiperTransientState();
       this.resetDragVisualState();
       this.hydrateLegacyFeedFromCache();
@@ -2652,6 +2656,7 @@ export struct DynamicTabPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    HomeRcmdCache.setExternalScrollActive('dynamic_tab', false);
     this.likingDynIds.clear();
     Motion.endTransitionPriority('dyn_swiper');
     this.resetSwiperTransientState();
@@ -5525,6 +5530,7 @@ export struct DynamicTabPage {
             }
           })
           .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
+            HomeRcmdCache.setExternalScrollActive('dynamic_tab', scrollState !== ScrollState.Idle);
             const y: number = this.scroller.currentOffset().yOffset;
             this.syncMasonryWindows(y, false);
             const isSc: boolean = y > 10;
@@ -5573,6 +5579,7 @@ export struct DynamicTabPage {
             return { offsetRemain: offset };
           })
           .onScrollStop(() => {
+            HomeRcmdCache.setExternalScrollActive('dynamic_tab', false);
             const y: number = this.scroller.currentOffset().yOffset;
             this.syncMasonryWindows(y, true);
             const isSc: boolean = y > 10;

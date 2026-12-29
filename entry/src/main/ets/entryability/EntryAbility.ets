@@ -66,6 +66,7 @@ import { PrefsTelemetryClient } from '../core/api/PrefsTelemetryClient';
 import { DanmakuFontManager } from '../core/danmaku/DanmakuFontManager';
 import { parseWidgetRouterParamsFromWant, WidgetRouterAction } from '../widget/WidgetProtocol';
 import { WidgetSyncBridge } from '../widget/WidgetSyncBridge';
+import { extractQrAuthUrlFromBrowserScheme } from '../feature/mine/LoginQrAssistRules';
 
 const TAG: string = 'BalaBala';
 
@@ -636,6 +637,12 @@ export default class EntryAbility extends UIAbility {
     const hasUdmfShareKey: boolean =
       want.parameters !== undefined && want.parameters['ability.params.udkey'] !== undefined;
     const uri: string = extractIncomingUriFromWant(want);
+    if (uri !== '' && extractQrAuthUrlFromBrowserScheme(uri) !== '') {
+      hilog.info(0x0000, TAG, 'handleIncomingLink intercepted qr auth self-redirect');
+      DiagLog.record('AUTH', 'qr_ext_self_redirect_want');
+      AppStorage.setOrCreate(StorageKeys.QR_LOGIN_SELF_REDIRECT_TICK, Date.now());
+      return true;
+    }
     if (uri !== '') {
       const handled: boolean = this.processIncomingUri(uri, action, isShareAction);
       if (handled) {

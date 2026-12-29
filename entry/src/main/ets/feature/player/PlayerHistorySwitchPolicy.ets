@@ -58,6 +58,77 @@ export function shouldDeferSessionLoadForInPlaceSwitch(
   return inPlaceSwitchRunning && !reduceMotion;
 }
 
+/**
+ * 计算页内切换/返回上一视频时重型会话启动（`loadVideoSession`：离线文件探测 + AVPlayer 切换 + 状态清理）的错峰延迟：
+ * - 网络预热（`PlayPreloadCache.warmVideo`）在点击/返回第 0ms 立即并行起飞，零首帧等待损失；
+ * - 将重型会话绑定避开滑屏过渡的前半程主峰值帧（~150~180ms），杜绝切视频/返回动画中段触发二次 170ms 主线程卡顿与重建。
+ */
+export function resolveInPlaceSwitchSessionBindDelayMs(
+  visualSettleMs: number,
+  reduceMotion: boolean
+): number {
+  if (reduceMotion) {
+    return 0;
+  }
+  const safeSettle: number = Number.isFinite(visualSettleMs) && visualSettleMs > 80 ? Math.round(visualSettleMs) : 285;
+  return Math.max(IN_PLACE_SWITCH_SESSION_DEFER_MS, Math.min(300, Math.round(safeSettle * 0.90)));
+}
+
+/**
+ * 判定返回上一视频（`popVideoHistory`）时是否可把离屏评论区快照恢复（含本地屏蔽过滤与 15+ 评论状态赋值）
+ * 延后至切换动画落稳后再提交：
+ * - 单栏且目标页签非评论区、无待重开楼中楼抽屉时返回 true；若用户在动画中切至评论页会立刻提前落盘。
+ */
+export function shouldDeferCommentRestoreForInPlaceSwitch(
+  targetTab: string,
+  isBottomDual: boolean,
+  hasSubSheetToReopen: boolean,
+  reduceMotion: boolean
+): boolean {
+  if (reduceMotion || isBottomDual || hasSubSheetToReopen) {
+    return false;
+  }
+  return targetTab !== 'comments';
+}
+
+/** 判定页内切换/返回上一视频时是否应异步捕获当前在播实播帧作为滑出快照（消除实播画面硬切静态封面跳变）。 */
+export function shouldCaptureInPlaceSwitchLiveSnap(
+  firstFrameReady: boolean,
+  audioOnlyMode: boolean,
+  hasSurfaceId: boolean,
+  reduceMotion: boolean
+): boolean {
+  return firstFrameReady && !audioOnlyMode && hasSurfaceId && !reduceMotion;
+}
+
+/**
+ * 计算页内切换/返回上一视频时离场实播帧快照的安全适配模式：
+ * - 竖屏/4:3/超宽等与舞台比例存在明显黑边差的视频沿用 ImageFit.Contain（与在播画面像素一致），杜绝首帧比例跳变。
+ */
+export function resolveInPlaceSwitchOutSnapFit(
+  videoW: number,
+  videoH: number,
+  stageW: number,
+  stageH: number,
+  fallbackFit: ImageFit
+): ImageFit {
+  if (!Number.isFinite(videoW) || videoW <= 16 || !Number.isFinite(videoH) || videoH <= 16) {
+    return fallbackFit;
+  }
+  if (!Number.isFinite(stageW) || stageW <= 20 || !Number.isFinite(stageH) || stageH <= 20) {
+    return fallbackFit;
+  }
+  const vidAspect: number = videoW / videoH;
+  const stageAspect: number = stageW / stageH;
+  const diff: number = Math.max(vidAspect / stageAspect, stageAspect / vidAspect);
+  return diff > 1.12 ? ImageFit.Contain : fallbackFit;
+}
+
+/** 仅当数组当前非空时才重置为空数组，避免空数组反复赋新引用触发 ArkUI 整树标脏与冗余 ForEachNode 重建。 */
+export function shouldResetArrayStateOnSessionSwitch(currentLen: number): boolean {
+  return Number.isFinite(currentLen) && currentLen > 0;
+}
+
 export interface HistoryDetailReuseInput {
   targetBvid: string;
   restoredAuthoritativeBvid: string;

@@ -52,6 +52,7 @@ import {
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import {
   PlayerCommentBoxLayout,
   resolveCommentChipRadius,
@@ -1008,6 +1009,7 @@ export struct PlayerCommentTabView {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    HomeRcmdCache.setExternalScrollActive('player_comment_tab', false);
     this.clearScrollRestoreTimer();
     this.scrollState.listViewportH = 0;
     resetCommentTapGuard(this.copyTapGuard);
@@ -1556,6 +1558,9 @@ export struct PlayerCommentTabView {
         })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+        .onScrollStart(() => {
+          HomeRcmdCache.setExternalScrollActive('player_comment_tab', true);
+        })
         .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
           const h: number = Number(newSize.height);
           if (Number.isFinite(h) && h > 0) {
@@ -1595,6 +1600,7 @@ export struct PlayerCommentTabView {
           this.onListReachStart();
         })
         .onScrollStop(() => {
+          HomeRcmdCache.setExternalScrollActive('player_comment_tab', false);
           this.refreshLiveCapturedScroll();
           this.onListScrollStop();
         })

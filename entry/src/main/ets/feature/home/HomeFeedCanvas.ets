@@ -48,7 +48,11 @@ import {
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
-import { shouldDeferHomeSnapshotDuringScroll } from '../../common/ScrollPerfRules';
+import {
+  resolveHomeWindowOverscanVp,
+  shouldDeferHomeSnapshotDuringScroll,
+  shouldRunHomeWindowSyncOnScroll
+} from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -283,7 +287,7 @@ export struct HomeFeedCanvas {
   @State private errorMsg: string = '';
   @State private failedHeroCoverUrls: string[] = [];
   @State private windowStart: number = 0;
-  @State private windowEnd: number = 28;
+  @State private windowEnd: number = 34;
 
   private degradedSessionKeys: Set<string> = new Set<string>();
 
@@ -313,6 +317,7 @@ export struct HomeFeedCanvas {
   private scrollContentH: number = 0;
   private autoFillKey: string = '';
   private lastScrollY: number = 0;
+  private lastWindowSyncY: number = -1;
   private topBarTracker: TopBarScrollTracker = new TopBarScrollTracker();
   private lastHeroSwipeAt: number = 0;
   private lastHeroLongPressAt: number = 0;
@@ -997,8 +1002,9 @@ export struct HomeFeedCanvas {
     const vpH: number = this.scrollViewportH > 160 ? this.scrollViewportH : 780;
     const gridTopOff: number = FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()) + this.heroOffsetVp();
     const relY: number = Math.max(0, scrollY - gridTopOff);
-    const overscanTop: number = Math.max(420, vpH * 0.65);
-    const overscanBottom: number = Math.max(560, vpH * 0.85);
+    const overscan = resolveHomeWindowOverscanVp(vpH);
+    const overscanTop: number = overscan.topVp;
+    const overscanBottom: number = overscan.bottomVp;
     return computeWindowBoundsWithDivider(
       relY,
       vpH,
@@ -1014,6 +1020,7 @@ export struct HomeFeedCanvas {
 
   /** 分块渐进可视窗裁剪：滑动期每次按 1 行（2~3 张卡片）小步长配合 @Reusable 池就地复用，彻底消除整批建树/销毁引发的瞬时掉帧 */
   private syncViewportWindow(scrollY: number, force: boolean, layoutOverride?: string): void {
+    this.lastWindowSyncY = scrollY;
     if (this.isBangumiStyle()) {
       this.syncBangumiWindow(scrollY, force);
       return;
@@ -3360,7 +3367,7 @@ export struct HomeFeedCanvas {
           this.maybeTriggerBottomLoadMore(y, false);
         }
         this.lastScrollY = y;
-        if (this.isActive && !this.morphActive) {
+        if (this.isActive && !this.morphActive && shouldRunHomeWindowSyncOnScroll(this.lastWindowSyncY, y)) {
           this.syncViewportWindow(y, false);
         }
         this.maybePrefetchLoadMore(y, dy);

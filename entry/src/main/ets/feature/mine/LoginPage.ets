@@ -1,14 +1,30 @@
+import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
+import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AccountProfile, SavedAccountEntry } from '../../common/Types';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import { LoginQrAssistHelper, QrSaveResult } from './LoginQrAssistHelper';
+import {
+  computeQrRemainingSec,
+  formatQrCountdownLabel,
+  QR_LOGIN_TTL_SEC,
+  QrExternalOpenOutcome,
+  shouldBlockQrAction,
+  shouldPollQrNow,
+  shouldShowQrCopyUrlBar,
+  shouldTriggerQrSelfRedirectFallback
+} from './LoginQrAssistRules';
 import {
   BiliAuthApi,
   isSafePassportVerifyUrl,
@@ -157,6 +173,8 @@ export struct LoginPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
+  @StorageLink(StorageKeys.QR_LOGIN_SELF_REDIRECT_TICK) @Watch('onQrSelfRedirectTick') qrSelfRedirectTick: number = 0;
 
   @State private loginMode: string = 'qr';
   @State private qrAuthMode: QrLoginMode = 'web';
@@ -165,6 +183,9 @@ export struct LoginPage {
   @State private statusText: string = '正在生成二维码...';
   @State private qrPollError: boolean = false;
   @State private expired: boolean = false;
+  @State private qrRemainingSec: number = 0;
+  @State private qrSaving: boolean = false;
+  @State private qrOpeningExternal: boolean = false;
   @State private showCookieBox: boolean = false;
   @State private cookieInput: string = '';
   @State private savedAccounts: SavedAccountEntry[] = [];
@@ -206,8 +227,12 @@ export struct LoginPage {
   private pageDisposed: boolean = false;
 
   private pollTimer: number = -1;
+  private qrCountdownTimer: number = -1;
   private smsTimer: number = -1;
   private qrLoadSeq: number = 0;
+  private qrExpireAtMs: number = 0;
+  private qrExtOpenAtMs: number = 0;
+  private qrExtOpenHandled: boolean = false;
   private qrPollInFlight: boolean = false;
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('login');
 
@@ -220,6 +245,7 @@ export struct LoginPage {
     this.pageDisposed = true;
     this.pageTrans.unbind();
     this.stopPolling();
+    this.stopQrCountdown();
     this.stopSmsTimer();
     BiliAuthApi.clearWebSessionData();
   }
@@ -228,6 +254,203 @@ export struct LoginPage {
     if (this.pollTimer >= 0) {
       clearInterval(this.pollTimer);
       this.pollTimer = -1;
+    }
+  }
+
+  private stopQrCountdown(): void {
+    if (this.qrCountdownTimer >= 0) {
+      clearInterval(this.qrCountdownTimer);
+      this.qrCountdownTimer = -1;
+    }
+  }
+
+  private startQrCountdown(): void {
+    this.stopQrCountdown();
+    this.qrExpireAtMs = Date.now() + QR_LOGIN_TTL_SEC * 1000;
+    this.qrRemainingSec = QR_LOGIN_TTL_SEC;
+    this.qrCountdownTimer = setInterval(() => {
+      this.reconcileQrCountdown();
+    }, 1000);
+  }
+
+  private reconcileQrCountdown(): void {
+    if (this.pageDisposed || this.qrExpireAtMs <= 0) {
+      return;
+    }
+    const remain: number = computeQrRemainingSec(this.qrExpireAtMs, Date.now());
+    this.qrRemainingSec = remain;
+    if (remain <= 0 && !this.expired && this.qrKey !== '') {
+      this.stopPolling();
+      this.stopQrCountdown();
+      this.expired = true;
+      this.qrPollError = false;
+      this.statusText = '二维码已过期，点击刷新';
+    }
+  }
+
+  private onAppForegroundResume(): void {
+    if (this.pageDisposed || this.loginMode !== 'qr') {
+      return;
+    }
+    this.reconcileQrCountdown();
+    if (shouldPollQrNow({
+      pageDisposed: this.pageDisposed,
+      loginMode: this.loginMode,
+      qrKey: this.qrKey,
+      expired: this.expired,
+      pollInFlight: this.qrPollInFlight
+    })) {
+      if (this.pollTimer < 0) {
+        this.pollTimer = setInterval(() => {
+          void this.pollOnce();
+        }, 2400);
+      }
+      void this.pollOnce();
+    }
+  }
+
+  private onQrSelfRedirectTick(): void {
+    if (this.pageDisposed || this.loginMode !== 'qr') {
+      return;
+    }
+    if (shouldTriggerQrSelfRedirectFallback(this.qrExtOpenAtMs, Date.now(), this.qrExtOpenHandled)) {
+      this.presentExternalOpenFallback(true);
+    }
+  }
+
+  private copyQrAuthUrl(targetUrl: string = this.qrUrl): void {
+    const clean: string = targetUrl.trim();
+    if (!shouldShowQrCopyUrlBar(clean, this.expired)) {
+      return;
+    }
+    Format.copyText(clean);
+    Haptics.tick();
+    Toast.ok('已复制授权链接，可粘贴至已登录的 B 站私信发送后点击打开');
+  }
+
+  private async openQrInBrowserFallback(targetUrl: string): Promise<void> {
+    const opened: boolean = await LoginQrAssistHelper.openQrInSystemBrowser(targetUrl);
+    if (!opened && !this.pageDisposed) {
+      Format.copyText(targetUrl.trim());
+      Toast.info('未能拉起系统浏览器，已复制授权链接');
+    }
+  }
+
+  private presentExternalOpenFallback(isSelfRedirect: boolean): void {
+    if (this.pageDisposed || this.qrExtOpenHandled) {
+      return;
+    }
+    this.qrExtOpenHandled = true;
+    const targetUrl: string = this.qrUrl.trim();
+    if (!shouldShowQrCopyUrlBar(targetUrl, this.expired)) {
+      Toast.info('二维码已过期，请刷新后重试');
+      return;
+    }
+    const title: string = isSelfRedirect ? '未拉起哔哩哔哩客户端' : '暂未找到可用客户端';
+    const message: string = isSelfRedirect
+      ? '当前设备可能未安装哔哩哔哩官方客户端，或在打开方式中选到了 BalaBala。可改用系统浏览器打开授权链接，或复制链接发至已登录的 B 站私信点击打开。'
+      : '未检测到支持直接打开的哔哩哔哩客户端。可改用系统浏览器打开授权链接，或保存二维码后在 B 站相册扫码。';
+    AppCtx.choose(
+      title,
+      message,
+      '浏览器打开',
+      () => {
+        void this.openQrInBrowserFallback(targetUrl);
+      },
+      '复制授权链接',
+      () => {
+        this.copyQrAuthUrl(targetUrl);
+      }
+    );
+  }
+
+  private handleQrExternalOutcome(outcome: QrExternalOpenOutcome): void {
+    if (this.pageDisposed) {
+      return;
+    }
+    if (outcome.status === 'external_opened') {
+      this.qrExtOpenHandled = true;
+      return;
+    }
+    if (outcome.status === 'user_canceled') {
+      this.qrExtOpenHandled = true;
+      return;
+    }
+    this.presentExternalOpenFallback(outcome.status === 'self_redirect');
+  }
+
+  private async triggerOpenQrInOtherApp(): Promise<void> {
+    if (this.expired) {
+      Toast.info('二维码已过期，请先刷新');
+      return;
+    }
+    if (shouldBlockQrAction(this.qrUrl, this.expired, this.qrOpeningExternal)) {
+      return;
+    }
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      Toast.err('当前环境暂不支持跳转其他应用');
+      return;
+    }
+    Haptics.tap();
+    this.qrOpeningExternal = true;
+    this.qrExtOpenAtMs = Date.now();
+    this.qrExtOpenHandled = false;
+    try {
+      await LoginQrAssistHelper.openQrInOtherApp(
+        ctx,
+        this.qrUrl,
+        AppCtx.bundleName(),
+        (outcome: QrExternalOpenOutcome) => {
+          this.handleQrExternalOutcome(outcome);
+        }
+      );
+    } finally {
+      if (!this.pageDisposed) {
+        this.qrOpeningExternal = false;
+      }
+    }
+  }
+
+  private async onSaveQrClick(result: SaveButtonOnClickResult, error?: BusinessError<void>): Promise<void> {
+    if (this.expired) {
+      Toast.info('二维码已过期，请先刷新');
+      return;
+    }
+    if (shouldBlockQrAction(this.qrUrl, this.expired, this.qrSaving)) {
+      return;
+    }
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      Toast.err('保存环境未就绪，请重试');
+      return;
+    }
+    Haptics.tap();
+    this.qrSaving = true;
+    try {
+      const res: QrSaveResult = await LoginQrAssistHelper.saveQrToGallery(
+        ctx,
+        result,
+        error,
+        this.qrUrl,
+        this.qrAuthMode,
+        this.qrKey
+      );
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
+        Haptics.success();
+        Toast.ok(res.message);
+      } else if (res.canceled) {
+        Toast.info(res.message);
+      } else {
+        Toast.err(res.message);
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.qrSaving = false;
+      }
     }
   }
 
@@ -265,12 +488,17 @@ export struct LoginPage {
 
   private async loadQr(): Promise<void> {
     this.stopPolling();
+    this.stopQrCountdown();
     const seq: number = ++this.qrLoadSeq;
     const mode: QrLoginMode = this.qrAuthMode;
     this.expired = false;
     this.qrPollError = false;
     this.qrUrl = '';
     this.qrKey = '';
+    this.qrExpireAtMs = 0;
+    this.qrRemainingSec = 0;
+    this.qrExtOpenAtMs = 0;
+    this.qrExtOpenHandled = false;
     this.statusText = mode === 'web' ? '正在生成标准网页二维码...' : '正在生成 App 授权二维码...';
     const res: QrGenerateResult = mode === 'app'
       ? await BiliAuthApi.generateAppQr()
@@ -288,6 +516,7 @@ export struct LoginPage {
     this.qrKey = res.qrcodeKey;
     this.qrPollError = false;
     this.statusText = this.qrWaitingHint();
+    this.startQrCountdown();
     hilog.info(0x0000, 'BalaLogin', 'qr_ready mode=%{public}s url=%{public}s', mode, DiagLog.cleanUrl(res.url));
     this.pollTimer = setInterval(() => {
       void this.pollOnce();
@@ -315,6 +544,7 @@ export struct LoginPage {
 
   private async completeLoginSuccess(): Promise<void> {
     this.stopPolling();
+    this.stopQrCountdown();
     await this.persistCurrentAccount();
     // 后台静默补齐 App access_key（若已通过 App 扫码拿到则命中缓存零请求，不阻塞返回）
     BiliAuthApi.triggerBackgroundAppAccessKey();
@@ -345,7 +575,13 @@ export struct LoginPage {
   }
 
   private async pollOnce(): Promise<void> {
-    if (this.pageDisposed || this.qrPollInFlight || this.qrKey === '' || this.loginMode !== 'qr') {
+    if (!shouldPollQrNow({
+      pageDisposed: this.pageDisposed,
+      loginMode: this.loginMode,
+      qrKey: this.qrKey,
+      expired: this.expired,
+      pollInFlight: this.qrPollInFlight
+    })) {
       return;
     }
     const targetKey: string = this.qrKey;
@@ -367,6 +603,8 @@ export struct LoginPage {
       this.statusText = '已扫码，请在手机上确认登录';
     } else if (res.status === 'expired') {
       this.stopPolling();
+      this.stopQrCountdown();
+      this.qrRemainingSec = 0;
       this.expired = true;
       this.qrPollError = false;
       this.statusText = '二维码已过期，点击刷新';
@@ -1142,6 +1380,14 @@ export struct LoginPage {
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.qrAuthMode === 'web' ? Tokens.accentSoft : Tokens.surface2)
 
+                if (this.qrUrl !== '') {
+                  Text(formatQrCountdownLabel(this.expired ? 0 : this.qrRemainingSec))
+                    .id('login_qr_countdown_text')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(this.expired ? Tokens.err : (this.qrRemainingSec <= 30 ? Tokens.warn : Tokens.dim))
+                    .textAlign(TextAlign.Center)
+                }
+
                 Stack({ alignContent: Alignment.Center }) {
                   if (this.qrUrl !== '') {
                     QRCode(this.qrUrl)
@@ -1183,34 +1429,105 @@ export struct LoginPage {
                 .shadow({ radius: 14, color: '#14000000', offsetY: 4 })
 
                 Text(this.statusText)
+                  .id('login_qr_status_text')
                   .fontSize(Tokens.fsBody)
                   .fontColor(this.qrPollError ? Tokens.err : Tokens.dim)
                   .textAlign(TextAlign.Center)
 
                 Text(this.qrAuthMode === 'web'
-                  ? '登录后自动补齐 App 凭据，避免扫码风控拦截'
+                  ? '可由其他应用直接打开，或保存后用 B 站扫码'
                   : '备选通道，如官方提示风险请切回标准网页码')
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
                   .textAlign(TextAlign.Center)
                   .padding({ left: 8, right: 8 })
 
+                // 主操作行：其他应用打开 + 原生安全控件保存至相册
                 Row({ space: 10 }) {
-                  Text('刷新二维码')
-                    .fontSize(Tokens.fsFoot)
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+                      .fontSize(15)
+                      .fontColor([Tokens.accentInk])
+                    Text(this.qrOpeningExternal ? '正在打开...' : '其他应用打开')
+                      .fontSize(Tokens.fsFoot)
+                      .minFontSize(11)
+                      .maxFontSize(Tokens.fsFoot)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accentInk)
+                  }
+                  .id('login_qr_open_other_btn')
+                  .height(38)
+                  .padding({ left: 16, right: 16 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .opacity(shouldBlockQrAction(this.qrUrl, this.expired, this.qrOpeningExternal) ? 0.52 : 1)
+                  .alignItems(VerticalAlign.Center)
+                  .justifyContent(FlexAlign.Center)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                  .onClick(() => {
+                    void this.triggerOpenQrInOtherApp();
+                  })
+
+                  SaveButton({
+                    icon: SaveIconStyle.LINES,
+                    text: SaveDescription.SAVE_TO_GALLERY,
+                    buttonType: ButtonType.Capsule
+                  })
+                    .id('login_qr_save_btn')
+                    .height(38)
+                    .iconSize(15)
+                    .fontSize(13.5)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accent)
-                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accentSoft)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      Haptics.tap();
-                      void this.loadQr();
+                    .fontColor(this.themeDark ? '#FFFFFFFF' : '#FF18191C')
+                    .iconColor(this.themeDark ? '#FFFFFFFF' : '#FF18191C')
+                    .backgroundColor(this.themeDark ? '#FF2A3040' : '#FFE8ECF2')
+                    .borderWidth(1)
+                    .borderStyle(BorderStyle.Solid)
+                    .borderColor(this.themeDark ? '#33FFFFFF' : '#1F000000')
+                    .textIconSpace(5)
+                    .padding({ left: 15, right: 16, top: 8, bottom: 8 })
+                    .userCancelEvent(true)
+                    .enabled(!shouldBlockQrAction(this.qrUrl, this.expired, this.qrSaving))
+                    .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
+                      void this.onSaveQrClick(result, error);
                     })
+                }
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+
+                // 次操作行：刷新二维码 + 保留标准网页/App 授权扫码切换
+                Row({ space: 10 }) {
+                  Row({ space: 5 }) {
+                    SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                      .fontSize(14)
+                      .fontColor([Tokens.accent])
+                    Text('刷新二维码')
+                      .fontSize(Tokens.fsFoot)
+                      .minFontSize(11)
+                      .maxFontSize(Tokens.fsFoot)
+                      .maxLines(1)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                  }
+                  .id('login_qr_refresh_btn')
+                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .alignItems(VerticalAlign.Center)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    void this.loadQr();
+                  })
 
                   Text(this.qrAuthMode === 'web' ? '切换 App 授权扫码' : '切回标准网页扫码')
+                    .id('login_qr_mode_switch_btn')
                     .fontSize(Tokens.fsFoot)
+                    .minFontSize(11)
+                    .maxFontSize(Tokens.fsFoot)
+                    .maxLines(1)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.fg)
                     .padding({ left: 14, right: 14, top: 8, bottom: 8 })
@@ -1223,9 +1540,50 @@ export struct LoginPage {
                     })
                 }
                 .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+
+                // 授权链接预览条（参考 PiliPlus：点击即可复制，便于发至已登录 B 站私信点击授权）
+                if (shouldShowQrCopyUrlBar(this.qrUrl, this.expired)) {
+                  Column({ space: 4 }) {
+                    Row({ space: 6 }) {
+                      SymbolGlyph($r('sys.symbol.link'))
+                        .fontSize(13)
+                        .fontColor([Tokens.dim])
+                      Text('授权链接')
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.dim)
+                      Blank()
+                      Text('点击复制')
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+
+                    Text(this.qrUrl)
+                      .fontSize(11)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .wordBreak(WordBreak.BREAK_ALL)
+                      .width('100%')
+                  }
+                  .id('login_qr_copy_url_btn')
+                  .width('100%')
+                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(Tokens.surface2)
+                  .border({ width: 1, color: Tokens.line })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                  .onClick(() => {
+                    this.copyQrAuthUrl();
+                  })
+                }
               }
               .width('100%')
-              .padding(22)
+              .padding(20)
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(Mat.cardBorder(this.hdsOn))

@@ -231,3 +231,73 @@ export function stepDynamicWindowGradually(
     bottomSpacerVp: nextSpan[3]
   };
 }
+
+/** 触屏预热点击意图确认窗口（ms）：避开滑屏首帧误发 playurl/detail 与 AVPlayer 热池创建，真点击在 56ms 或抬手时立即预热 */
+export const TOUCH_PREWARM_CONFIRM_DELAY_MS: number = 56;
+/** 活跃滚动或转场窗口期间延迟 Preferences 后台落盘的步长与上限次数 */
+export const PREFS_FLUSH_BUSY_DEFER_MS: number = 450;
+export const PREFS_FLUSH_MAX_BUSY_DEFERS: number = 5;
+/** 首页可变形画布视窗裁剪最小位移步长（vp），抑制 120Hz 每帧重复重算可视窗 */
+export const HOME_WINDOW_SYNC_MIN_DELTA_VP: number = 48;
+
+export interface HomeWindowOverscanSpec {
+  topVp: number;
+  bottomVp: number;
+}
+
+/**
+ * 判定手指按下（TouchType.Down）时是否应装填延迟点击预热定时器：
+ * - 若卡片被显式屏蔽、用户正处于滚动/甩滑中或页面转场高优动画在途，直接跳过零开销，杜绝滑屏风暴。
+ */
+export function shouldArmTouchPrewarmOnDown(
+  blocked: boolean,
+  userScrolling: boolean,
+  transitionBusy: boolean
+): boolean {
+  return !blocked && !userScrolling && !transitionBusy;
+}
+
+/**
+ * 判定手指抬起（TouchType.Up）时是否应将尚未触发的待确认点击预热立刻提交：
+ * - 覆盖 <56ms 的极速轻点（无位移且未在滚屏/转场中），在 onClick 与页面构建前抢先起飞网络预热。
+ */
+export function shouldFlushTouchPrewarmOnUp(
+  hasPending: boolean,
+  userScrolling: boolean,
+  transitionBusy: boolean
+): boolean {
+  return hasPending && !userScrolling && !transitionBusy;
+}
+
+/** 判定后台 Preferences XML 落盘是否应让位于当前活跃滚动或页面转场（带上限防无限推迟）。 */
+export function shouldDeferPrefsFlushForBusyUi(isBusy: boolean, deferCount: number): boolean {
+  if (!isBusy) {
+    return false;
+  }
+  const safeCount: number = Number.isFinite(deferCount) && deferCount > 0 ? Math.floor(deferCount) : 0;
+  return safeCount < PREFS_FLUSH_MAX_BUSY_DEFERS;
+}
+
+/**
+ * 计算首页可变形画布（HomeFeedCanvas）上下预留视窗缓冲区：
+ * - 适度加宽上下缓冲带，常规 20~36 条首屏信息流在连续甩滑时减少 ForEach 频繁卸载/新建 MorphVideoCard 的次数。
+ */
+export function resolveHomeWindowOverscanVp(viewportH: number): HomeWindowOverscanSpec {
+  const safeVpH: number = Number.isFinite(viewportH) && viewportH > 160 ? viewportH : 780;
+  return {
+    topVp: Math.max(760, Math.round(safeVpH * 0.95)),
+    bottomVp: Math.max(1080, Math.round(safeVpH * 1.35))
+  };
+}
+
+/** 判定首页 onDidScroll 位移是否足够大以重新评估视窗裁剪边界。 */
+export function shouldRunHomeWindowSyncOnScroll(prevSyncY: number, nextY: number): boolean {
+  if (!Number.isFinite(prevSyncY) || prevSyncY < 0) {
+    return true;
+  }
+  const safeNext: number = Number.isFinite(nextY) && nextY > 0 ? nextY : 0;
+  if (safeNext <= 2 && prevSyncY > 2) {
+    return true;
+  }
+  return Math.abs(safeNext - prevSyncY) >= HOME_WINDOW_SYNC_MIN_DELTA_VP;
+}

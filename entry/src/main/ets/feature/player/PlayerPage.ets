@@ -660,13 +660,19 @@ import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   canReuseAuthoritativeDetailOnHistoryPop,
   IN_PLACE_SWITCH_SESSION_DEFER_MS,
+  IN_PLACE_SWITCH_SNAP_DEADLINE_MS,
   OFFSCREEN_COMMENT_DEFER_MS,
   PlayerInPlaceSwitchAnimPlan,
   resolveCommentAvatarPrefetchLimit,
+  resolveInPlaceSwitchOutSnapFit,
+  resolveInPlaceSwitchSessionBindDelayMs,
   resolvePlayerInPlaceSwitchAnimPlan,
   shouldAllowZeroOffsetPrewarm,
+  shouldCaptureInPlaceSwitchLiveSnap,
+  shouldDeferCommentRestoreForInPlaceSwitch,
   shouldDeferOffscreenCommentLoad,
   shouldDeferSessionLoadForInPlaceSwitch,
+  shouldResetArrayStateOnSessionSwitch,
   VISIBLE_COMMENT_AVATAR_PREFETCH_LIMIT
 } from './PlayerHistorySwitchPolicy';
 import {
@@ -983,15 +989,19 @@ import {
   PlayerHeroPopChoreography,
   PlayerHeroPushChoreography,
   resolveHeroPopSurfaceSnapPolicy,
+  resolveHeroPushEffectiveSurfaceMountDelayMs,
   resolvePlayerHeroFlyerBg,
   resolvePlayerHeroFlyerPlan,
   resolvePlayerHeroPopChoreography,
   resolvePlayerHeroPopSnapFit,
   resolvePlayerHeroPushChoreography,
+  shouldDeferAvPlayerCreateOnHeroPush,
   shouldDeferPlayerPopSideEffects,
+  shouldDeferPlayerScopeEntryDuringHeroPush,
   shouldRenderStagePopSnapOverlay,
   shouldSyncLoadHeroCover
 } from './PlayerHeroTransitionPolicy';
+import { captureDownscaledSurfaceSnapAsync, releaseSurfaceSnapSafely } from './PlayerSurfaceSnapHelper';
 import {
   evaluateSwitchQualityNoOp,
   FullscreenQualitySwitchPlan,
@@ -1192,6 +1202,7 @@ export struct PlayerPage {
   @State private switchFlyOpacity: number = 1;
   @State private switchFlyFit: ImageFit = ImageFit.Cover;
   @State private switchOutCover: string = '';
+  @State private switchOutSnap: image.PixelMap | null = null;
   @State private switchOutFit: ImageFit = ImageFit.Cover;
   @State private switchOutTx: number = 0;
   @State private switchOutScale: number = 1;
@@ -1227,6 +1238,11 @@ export struct PlayerPage {
   private readonly panelHeaderBarModifier: CommonModifier = new CommonModifier().clip(false);
   private inPlaceSwitchRunning: boolean = false;
   private inPlaceSwitchSeq: number = 0;
+  private switchOutSnapSeq: number = 0;
+  private pendingHistoryCommentEntry: PlayerHistoryEntry | null = null;
+  private deferNextCommentHistoryRestore: boolean = false;
+  private popHistorySnapInFlight: boolean = false;
+  private deferredOrientScopeForHero: boolean = false;
   private heroPopSnapSeq: number = 0;
   private secondaryDeferredForHero: boolean = false;
   private pendingDetailAfterHero: VideoDetailModel | null = null;
@@ -2218,6 +2234,7 @@ export struct PlayerPage {
         this.clearAutoNextBanner();
       }
     } else {
+      this.flushPendingHistoryCommentRestore();
       this.markCommentReadingInteraction(true);
       this.flushDeferredCommentLoadIfNeeded();
       if (this.mainCommentScrollState.pendingRestore !== null) {
@@ -2579,7 +2596,7 @@ export struct PlayerPage {
         void CastManager.shared().handleSystemOutputDeviceChange(sess, state, device, this.buildCastRequest());
       },
       onTimeUpdate: (ms: number) => {
-        if (this.param.isLive === true || this.switchingVideoSession) {
+        if (this.param.isLive === true || this.switchingVideoSession || this.inPlaceSwitchRunning) {
           return;
         }
         this.latestTimeUpdateMs = ms;
@@ -2948,7 +2965,7 @@ export struct PlayerPage {
     this.progressPersistedOnExit = false;
     this.latestTimeUpdateMs = 0;
     this.latestTimeUpdateSessionSeq = 0;
-    SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
+    this.deferredOrientScopeForHero = false;
     this.fromStoryLandscapeFs = this.param.fromStoryLandscapeFs === true;
     this.fromStoryPage = this.param.fromStoryPage === true || this.fromStoryLandscapeFs;
     this.storyOriginBvid = '';
@@ -3050,14 +3067,29 @@ export struct PlayerPage {
           this.avCtrl.setSpeed(this.playbackSpeed);
         }
       }
-      // 并行预创建原生 AVPlayer，不等 XComponent onLoad，削减首帧等待
-      void this.avCtrl.ensureCreated();
     }
     this.syncAvCtrlBgPlayPolicy();
     this.bindAvPipStateListener();
 
     this.armHeroPushIfAvailable();
     this.armNavPushTransitionIfNeeded();
+
+    if (shouldDeferPlayerScopeEntryDuringHeroPush(this.heroActive, this.isFullscreen, adoptedOk)) {
+      this.deferredOrientScopeForHero = true;
+    } else {
+      SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
+    }
+    if (!adoptedOk && this.avCtrl !== null) {
+      if (shouldDeferAvPlayerCreateOnHeroPush(this.heroActive, adoptedOk)) {
+        this.sessionScope.schedulePage('hero.avWarm', 32, () => {
+          if (!this.pageDisposed && !this.popCommitted && this.avCtrl !== null) {
+            void this.avCtrl.ensureCreated();
+          }
+        });
+      } else {
+        void this.avCtrl.ensureCreated();
+      }
+    }
 
     if (!this.heroPushSurfaceDeferred && !adoptedOk && !this.navPushTransitionActive) {
       if (!this.isFullscreen) {
@@ -3490,6 +3522,11 @@ export struct PlayerPage {
     resetPlayerCommentScrollState(this.mainCommentScrollState);
     resetPlayerCommentScrollState(this.fsCommentScrollState);
     this.skipNextCommentResetForHistoryPop = false;
+    this.pendingHistoryCommentEntry = null;
+    this.popHistorySnapInFlight = false;
+    this.deferredOrientScopeForHero = false;
+    Motion.endTransitionPriority('player_hero_pop');
+    this.releaseSwitchOutSnap();
     this.releaseHeroPopSnap();
     if (this.heroPopTargetPip) {
       InAppPipManager.revealFromHero();
@@ -3613,9 +3650,34 @@ export struct PlayerPage {
   }
 
   private clearInPlaceSwitchTimer(): void {
+    this.sessionScope.cancelPage('switch.animGo');
     this.sessionScope.cancelPage('switch.inPlace');
     this.sessionScope.cancelPage('switch.fallback');
     this.sessionScope.cancelPage('switch.deferredSession');
+  }
+
+  private releaseSwitchOutSnap(): void {
+    this.switchOutSnapSeq += 1;
+    const old: image.PixelMap | null = this.switchOutSnap;
+    this.switchOutSnap = null;
+    releaseSurfaceSnapSafely(old);
+  }
+
+  private async captureSwitchOutLiveSnapAsync(snapSid: string, deadlineMs: number): Promise<image.PixelMap | null> {
+    const seq: number = ++this.switchOutSnapSeq;
+    return await captureDownscaledSurfaceSnapAsync(
+      snapSid, deadlineMs, (): boolean => seq === this.switchOutSnapSeq && !this.pageDisposed && !this.popCommitted
+    );
+  }
+
+  private flushPendingHistoryCommentRestore(): void {
+    const entry: PlayerHistoryEntry | null = this.pendingHistoryCommentEntry;
+    if (entry === null) { return; }
+    this.pendingHistoryCommentEntry = null;
+    this.deferNextCommentHistoryRestore = false;
+    if (!this.pageDisposed && !this.popCommitted && entry.bvid === this.currentBvid) {
+      this.restoreCommentHistorySnapshot(entry);
+    }
   }
 
   private resetInPlaceSwitchAnim(): void {
@@ -3631,6 +3693,7 @@ export struct PlayerPage {
     this.switchFlyTy = 0;
     this.switchFlyRadius = 0;
     this.switchFlyOpacity = 1;
+    this.releaseSwitchOutSnap();
     this.switchOutCover = '';
     this.switchOutTx = 0;
     this.switchOutScale = 1;
@@ -3650,6 +3713,7 @@ export struct PlayerPage {
     this.inPlaceSwitchRunning = false;
     this.switchFlyActive = false;
     this.switchFlyCover = '';
+    this.releaseSwitchOutSnap();
     this.switchOutCover = '';
     this.switchOutTx = 0;
     this.switchOutScale = 1;
@@ -3659,6 +3723,7 @@ export struct PlayerPage {
     this.switchPanelTx = 0;
     this.switchPanelTy = 0;
     this.switchPanelOpacity = 1;
+    this.flushPendingHistoryCommentRestore();
     if (!this.pageDisposed && !this.popCommitted && !this.heroActive && !this.isTransitionAnimationBusy() &&
       (!this.heroDanmakuMounted || this.pendingDetailAfterHero !== null || this.secondaryDeferredForHero || this.pendingWideGamutAfterHero ||
         this.portraitExpandHost.pendingAutoExpandAfterHero ||
@@ -3688,10 +3753,17 @@ export struct PlayerPage {
     return playerComputeFlyerTransform(srcRect, srcRadiusVp, dstRect, forceContain);
   }
 
-  private startForwardVideoSwitchAnim(prevCover: string, newCover: string, snap: HeroSourceSnapshot | null): void {
+  private startForwardVideoSwitchAnim(
+    prevCover: string,
+    newCover: string,
+    snap: HeroSourceSnapshot | null,
+    prevOutFit?: ImageFit,
+    prevSnap: image.PixelMap | null = null
+  ): PlayerInPlaceSwitchAnimPlan | null {
     this.resetInPlaceSwitchAnim();
     if (PrefsStore.settings().reduceMotion || this.pageDisposed) {
-      return;
+      releaseSurfaceSnapSafely(prevSnap);
+      return null;
     }
     const seq: number = this.inPlaceSwitchSeq;
     const resolvedNew: string = newCover !== '' ? HomeRcmdCache.resolveCover(newCover) : '';
@@ -3708,14 +3780,15 @@ export struct PlayerPage {
     const switchCurve: ICurve = HeroTransition.switchCurveFor();
     const useSpring: boolean = Motion.isFlagship(this.motionMode);
     const animPlan: PlayerInPlaceSwitchAnimPlan = resolvePlayerInPlaceSwitchAnimPlan(canFlyCover, false, durMs, useSpring);
-    Motion.beginTransitionPriority('player_switch', animPlan.visualSettleMs + 80);
+    const outFit: ImageFit = prevOutFit !== undefined ? prevOutFit : this.stageCoverFit();
+    Motion.beginTransitionPriority('player_switch', animPlan.visualSettleMs + 96);
     if (animPlan.useSpring) {
-      this.sessionScope.schedulePage('switch.inPlace', animPlan.visualSettleMs, () => {
+      this.sessionScope.schedulePage('switch.inPlace', animPlan.visualSettleMs + 16, () => {
         Motion.endTransitionPriority('player_switch');
         this.finishInPlaceSwitchAnim(seq);
       });
     }
-    this.sessionScope.schedulePage('switch.fallback', animPlan.fallbackMs, () => {
+    this.sessionScope.schedulePage('switch.fallback', animPlan.fallbackMs + 16, () => {
       Motion.endTransitionPriority('player_switch');
       this.finishInPlaceSwitchAnim(seq);
     });
@@ -3725,190 +3798,186 @@ export struct PlayerPage {
       const winH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : snap.winH);
       const dstRect: HeroRectVp = this.computeHeroStageRect(winW, winH);
       const tf: FlyerTransform = this.computeFlyerTransform(snap.rect, snap.radiusVp, dstRect, false);
-      this.flushStartFrame(() => {
-        this.switchFlyCover = resolvedNew;
-        this.switchFlyW = dstRect.width;
-        this.switchFlyH = dstRect.height;
-        this.switchFlyScaleX = tf.scaleX;
-        this.switchFlyScaleY = tf.scaleY;
-        this.switchFlyTx = tf.tx;
-        this.switchFlyTy = tf.ty;
-        this.switchFlyRadius = tf.radius;
-        this.switchFlyFit = tf.fit;
-        this.switchFlyOpacity = 1;
-        this.switchFlyActive = true;
-        if (prevCover !== '') {
-          this.switchOutCover = prevCover;
-          this.switchOutFit = this.stageCoverFit();
-          this.switchOutTx = 0;
-          this.switchOutScale = 1;
-          this.switchOutOpacity = 1;
+      this.switchFlyCover = resolvedNew;
+      this.switchFlyW = dstRect.width;
+      this.switchFlyH = dstRect.height;
+      this.switchFlyScaleX = tf.scaleX;
+      this.switchFlyScaleY = tf.scaleY;
+      this.switchFlyTx = tf.tx;
+      this.switchFlyTy = tf.ty;
+      this.switchFlyRadius = tf.radius;
+      this.switchFlyFit = tf.fit;
+      this.switchFlyOpacity = 1;
+      this.switchFlyActive = true;
+      if (prevSnap !== null || prevCover !== '') {
+        if (prevSnap !== null) { this.switchOutSnap = prevSnap; } else { this.switchOutCover = prevCover; }
+        this.switchOutFit = outFit;
+        this.switchOutTx = 0;
+        this.switchOutScale = 1;
+        this.switchOutOpacity = 1;
+      }
+      this.switchPanelTx = animPlan.panelStartTx;
+      this.switchPanelTy = animPlan.panelStartTy;
+      this.switchPanelOpacity = animPlan.panelStartOpacity;
+      this.sessionScope.schedulePage('switch.animGo', 16, () => {
+        if (seq !== this.inPlaceSwitchSeq || this.pageDisposed || this.popCommitted) { return; }
+        try {
+          this.getUIContext().animateTo(animPlan.useSpring ? {
+            curve: switchCurve,
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
+            onFinish: () => { Motion.endTransitionPriority('player_switch'); this.finishInPlaceSwitchAnim(seq); }
+          } : {
+            duration: animPlan.durationMs,
+            curve: switchCurve,
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
+            onFinish: () => { Motion.endTransitionPriority('player_switch'); this.finishInPlaceSwitchAnim(seq); }
+          }, () => {
+            this.switchFlyScaleX = 1;
+            this.switchFlyScaleY = 1;
+            this.switchFlyTx = dstRect.left;
+            this.switchFlyTy = dstRect.top;
+            this.switchFlyRadius = 0;
+            this.switchOutOpacity = 0;
+            this.switchOutScale = 0.96;
+            this.switchPanelTy = 0;
+            this.switchPanelOpacity = 1;
+          });
+        } catch (_e) {
+          Motion.endTransitionPriority('player_switch');
+          this.finishInPlaceSwitchAnim(seq);
         }
-        this.switchPanelTx = animPlan.panelStartTx;
-        this.switchPanelTy = animPlan.panelStartTy;
-        this.switchPanelOpacity = animPlan.panelStartOpacity;
       });
+      return animPlan;
+    }
+
+    if (!this.audioOnlyMode && (prevSnap !== null || prevCover !== '')) {
+      if (prevSnap !== null) { this.switchOutSnap = prevSnap; } else { this.switchOutCover = prevCover; }
+      this.switchOutFit = outFit;
+      this.switchOutTx = 0;
+      this.switchOutScale = 1;
+      this.switchOutOpacity = 1;
+      this.switchInStageScale = 0.96;
+      this.switchInStageTx = animPlan.stageInStartTx;
+    } else {
+      releaseSurfaceSnapSafely(prevSnap);
+    }
+    this.switchPanelTx = animPlan.panelStartTx;
+    this.switchPanelTy = animPlan.panelStartTy;
+    this.switchPanelOpacity = animPlan.panelStartOpacity;
+    this.sessionScope.schedulePage('switch.animGo', 16, () => {
+      if (seq !== this.inPlaceSwitchSeq || this.pageDisposed || this.popCommitted) { return; }
       try {
         this.getUIContext().animateTo(animPlan.useSpring ? {
           curve: switchCurve,
           expectedFrameRateRange: Motion.highPriorityFrameRate(),
-          onFinish: () => {
-            Motion.endTransitionPriority('player_switch');
-            this.finishInPlaceSwitchAnim(seq);
-          }
+          onFinish: () => { Motion.endTransitionPriority('player_switch'); this.finishInPlaceSwitchAnim(seq); }
         } : {
           duration: animPlan.durationMs,
           curve: switchCurve,
           expectedFrameRateRange: Motion.highPriorityFrameRate(),
-          onFinish: () => {
-            Motion.endTransitionPriority('player_switch');
-            this.finishInPlaceSwitchAnim(seq);
-          }
+          onFinish: () => { Motion.endTransitionPriority('player_switch'); this.finishInPlaceSwitchAnim(seq); }
         }, () => {
-          this.switchFlyScaleX = 1;
-          this.switchFlyScaleY = 1;
-          this.switchFlyTx = dstRect.left;
-          this.switchFlyTy = dstRect.top;
-          this.switchFlyRadius = 0;
-          this.switchOutOpacity = 0;
+          this.switchOutTx = animPlan.stageOutEndTx;
           this.switchOutScale = 0.96;
-          this.switchPanelTy = 0;
+          this.switchOutOpacity = 0;
+          this.switchInStageScale = 1;
+          this.switchInStageTx = 0;
+          this.switchPanelTx = 0;
           this.switchPanelOpacity = 1;
         });
       } catch (_e) {
         Motion.endTransitionPriority('player_switch');
         this.finishInPlaceSwitchAnim(seq);
       }
-      return;
-    }
-
-    this.flushStartFrame(() => {
-      if (prevCover !== '' && !this.audioOnlyMode) {
-        this.switchOutCover = prevCover;
-        this.switchOutFit = this.stageCoverFit();
-        this.switchOutTx = 0;
-        this.switchOutScale = 1;
-        this.switchOutOpacity = 1;
-        this.switchInStageScale = 0.96;
-        this.switchInStageTx = animPlan.stageInStartTx;
-      }
-      this.switchPanelTx = animPlan.panelStartTx;
-      this.switchPanelTy = animPlan.panelStartTy;
-      this.switchPanelOpacity = animPlan.panelStartOpacity;
     });
-    try {
-      this.getUIContext().animateTo(animPlan.useSpring ? {
-        curve: switchCurve,
-        expectedFrameRateRange: Motion.highPriorityFrameRate(),
-        onFinish: () => {
-          Motion.endTransitionPriority('player_switch');
-          this.finishInPlaceSwitchAnim(seq);
-        }
-      } : {
-        duration: animPlan.durationMs,
-        curve: switchCurve,
-        expectedFrameRateRange: Motion.highPriorityFrameRate(),
-        onFinish: () => {
-          Motion.endTransitionPriority('player_switch');
-          this.finishInPlaceSwitchAnim(seq);
-        }
-      }, () => {
-        this.switchOutTx = animPlan.stageOutEndTx;
-        this.switchOutScale = 0.96;
-        this.switchOutOpacity = 0;
-        this.switchInStageScale = 1;
-        this.switchInStageTx = 0;
-        this.switchPanelTx = 0;
-        this.switchPanelOpacity = 1;
-      });
-    } catch (_e) {
-      Motion.endTransitionPriority('player_switch');
-      this.finishInPlaceSwitchAnim(seq);
-    }
+    return animPlan;
   }
 
-  private startBackVideoSwitchAnim(prevCover: string): void {
+  private startBackVideoSwitchAnim(
+    prevCover: string,
+    prevOutFit?: ImageFit,
+    prevSnap: image.PixelMap | null = null,
+    onBeforeAnimGo?: () => void
+  ): PlayerInPlaceSwitchAnimPlan | null {
     this.resetInPlaceSwitchAnim();
     if (PrefsStore.settings().reduceMotion || this.pageDisposed) {
-      return;
+      releaseSurfaceSnapSafely(prevSnap);
+      if (onBeforeAnimGo !== undefined) { onBeforeAnimGo(); }
+      return null;
     }
     const seq: number = this.inPlaceSwitchSeq;
     const durMs: number = HeroTransition.switchDuration(false);
     const useSpring: boolean = Motion.isFlagship(this.motionMode);
     const animPlan: PlayerInPlaceSwitchAnimPlan = resolvePlayerInPlaceSwitchAnimPlan(false, true, durMs, useSpring);
+    const outFit: ImageFit = prevOutFit !== undefined ? prevOutFit : this.stageCoverFit();
     this.inPlaceSwitchRunning = true;
-    Motion.beginTransitionPriority('player_switch', animPlan.visualSettleMs + 80);
+    Motion.beginTransitionPriority('player_switch', animPlan.visualSettleMs + 96);
     if (animPlan.useSpring) {
-      this.sessionScope.schedulePage('switch.inPlace', animPlan.visualSettleMs, () => {
+      this.sessionScope.schedulePage('switch.inPlace', animPlan.visualSettleMs + 16, () => {
         Motion.endTransitionPriority('player_switch');
         this.finishInPlaceSwitchAnim(seq);
       });
     }
-    this.sessionScope.schedulePage('switch.fallback', animPlan.fallbackMs, () => {
+    this.sessionScope.schedulePage('switch.fallback', animPlan.fallbackMs + 16, () => {
       Motion.endTransitionPriority('player_switch');
       this.finishInPlaceSwitchAnim(seq);
     });
 
-    this.flushStartFrame(() => {
-      if (prevCover !== '' && !this.audioOnlyMode) {
-        this.switchOutCover = prevCover;
-        this.switchOutFit = this.stageCoverFit();
-        this.switchOutTx = 0;
-        this.switchOutScale = 1;
-        this.switchOutOpacity = 1;
-        this.switchInStageScale = 0.96;
-        this.switchInStageTx = animPlan.stageInStartTx;
-      }
-      this.switchPanelTx = animPlan.panelStartTx;
-      this.switchPanelTy = animPlan.panelStartTy;
-      this.switchPanelOpacity = animPlan.panelStartOpacity;
-    });
-    try {
-      this.getUIContext().animateTo(animPlan.useSpring ? {
-        curve: HeroTransition.playerCloseCurveFor(),
-        expectedFrameRateRange: Motion.highPriorityFrameRate(),
-        onFinish: () => {
-          Motion.endTransitionPriority('player_switch');
-          this.finishInPlaceSwitchAnim(seq);
-        }
-      } : {
-        duration: animPlan.durationMs,
-        curve: HeroTransition.playerCloseCurveFor(),
-        expectedFrameRateRange: Motion.highPriorityFrameRate(),
-        onFinish: () => {
-          Motion.endTransitionPriority('player_switch');
-          this.finishInPlaceSwitchAnim(seq);
-        }
-      }, () => {
-        this.switchOutTx = animPlan.stageOutEndTx;
-        this.switchOutScale = 0.94;
-        this.switchOutOpacity = 0;
-        this.switchInStageScale = 1;
-        this.switchInStageTx = 0;
-        this.switchPanelTx = 0;
-        this.switchPanelOpacity = 1;
-      });
-    } catch (_e) {
-      Motion.endTransitionPriority('player_switch');
-      this.finishInPlaceSwitchAnim(seq);
+    if (!this.audioOnlyMode && (prevSnap !== null || prevCover !== '')) {
+      if (prevSnap !== null) { this.switchOutSnap = prevSnap; } else { this.switchOutCover = prevCover; }
+      this.switchOutFit = outFit;
+      this.switchOutTx = 0;
+      this.switchOutScale = 1;
+      this.switchOutOpacity = 1;
+      this.switchInStageScale = 0.96;
+      this.switchInStageTx = animPlan.stageInStartTx;
+    } else {
+      releaseSurfaceSnapSafely(prevSnap);
     }
+    this.switchPanelTx = animPlan.panelStartTx;
+    this.switchPanelTy = animPlan.panelStartTy;
+    this.switchPanelOpacity = animPlan.panelStartOpacity;
+    this.sessionScope.schedulePage('switch.animGo', 16, () => {
+      if (seq !== this.inPlaceSwitchSeq || this.pageDisposed || this.popCommitted) { return; }
+      if (onBeforeAnimGo !== undefined) { onBeforeAnimGo(); }
+      try {
+        this.getUIContext().animateTo(animPlan.useSpring ? {
+          curve: HeroTransition.playerCloseCurveFor(),
+          expectedFrameRateRange: Motion.highPriorityFrameRate(),
+          onFinish: () => { Motion.endTransitionPriority('player_switch'); this.finishInPlaceSwitchAnim(seq); }
+        } : {
+          duration: animPlan.durationMs,
+          curve: HeroTransition.playerCloseCurveFor(),
+          expectedFrameRateRange: Motion.highPriorityFrameRate(),
+          onFinish: () => { Motion.endTransitionPriority('player_switch'); this.finishInPlaceSwitchAnim(seq); }
+        }, () => {
+          this.switchOutTx = animPlan.stageOutEndTx;
+          this.switchOutScale = 0.94;
+          this.switchOutOpacity = 0;
+          this.switchInStageScale = 1;
+          this.switchInStageTx = 0;
+          this.switchPanelTx = 0;
+          this.switchPanelOpacity = 1;
+        });
+      } catch (_e) {
+        Motion.endTransitionPriority('player_switch');
+        this.finishInPlaceSwitchAnim(seq);
+      }
+    });
+    return animPlan;
   }
 
   private releaseHeroPopSnap(): void {
     this.heroPopSnapSeq += 1;
     const old: image.PixelMap | null = this.heroPopSnap;
     this.heroPopSnap = null;
-    if (old !== null) {
-      try {
-        void old.release().catch(() => {});
-      } catch (_re) {
-      }
-    }
+    releaseSurfaceSnapSafely(old);
   }
 
   private resetHeroExitState(): void {
     this.clearHeroTimers();
     this.resetInPlaceSwitchAnim();
+    Motion.endTransitionPriority('player_hero_pop');
     this.clearPendingFullscreenTimers();
     this.clearOrientationTransitionTimer();
     this.pendingExitFullscreenOnFgReturn = false;
@@ -4289,57 +4358,13 @@ export struct PlayerPage {
       snapSid !== ''
     );
     if (snapPolicy.shouldCapture && snapSid !== '') {
-      let settled: boolean = false;
-      let timerId: number = -1;
-      const deadlineMs: number = snapPolicy.deadlineMs;
-      const snapPromise: Promise<image.PixelMap | null> = image.createPixelMapFromSurface(snapSid).then(async (pm: image.PixelMap): Promise<image.PixelMap | null> => {
-        if (settled || seq !== this.heroPopSnapSeq || this.pageDisposed) {
-          try {
-            void pm.release().catch(() => {});
-          } catch (_re) {
-          }
-          return null;
-        }
-        // 高分视频帧异步降采样至 <=720px，避免退场首帧同步上传 8~33MB 纹理造成掉帧
-        try {
-          const info: image.ImageInfo = pm.getImageInfoSync();
-          const maxDim: number = Math.max(info.size.width, info.size.height);
-          if (maxDim > 720) {
-            const ratio: number = 720 / maxDim;
-            await pm.scale(ratio, ratio);
-          }
-        } catch (_scErr) {
-        }
-        if (settled || seq !== this.heroPopSnapSeq || this.pageDisposed) {
-          try {
-            void pm.release().catch(() => {});
-          } catch (_re2) {
-          }
-          return null;
-        }
-        return pm;
-      }).catch((): image.PixelMap | null => null);
-
-      const timeoutPromise: Promise<image.PixelMap | null> = new Promise<image.PixelMap | null>((resolve) => {
-        timerId = setTimeout(() => {
-          timerId = -1;
-          resolve(null);
-        }, deadlineMs);
-      });
-
-      const captured: image.PixelMap | null = await Promise.race([snapPromise, timeoutPromise]);
-      settled = true;
-      if (timerId >= 0) {
-        clearTimeout(timerId);
-        timerId = -1;
-      }
+      const captured: image.PixelMap | null = await captureDownscaledSurfaceSnapAsync(
+        snapSid,
+        snapPolicy.deadlineMs,
+        (): boolean => seq === this.heroPopSnapSeq && !this.pageDisposed
+      );
       if (seq !== this.heroPopSnapSeq || this.pageDisposed) {
-        if (captured !== null) {
-          try {
-            void captured.release().catch(() => {});
-          } catch (_re3) {
-          }
-        }
+        releaseSurfaceSnapSafely(captured);
         return;
       }
       this.heroPopSnap = captured;
@@ -4392,10 +4417,14 @@ export struct PlayerPage {
     }
     this.ensurePlayerKeyFocus();
 
-    // Stage 1：独立一帧提交视频详情头，避免与 Surface 挂载挤在同一帧
-    this.sessionScope.schedulePage('hero.postStage1', 32, () => {
+    // Stage 1：独立一帧提交视频详情头并补齐延后的全局播放作用域标记，避免与 Surface 挂载挤在同一帧
+    this.sessionScope.schedulePage('hero.postStage1', 40, () => {
       if (!canProceed()) {
         return;
+      }
+      if (this.deferredOrientScopeForHero) {
+        this.deferredOrientScopeForHero = false;
+        SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
       }
       const deferredDetail: VideoDetailModel | null = this.pendingDetailAfterHero;
       const deferredCid: number = this.pendingDetailCidAfterHero;
@@ -4410,13 +4439,10 @@ export struct PlayerPage {
       }
     });
 
-    // Stage 2：错峰挂载弹幕画布、相关推荐卡片与首段弹幕归并
-    this.sessionScope.schedulePage('hero.postStage2', 86, () => {
+    // Stage 2：独立一帧提交相关推荐卡片，避开弹幕画布 Surface 创建
+    this.sessionScope.schedulePage('hero.postStage2', 120, () => {
       if (!canProceed()) {
         return;
-      }
-      if (!this.heroDanmakuMounted) {
-        this.heroDanmakuMounted = true;
       }
       const deferredRelated: VideoCardItem[] | null = this.pendingRelatedAfterTransition;
       const deferredRelBvid: string = this.pendingRelatedBvidAfterTransition;
@@ -4439,6 +4465,16 @@ export struct PlayerPage {
           }
         }
       }
+    });
+
+    // Stage 3：独立一帧挂载全屏弹幕画布与首段弹幕归并，消除 Canvas Surface 创建与推荐列表同帧卡顿
+    this.sessionScope.schedulePage('hero.postStage3Dm', 210, () => {
+      if (!canProceed()) {
+        return;
+      }
+      if (!this.heroDanmakuMounted) {
+        this.heroDanmakuMounted = true;
+      }
       const deferredDm: DanmakuItem[] | null = this.pendingDanmakuSegAfterTransition;
       const deferredDmCid: number = this.pendingDanmakuCidAfterTransition;
       this.pendingDanmakuSegAfterTransition = null;
@@ -4451,8 +4487,8 @@ export struct PlayerPage {
       }
     });
 
-    // Stage 3：错峰挂载非首屏副面板、释放次要请求与窗口/传感器/PiP 系统 IPC
-    this.sessionScope.schedulePage('hero.postStage3', 150, () => {
+    // Stage 4：错峰挂载非首屏副面板、释放次要请求与窗口/传感器/PiP 系统 IPC
+    this.sessionScope.schedulePage('hero.postStage3', 300, () => {
       if (!canProceed()) {
         return;
       }
@@ -4599,7 +4635,7 @@ export struct PlayerPage {
       this.syncPlayerStatusBarHiddenScope();
     }
     if (!this.pageDisposed && !this.popCommitted && !this.isTransitionAnimationBusy() &&
-      (!this.heroDanmakuMounted || !this.heroPanelPreloadReady ||
+      (!this.heroDanmakuMounted || !this.heroPanelPreloadReady || this.deferredOrientScopeForHero ||
         this.deferredPostPushShownSync || this.pendingDetailAfterHero !== null || this.secondaryDeferredForHero ||
         this.pendingWideGamutAfterHero || this.portraitExpandHost.pendingAutoExpandAfterHero || this.pendingRelatedAfterTransition !== null ||
         this.pendingDanmakuSegAfterTransition !== null || this.deferredPipSyncAfterTransition ||
@@ -4793,8 +4829,10 @@ export struct PlayerPage {
             this.syncPlayerStatusBarHiddenScope();
           }
         });
-        // 避开首帧建树竞争后提前挂载 XComponent，使 AVPlayer.prepare 与 Hero 封面飞行并行（不再串行等待转场结束）
-        this.sessionScope.schedulePage('hero.surfaceMount', handoff.surfaceMountDelayMs, () => {
+        const surfaceMountDelayMs: number = resolveHeroPushEffectiveSurfaceMountDelayMs(
+          handoff.surfaceMountDelayMs, handoff.visualSettleMs, useSpringOpen
+        );
+        this.sessionScope.schedulePage('hero.surfaceMount', surfaceMountDelayMs, () => {
           if (this.pageDisposed || this.popCommitted || this.heroPopFrozen || !this.heroPushRunning) {
             return;
           }
@@ -4860,13 +4898,6 @@ export struct PlayerPage {
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroPageOpacity = 1;
-          });
-          this.getUIContext().animateTo({
-            duration: choreo.overlayRevealDurMs,
-            delay: choreo.overlayRevealDelayMs,
-            curve: Motion.smoothDecelFor(),
-            expectedFrameRateRange: Motion.highPriorityFrameRate()
-          }, () => {
             this.heroOverlayOpacity = 1;
           });
         } catch (_e) {
@@ -5007,7 +5038,6 @@ export struct PlayerPage {
           });
           this.sessionScope.schedulePage('hero.leaveDarkBar', choreo.leaveDarkBarDelayMs, () => {
             if (!this.pageDisposed && this.popCommitted) {
-              SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
               SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
             }
           });
@@ -5055,12 +5085,6 @@ export struct PlayerPage {
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroPageOpacity = 0;
-          });
-          this.getUIContext().animateTo({
-            duration: choreo.overlayExitDurMs,
-            curve: Motion.smoothDecelFor(),
-            expectedFrameRateRange: Motion.highPriorityFrameRate()
-          }, () => {
             this.heroOverlayOpacity = 0;
           });
           if (!toPip && this.heroPopSnap !== null && choreo.snapDissolveDurMs > 0) {
@@ -5172,11 +5196,13 @@ export struct PlayerPage {
 
   private cleanupDeferredHeroPopSideEffects(): void {
     this.releaseHeroPopSnap();
+    Motion.endTransitionPriority('player_hero_pop');
     if (!this.popCommitted || this.playerPopCleanupDone) {
       return;
     }
     this.playerPopCleanupDone = true;
     this.heroPopDeferTeardown = false;
+    this.deferredOrientScopeForHero = false;
     this.cancelPendingFgPipTimers();
     if (this.avCtrl !== null) {
       void this.avCtrl.teardownPiPForExit('player_hero_pop_cleanup');
@@ -5200,21 +5226,27 @@ export struct PlayerPage {
       });
     }
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
-    SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
-    if (!SafeArea.isPlayerOrientationManaged()) {
-      PlayerSessionScope.scheduleDetached(48, () => {
-        HomeRcmdCache.onPlayerRouteExited();
-      });
-    }
-    if (this.isFullscreen) {
-      this.exitFullscreenForPageLeave();
-    } else {
-      void SafeArea.releasePlayerPortraitLock();
-    }
-    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+    const orientTok: string = this.playerOrientToken;
+    const screenTok: string = this.keepScreenOnToken;
+    const wasFs: boolean = this.isFullscreen;
+    PlayerSessionScope.scheduleDetached(32, () => {
+      SafeArea.leavePlayerOrientationScope(orientTok);
+      if (!SafeArea.isPlayerOrientationManaged()) {
+        PlayerSessionScope.scheduleDetached(32, () => {
+          HomeRcmdCache.onPlayerRouteExited();
+        });
+      }
+      if (!wasFs) {
+        void SafeArea.releasePlayerPortraitLock();
+      }
+      SafeArea.leaveKeepScreenOn(screenTok);
+    });
+    if (wasFs) {
+      this.exitFullscreenForPageLeave();
+    }
   }
 
   private onParamPropChange(): void {
@@ -10167,6 +10199,7 @@ export struct PlayerPage {
     const wasFullscreen: boolean = this.isFullscreen;
     this.popCommitted = true;
     this.pageActive = false;
+    Motion.beginTransitionPriority('player_hero_pop', 900);
     this.bgListenState.reset();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     if (wasFullscreen) {
@@ -14944,6 +14977,7 @@ export struct PlayerPage {
       }
       this.colorPlan = this.colorHost.detachForHandoff(handoffCtrl);
       SafeArea.leaveWideGamut(this.wideGamutToken);
+      Motion.beginTransitionPriority('player_hero_pop', 900);
       InAppPipManager.open(payload, handoffCtrl, this.streamBundle, this.isHdrActive, willHeroPip);
       if (customToast !== '') {
         Toast.playerInfo(customToast);
@@ -14960,6 +14994,7 @@ export struct PlayerPage {
       }
     } finally {
       if (!popped) {
+        Motion.endTransitionPriority('player_hero_pop');
         if (willHeroPip) {
           InAppPipManager.revealFromHero();
         }
@@ -15537,13 +15572,13 @@ export struct PlayerPage {
     }
     this.playError = '';
     if (!hasRestoredSnap) {
-      this.danmakus = [];
+      if (shouldResetArrayStateOnSessionSwitch(this.danmakus.length)) { this.danmakus = []; }
       this.dmHitBridge.setItems([]);
       this.loadedDmSegments.clear();
       this.loadingDmSegments.clear();
       this.dmSegFailAt.clear();
       this.resetDanmakuLikeCache();
-      this.sponsorSegments = [];
+      if (shouldResetArrayStateOnSessionSwitch(this.sponsorSegments.length)) { this.sponsorSegments = []; }
       this.activeSponsorSeg = null;
       this.sponsorLoadedKey = '';
       this.sponsorDraftStartSec = -1;
@@ -15559,22 +15594,24 @@ export struct PlayerPage {
         this.portraitSplitRatio = 0;
         this.refreshPanelMetrics(false);
       }
-      this.viewPoints = [];
+      if (shouldResetArrayStateOnSessionSwitch(this.viewPoints.length)) { this.viewPoints = []; }
       this.hasOfficialViewPoints = false;
-      this.chapterRatios = [];
+      if (shouldResetArrayStateOnSessionSwitch(this.chapterRatios.length)) { this.chapterRatios = []; }
       this.activeChapterIdx = -1;
       this.highEnergy = null;
-      this.highEnergyBars = [];
+      if (shouldResetArrayStateOnSessionSwitch(this.highEnergyBars.length)) { this.highEnergyBars = []; }
       this.resetPreviewShotState(false);
       this.onlineTotal = '';
-      this.videoTags = [];
+      if (shouldResetArrayStateOnSessionSwitch(this.videoTags.length)) { this.videoTags = []; }
       this.tagsLoadedBvid = '';
-      this.videoBgmTracks = [];
+      if (shouldResetArrayStateOnSessionSwitch(this.videoBgmTracks.length)) { this.videoBgmTracks = []; }
       this.bgmLoadedCid = 0;
       this.bgmSheetOpen = false;
       this.staffSheetOpen = false;
-      this.staffFollowPendingMids.clear();
-      this.staffFollowPendingRev += 1;
+      if (this.staffFollowPendingMids.size > 0) {
+        this.staffFollowPendingMids.clear();
+        this.staffFollowPendingRev += 1;
+      }
       this.aiSummaryReqSeq++;
       this.aiSummary = null;
       this.aiLoading = false;
@@ -17315,6 +17352,12 @@ export struct PlayerPage {
   }
 
   private restoreCommentHistorySnapshot(entry: PlayerHistoryEntry): boolean {
+    if (this.deferNextCommentHistoryRestore) {
+      this.deferNextCommentHistoryRestore = false;
+      this.pendingHistoryCommentEntry = entry;
+      this.skipNextCommentResetForHistoryPop = entry.commentSnapshot !== null && entry.commentSnapshot !== undefined;
+      return false;
+    }
     const snap: PlayerCommentHistorySnapshot | null | undefined = entry.commentSnapshot;
     const plan: PlayerCommentHistoryRestorePlan = resolvePlayerCommentHistoryRestorePlan(
       snap,
@@ -17447,20 +17490,56 @@ export struct PlayerPage {
   }
 
   private popVideoHistory(forceAutoPlay: boolean = false, keepTab: boolean = false): boolean {
-    if (this.videoHistoryStack.length === 0) {
-      return false;
-    }
+    if (this.popHistorySnapInFlight) { return true; }
+    if (this.videoHistoryStack.length === 0) { return false; }
     const entry: PlayerHistoryEntry | undefined = this.videoHistoryStack.pop();
     this.videoHistoryDepth = this.videoHistoryStack.length;
-    if (entry === undefined) {
-      return false;
+    if (entry === undefined) { return false; }
+    const prevCoverForAnim: string = this.resolvedStageCover();
+    const prevOutFit: ImageFit = this.stageCoverFit();
+    const prevVidW: number = this.videoW;
+    const prevVidH: number = this.videoH;
+    const prevStageW: number = this.effectiveStageW();
+    const prevStageH: number = this.effectiveStageH();
+    const prevSnapSid: string = this.activeDisplaySurfaceIdForSnap();
+    const reduceMotionNow: boolean = PrefsStore.settings().reduceMotion;
+    if (!entry.isBangumi && entry.preferOffline !== true &&
+      (entry.localFilePath === undefined || entry.localFilePath === '') && entry.bvid !== '') {
+      PlayPreloadCache.warmVideo(entry.bvid, entry.cid, this.resolvePreferredSessionQuality(), false);
     }
+    if (shouldCaptureInPlaceSwitchLiveSnap(this.firstFrameReady, this.audioOnlyMode, prevSnapSid !== '', reduceMotionNow)) {
+      this.popHistorySnapInFlight = true;
+      void this.captureSwitchOutLiveSnapAsync(prevSnapSid, IN_PLACE_SWITCH_SNAP_DEADLINE_MS).then((captured: image.PixelMap | null) => {
+        this.popHistorySnapInFlight = false;
+        if (this.pageDisposed || this.popCommitted) {
+          releaseSurfaceSnapSafely(captured);
+          return;
+        }
+        const snapFit: ImageFit = captured !== null
+          ? resolveInPlaceSwitchOutSnapFit(prevVidW, prevVidH, prevStageW, prevStageH, prevOutFit)
+          : prevOutFit;
+        this.commitPopVideoHistoryEntry(entry, forceAutoPlay, keepTab, prevCoverForAnim, snapFit, captured);
+      });
+      return true;
+    }
+    this.commitPopVideoHistoryEntry(entry, forceAutoPlay, keepTab, prevCoverForAnim, prevOutFit, null);
+    return true;
+  }
+
+  private commitPopVideoHistoryEntry(
+    entry: PlayerHistoryEntry,
+    forceAutoPlay: boolean,
+    keepTab: boolean,
+    prevCoverForAnim: string,
+    prevOutFit: ImageFit,
+    prevLiveSnap: image.PixelMap | null
+  ): void {
     if (this.playedVideoHistory.length > 0 &&
       entry.bvid !== '' &&
       this.playedVideoHistory[this.playedVideoHistory.length - 1].bvid === entry.bvid) {
       this.playedVideoHistory.pop();
     }
-    const prevCoverForAnim: string = this.resolvedStageCover();
+    this.pendingHistoryCommentEntry = null;
     this.persistCurrentProgressNow(true);
     this.completedProgressKey = '';
     this.pendingExitFullscreenOnFgReturn = false;
@@ -17518,9 +17597,12 @@ export struct PlayerPage {
     this.coinSheetOpen = false;
     this.actionBarSheetOpen = false;
     this.staffSheetOpen = false;
-    this.staffFollowPendingMids.clear();
-    this.staffFollowPendingRev += 1;
-    this.descExpanded = PrefsStore.settings().defaultExpandDesc;
+    if (this.staffFollowPendingMids.size > 0) {
+      this.staffFollowPendingMids.clear();
+      this.staffFollowPendingRev += 1;
+    }
+    const cfgPop: AppSettings = PrefsStore.settings();
+    this.descExpanded = cfgPop.defaultExpandDesc;
     this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
     this.introChaptersExpanded = resolveInitialIntroChaptersExpanded(this.playerIntroCollapseChapters);
     this.detail = buildStubDetailForHistory(entry);
@@ -17541,15 +17623,15 @@ export struct PlayerPage {
     this.durationMs = entry.duration > 0 ? entry.duration * 1000 : 0;
     this.applySessionPos(entry.resumeMs > 0 ? entry.resumeMs : 0, true);
     this.applyControlsVisibilityForSessionStart(
-      PrefsStore.settings(),
-      false,
-      false,
-      forceAutoPlay,
-      false,
-      entry.isBangumi && (entry.seasonId > 0 || entry.epId > 0)
+      cfgPop, false, false, forceAutoPlay, false, entry.isBangumi && (entry.seasonId > 0 || entry.epId > 0)
     );
     this.sessionForceShowAiTab = false;
-    this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), entry.isBangumi);
+    const nextPopTabs: SegmentOption[] = buildPlayerPanelTabs(cfgPop, entry.isBangumi);
+    let popTabsChanged: boolean = nextPopTabs.length !== this.panelTabs.length;
+    for (let i = 0; !popTabsChanged && i < nextPopTabs.length; i++) {
+      if (nextPopTabs[i].id !== this.panelTabs[i].id) { popTabsChanged = true; }
+    }
+    if (popTabsChanged) { this.panelTabs = nextPopTabs; }
 
     const hasRestoredRelated: boolean = entry.relatedSnapshot.length > 0;
     const restoreIntroY: number = resolveHistoryScrollRestoreY(
@@ -17576,6 +17658,14 @@ export struct PlayerPage {
       this.restoredRelatedBvid = '';
     }
 
+    const hasSubSnap: boolean = entry.commentSnapshot !== null &&
+      entry.commentSnapshot !== undefined &&
+      entry.commentSnapshot.subReply !== null &&
+      entry.commentSnapshot.subReply !== undefined;
+    const targetTabAfterPop: string = keepTab ? this.activeTab : entry.activeTab;
+    this.deferNextCommentHistoryRestore = shouldDeferCommentRestoreForInPlaceSwitch(
+      targetTabAfterPop, this.isBottomDualColumnPanel(), hasSubSnap, cfgPop.reduceMotion
+    );
     const reopenHistorySubSheet: boolean = this.restoreCommentHistorySnapshot(entry);
 
     if (!keepTab) {
@@ -17605,9 +17695,17 @@ export struct PlayerPage {
       this.relatedTabScrollOffsetY = restoreRelatedY;
     }
 
-    // 启动纯 GPU 返回过渡动画使 isTransitionAnimationBusy=true，再延后 1 帧加载上一视频流与评论，
-    // 避开 loadVideoSessionImpl 同步前缀 35+ @State 突变与离线文件探测阻塞返回动画第 0 帧
-    this.startBackVideoSwitchAnim(prevCoverForAnim);
+    const applyRestoredScrollNow = (): void => {
+      if (restoreIntroY > 0) {
+        try { this.introScroller.scrollTo({ xOffset: 0, yOffset: restoreIntroY, animation: false }); } catch (_e) {}
+      }
+      if (restoreRelatedY > 0) {
+        try { this.relatedTabScroller.scrollTo({ xOffset: 0, yOffset: restoreRelatedY, animation: false }); } catch (_e) {}
+      }
+    };
+    const animPlan: PlayerInPlaceSwitchAnimPlan | null = this.startBackVideoSwitchAnim(
+      prevCoverForAnim, prevOutFit, prevLiveSnap, applyRestoredScrollNow
+    );
     const launchHistorySession = (): void => {
       if (this.pageDisposed || this.popCommitted) {
         return;
@@ -17618,7 +17716,6 @@ export struct PlayerPage {
         void this.loadVideoSession(entry.bvid, entry.cid, entry.aid, false, forceAutoPlay, entry.resumeMs);
       }
 
-      // 在新 videoSessionSeq 建立后的下一帧恢复浏览滚动位置（避免被 loadVideoSession 内的 nextSession 取消）
       const expectedSeqAfterPop: number = this.videoSessionSeq;
       if (restoreIntroY > 0 || restoreRelatedY > 0) {
         this.sessionScope.scheduleSession('session.restoreScroll', 16, () => {
@@ -17627,13 +17724,19 @@ export struct PlayerPage {
           }
           if (restoreIntroY > 0) {
             try {
-              this.introScroller.scrollTo({ xOffset: 0, yOffset: restoreIntroY, animation: false });
+              const curIntroY: number = this.introScroller.currentOffset().yOffset;
+              if (Math.abs(curIntroY - restoreIntroY) > 16) {
+                this.introScroller.scrollTo({ xOffset: 0, yOffset: restoreIntroY, animation: false });
+              }
             } catch (_e) {
             }
           }
           if (restoreRelatedY > 0) {
             try {
-              this.relatedTabScroller.scrollTo({ xOffset: 0, yOffset: restoreRelatedY, animation: false });
+              const curRelY: number = this.relatedTabScroller.currentOffset().yOffset;
+              if (Math.abs(curRelY - restoreRelatedY) > 16) {
+                this.relatedTabScroller.scrollTo({ xOffset: 0, yOffset: restoreRelatedY, animation: false });
+              }
             } catch (_e) {
             }
           }
@@ -17654,12 +17757,14 @@ export struct PlayerPage {
         });
       }
     };
-    if (shouldDeferSessionLoadForInPlaceSwitch(this.inPlaceSwitchRunning, PrefsStore.settings().reduceMotion)) {
-      this.sessionScope.schedulePage('switch.deferredSession', IN_PLACE_SWITCH_SESSION_DEFER_MS, launchHistorySession);
+    if (shouldDeferSessionLoadForInPlaceSwitch(this.inPlaceSwitchRunning, cfgPop.reduceMotion)) {
+      const bindDelayMs: number = animPlan !== null
+        ? resolveInPlaceSwitchSessionBindDelayMs(animPlan.visualSettleMs, cfgPop.reduceMotion)
+        : IN_PLACE_SWITCH_SESSION_DEFER_MS;
+      this.sessionScope.schedulePage('switch.deferredSession', bindDelayMs, launchHistorySession);
     } else {
       launchHistorySession();
     }
-    return true;
   }
 
   private switchToBangumiInPlace(link: ParsedBiliLink, titleHint: string): boolean {
@@ -17925,7 +18030,9 @@ export struct PlayerPage {
       return;
     }
     this.clearAutoNextBanner();
+    this.pendingHistoryCommentEntry = null;
     const prevCoverForAnim: string = this.resolvedStageCover();
+    const prevOutFitForSwitch: ImageFit = this.stageCoverFit();
     const switchSnap: HeroSourceSnapshot | null = HeroTransition.consumePendingPlayerSource(
       HeroTransition.playerMatchKey(targetBvid, 0, 0, 0)
     );
@@ -17995,8 +18102,10 @@ export struct PlayerPage {
     this.coinSheetOpen = false;
     this.actionBarSheetOpen = false;
     this.staffSheetOpen = false;
-    this.staffFollowPendingMids.clear();
-    this.staffFollowPendingRev += 1;
+    if (this.staffFollowPendingMids.size > 0) {
+      this.staffFollowPendingMids.clear();
+      this.staffFollowPendingRev += 1;
+    }
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
     this.introChaptersExpanded = resolveInitialIntroChaptersExpanded(this.playerIntroCollapseChapters);
@@ -18040,21 +18149,30 @@ export struct PlayerPage {
     if (!keepTab) {
       this.selectPanelTab('intro', false);
     }
+    let fwdPlan: PlayerInPlaceSwitchAnimPlan | null = null;
     if (!skipSwitchAnim) {
-      this.startForwardVideoSwitchAnim(prevCoverForAnim, item.cover, switchSnap);
+      fwdPlan = this.startForwardVideoSwitchAnim(prevCoverForAnim, item.cover, switchSnap, prevOutFitForSwitch, null);
     } else {
       this.resetInPlaceSwitchAnim();
     }
-    void this.loadVideoSession(
-      targetBvid,
-      item.cid,
-      item.aid,
-      false,
-      forceAutoPlay,
-      overrideResumeMs,
-      overridePageIndex,
-      suppressAutoPlay
-    );
+    const launchSwitchSession = (): void => {
+      if (this.pageDisposed || this.popCommitted) { return; }
+      void this.loadVideoSession(
+        targetBvid, item.cid, item.aid, false, forceAutoPlay, overrideResumeMs, overridePageIndex, suppressAutoPlay
+      );
+    };
+    const cfgSwitch: AppSettings = PrefsStore.settings();
+    if (!this.sessionPreferOffline && targetBvid !== '') {
+      PlayPreloadCache.warmVideo(targetBvid, item.cid, this.currentQuality, false);
+    }
+    if (!skipSwitchAnim && shouldDeferSessionLoadForInPlaceSwitch(this.inPlaceSwitchRunning, cfgSwitch.reduceMotion)) {
+      const bindDelayMs: number = fwdPlan !== null
+        ? resolveInPlaceSwitchSessionBindDelayMs(fwdPlan.visualSettleMs, cfgSwitch.reduceMotion)
+        : IN_PLACE_SWITCH_SESSION_DEFER_MS;
+      this.sessionScope.schedulePage('switch.deferredSession', bindDelayMs, launchSwitchSession);
+    } else {
+      launchSwitchSession();
+    }
   }
 
   private switchPart(part: VideoPagePart, forceAutoPlay: boolean = false): void {
@@ -19653,6 +19771,7 @@ export struct PlayerPage {
     const willHeroCard: boolean = this.canHeroPopToCard();
     this.heroPopDeferTeardown = true;
     this.playerPopCleanupDone = false;
+    Motion.beginTransitionPriority('player_hero_pop', 900);
     if (this.avCtrl !== null && !this.avCtrl.isDisposed()) {
       // 退场首帧仅 0ms 静音停播，将后台长时任务销毁与窗口 IPC 延后至退场落定后，避免阻塞一镜到底或右滑退场启动
       this.avCtrl.silenceAndPauseNow(true, true, true);
@@ -26842,6 +26961,16 @@ export struct PlayerPage {
               .hitTestBehavior(HitTestMode.None)
           }
 
+          // 页内切视频/返回上一视频期间以不透明黑幕承托舞台，杜绝离场/入场位移缩放时底层旧 XComponent 透出闪屏
+          if (((!this.firstFrameReady && !this.heroPopFrozen) || this.switchOutSnap !== null || this.switchOutCover !== '') && !this.audioOnlyMode) {
+            Row()
+              .width('100%')
+              .height('100%')
+              .backgroundColor('#000000')
+              .opacity((this.switchOutSnap === null && this.switchOutCover === '' && this.shouldHideStageCoverForFlyer()) ? 0 : 1)
+              .hitTestBehavior(HitTestMode.None)
+          }
+
           // 首帧前封面占位，以及一镜到底退场冻结时作为无缝底图（独立飞行层在途时保活预解码并隐去底层封面，杜绝背景双影与闪黑）
           if ((!this.firstFrameReady || this.heroPopFrozen) && !this.audioOnlyMode) {
             Image(this.resolvedStageCover())
@@ -26866,8 +26995,19 @@ export struct PlayerPage {
               })
           }
 
-          // 播放页内切换视频/返回上一视频时的离场封面层（纯 GPU 平滑滑出 + 同步解码防闪黑）
-          if (this.switchOutCover !== '' && !this.audioOnlyMode) {
+          // 播放页内切换视频/返回上一视频时的离场实播帧或封面层（优先滑出实播快照消除实播->静态封面硬切跳变）
+          if (this.switchOutSnap !== null && !this.audioOnlyMode) {
+            Image(this.switchOutSnap)
+              .width('100%')
+              .height('100%')
+              .objectFit(this.switchOutFit)
+              .syncLoad(true)
+              .backgroundColor('#000000')
+              .scale({ x: this.switchOutScale * (this.videoMirrored ? -1 : 1), y: this.switchOutScale })
+              .translate({ x: this.switchOutTx, y: 0 })
+              .opacity(this.switchOutOpacity)
+              .hitTestBehavior(HitTestMode.None)
+          } else if (this.switchOutCover !== '' && !this.audioOnlyMode) {
             Image(this.switchOutCover)
               .width('100%')
               .height('100%')
@@ -30606,6 +30746,7 @@ export struct PlayerPage {
       this.pageActive = false;
       this.cancelPendingFgPipTimers();
       const willHeroCard: boolean = this.canHeroPopToCard();
+      Motion.beginTransitionPriority('player_hero_pop', 900);
       if (willHeroCard || hadPushInFlight) {
         this.commitPopWithHeroPrep(hadPushInFlight, () => {
           this.stack.pop();

@@ -25,6 +25,26 @@ export const GLASS_TOAST_CONTAINER_HEIGHT_VP: number = 84;
 export const GLASS_TOAST_SIDE_RAIL_BOTTOM_PAD_VP: number = 28;
 export const GLASS_TOAST_DOCK_BOTTOM_PAD_VP: number = 96;
 export const GLASS_TOAST_KEYBOARD_CLEARANCE_VP: number = 24;
+/** 导航/一镜到底转场窗口内延后冷创建顶层 Toast 子窗的最大等待上限（ms），杜绝转场中段 setUIContent 冻结主线程 */
+export const GLASS_TOAST_TRANSITION_DEFER_MAX_MS: number = 900;
+/** 转场落定后错峰让出 48ms，避开同帧 NavDestination.aboutToDisappear 与 XComponent 销毁竞争 */
+export const GLASS_TOAST_POST_SETTLE_YIELD_MS: number = 48;
+
+/**
+ * 判定冷启动顶层 Toast 子窗（createSubWindow + setUIContent）是否应等待当前转场落稳后再弹出：
+ * - 若当前尚无已存活子窗，且导航/一镜到底高优动画正在进行（例如返回首页自动切后台听视频瞬间弹出提示），
+ *   等待动画落位再创建子窗可消除 ~180ms 的子窗前端创建卡顿，同时让提示在首页落定后完整展示。
+ */
+export function shouldDeferGlassToastSubWindowForTransition(
+  transitionPriorityActive: boolean,
+  navTransitionInFlight: boolean,
+  hasActiveSubWindow: boolean
+): boolean {
+  if (hasActiveSubWindow) {
+    return false;
+  }
+  return transitionPriorityActive || navTransitionInFlight;
+}
 
 export type GlassToastOverlayPhase =
   | 'closed'

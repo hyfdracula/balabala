@@ -19,6 +19,15 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  detectLiveStreamProtocol,
+  isLiveKnownDegradedHost,
+  isLiveRedirectGotchaHost,
+  resolveLiveHostTier,
+  resolveLivePlaybackStrategy,
+  resolveLivePrepareWatchdogMs,
+  shouldDeferLiveSecondaryWork
+} from '../entry/src/main/ets/core/player/LiveStreamStrategyRules.ets';
+import {
   BG_OFFLINE_DOWNLOAD_DEFAULT,
   buildOfflineDownloadLiveViewPayload,
   computeOverallOfflineDownloadProgress,
@@ -1183,7 +1192,9 @@ import {
 import {
   GLASS_TOAST_DEFAULT_DURATION_MS,
   GLASS_TOAST_KEYBOARD_CLEARANCE_VP,
+  GLASS_TOAST_POST_SETTLE_YIELD_MS,
   GLASS_TOAST_SUBWINDOW_ZLEVEL,
+  GLASS_TOAST_TRANSITION_DEFER_MAX_MS,
   createGlassToastOverlayState,
   normalizeGlassToastDurationMs,
   onGlassToastCloseFinished,
@@ -1194,7 +1205,8 @@ import {
   onGlassToastRequest,
   resetGlassToastOverlayState,
   resolveGlassToastBottomOffsetVp,
-  resolveGlassToastExitSettleMs
+  resolveGlassToastExitSettleMs,
+  shouldDeferGlassToastSubWindowForTransition
 } from '../entry/src/main/ets/common/GlassToastPolicy.ets';
 import {
   DOCK_ACTIVE_BG_DEFAULT,
@@ -1714,20 +1726,28 @@ import {
   parseBatchRelationsData
 } from '../entry/src/main/ets/common/FollowedUpLabel.ets';
 import {
+  PULL_REFRESH_CARD_GAP_VP,
   PULL_REFRESH_DRAG_MAX_OPACITY,
   PULL_REFRESH_FADE_END_VP,
   PULL_REFRESH_FADE_START_VP,
+  PULL_REFRESH_HOME_COLUMN_SPACE_VP,
+  PULL_REFRESH_INDICATOR_MIN_SPACER_VP,
   PULL_REFRESH_INDICATOR_SIZE_VP,
   PULL_REFRESH_MAX_SCALE,
   PULL_REFRESH_MIN_SCALE,
+  PULL_REFRESH_OVERLAY_BOX_ABOVE_CARD_VP,
   PULL_REFRESH_STATUS_DONE,
   PULL_REFRESH_STATUS_DRAG,
   PULL_REFRESH_STATUS_INACTIVE,
   PULL_REFRESH_STATUS_OVER_DRAG,
   PULL_REFRESH_STATUS_REFRESH,
   PULL_REFRESH_TRIGGER_OFFSET_VP,
+  canRenderPullRefreshInScrollSpacer,
   computeCardAttachedIndicatorBounds,
+  computeOverlayIndicatorBounds,
+  computeOverlayIndicatorBoxTopVp,
   normalizePullRefreshOffsetVp,
+  resolveOverlayPullRefreshOffsetVp,
   resolvePullRefreshVisualState,
   shouldDispatchPullRefreshOffset
 } from '../entry/src/main/ets/common/PullRefreshIndicatorPolicy.ets';
@@ -2376,13 +2396,16 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
 import {
   resolveHeroPopSurfaceSnapPolicy,
+  resolveHeroPushEffectiveSurfaceMountDelayMs,
   resolvePlayerHeroCurveParams,
   resolvePlayerHeroFlyerBg,
   resolvePlayerHeroFlyerPlan,
   resolvePlayerHeroPopChoreography,
   resolvePlayerHeroPopSnapFit,
   resolvePlayerHeroPushChoreography,
+  shouldDeferAvPlayerCreateOnHeroPush,
   shouldDeferPlayerPopSideEffects,
+  shouldDeferPlayerScopeEntryDuringHeroPush,
   shouldRenderStagePopSnapOverlay,
   shouldSyncLoadHeroCover
 } from '../entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets';
@@ -3084,11 +3107,16 @@ import {
   OFFSCREEN_COMMENT_DEFER_MS,
   resolveCommentAvatarPrefetchLimit,
   resolveCommentListCachedCount,
+  resolveInPlaceSwitchOutSnapFit,
+  resolveInPlaceSwitchSessionBindDelayMs,
   resolvePlayerInPlaceSwitchAnimPlan,
   shouldAllowZeroOffsetPrewarm,
   shouldCancelOrphanDashSession,
+  shouldCaptureInPlaceSwitchLiveSnap,
+  shouldDeferCommentRestoreForInPlaceSwitch,
   shouldDeferOffscreenCommentLoad,
   shouldDeferSessionLoadForInPlaceSwitch,
+  shouldResetArrayStateOnSessionSwitch,
   VISIBLE_COMMENT_AVATAR_PREFETCH_LIMIT
 } from '../entry/src/main/ets/feature/player/PlayerHistorySwitchPolicy.ets';
 import {
@@ -3815,13 +3843,22 @@ import {
   shouldShowCommentFoldToggle
 } from '../entry/src/main/ets/core/comment/CommentFoldPolicy.ets';
 import {
+  HOME_WINDOW_SYNC_MIN_DELTA_VP,
+  PREFS_FLUSH_BUSY_DEFER_MS,
+  PREFS_FLUSH_MAX_BUSY_DEFERS,
+  TOUCH_PREWARM_CONFIRM_DELAY_MS,
   resolveCommentThumbSourceSize,
   resolveDynamicMediaSourceSize,
   resolveFeedCoverSourceSize,
+  resolveHomeWindowOverscanVp,
   resolveRichTextRenderMode,
+  shouldArmTouchPrewarmOnDown,
   shouldAttachRichTextEditMenu,
   shouldDeferHomeSnapshotDuringScroll,
+  shouldDeferPrefsFlushForBusyUi,
+  shouldFlushTouchPrewarmOnUp,
   shouldNotifyPlayerIntroScroll,
+  shouldRunHomeWindowSyncOnScroll,
   stepDynamicWindowGradually
 } from '../entry/src/main/ets/common/ScrollPerfRules.ets';
 import {
@@ -3860,6 +3897,27 @@ import {
   parseSemverTriplet,
   resolveEffectiveCatalogVersion
 } from '../entry/src/main/ets/feature/settings/SettingsNewBadgeCatalog.ets';
+import {
+  buildBiliExternalOpenUri,
+  buildQrExportFileName,
+  classifyExternalOpenFailureMessage,
+  classifyExternalOpenSuccess,
+  computeQrRemainingSec,
+  computeQrRenderBox,
+  extractQrAuthUrlFromBrowserScheme,
+  formatQrCountdownLabel,
+  isBiliQrAuthEndpointUrl,
+  isSafeBiliQrAuthUrl,
+  isSelfBundleMatch,
+  QR_EXT_OPEN_CORRELATION_WINDOW_MS,
+  QR_LOGIN_EXPORT_QUIET_PX,
+  QR_LOGIN_EXPORT_SIZE_PX,
+  QR_LOGIN_TTL_SEC,
+  shouldBlockQrAction,
+  shouldPollQrNow,
+  shouldShowQrCopyUrlBar,
+  shouldTriggerQrSelfRedirectFallback
+} from '../entry/src/main/ets/feature/mine/LoginQrAssistRules.ets';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -34557,7 +34615,7 @@ describe('Suite 173: HDR Video Playback GPU Optimization, HWC Opaque Surface Har
     assert.equal(pipSrc.includes('shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode)'), true);
 
     assert.equal(playerSrc.includes('if (this.heroDanmakuMounted && this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive())'), true);
-    assert.equal(liveSrc.includes('if (this.danmakuOn && !this.audioOnlyMode) {'), true);
+    assert.equal(liveSrc.includes('if (this.liveDanmakuMounted && this.danmakuOn && !this.audioOnlyMode) {'), true);
     assert.equal(dmOverlaySrc.includes('shouldRunDanmakuDisplaySync('), true);
     assert.equal(dmOverlaySrc.includes('private syncRunning: boolean = false;'), true);
 
@@ -45134,7 +45192,7 @@ describe('Suite 228: Floating-TopBar Card-Attached Pull-to-Refresh Indicator Acr
 
     assert.equal(widgetSrc.includes('content.dispose()'), true);
     assert.equal(widgetSrc.includes('this.controller.attach('), true);
-    assert.equal(widgetSrc.includes('this.controller.detach()'), true);
+    assert.equal(widgetSrc.includes('this.controller.detach('), true);
     assert.equal(widgetSrc.includes('StorageKeys.THEME_PALETTE'), true);
     assert.equal(widgetSrc.includes('.color(this.pal.accent)'), true);
     assert.equal(/\bTokens\.accent\b/.test(widgetSrc), false, 'FloatingRefreshIndicator must read reactive this.pal.accent');
@@ -72416,6 +72474,772 @@ describe('Suite 383: Cross-Issue Synthesis & Sibling Elevation Regression (#767 
       'entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets',
       'entry/src/main/ets/feature/settings/SettingsWidgets.ets',
       'entry/src/main/ets/feature/story/StoryBgListenController.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/pages/Index.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of batchFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 384: Unified Pull-Refresh Overlay Alignment across MessagesPage & DynamicUpFeedPane (#765)
+// ============================================================================
+describe('Suite 384: Unified Pull-Refresh Overlay Alignment across MessagesPage & DynamicUpFeedPane (#765)', () => {
+  it('detects when Scroll topPad is too shallow for in-Scroll spacer and dispatches continuous offsets in overlay mode', () => {
+    assert.equal(PULL_REFRESH_INDICATOR_MIN_SPACER_VP, 38);
+    assert.equal(PULL_REFRESH_CARD_GAP_VP, 14);
+    assert.equal(PULL_REFRESH_OVERLAY_BOX_ABOVE_CARD_VP, 48);
+
+    assert.equal(canRenderPullRefreshInScrollSpacer(6), false);
+    assert.equal(canRenderPullRefreshInScrollSpacer(37.5), false);
+    assert.equal(canRenderPullRefreshInScrollSpacer(0), false);
+    assert.equal(canRenderPullRefreshInScrollSpacer(-4), false);
+    assert.equal(canRenderPullRefreshInScrollSpacer(Number.NaN), false);
+    assert.equal(canRenderPullRefreshInScrollSpacer(38), true);
+    assert.equal(canRenderPullRefreshInScrollSpacer(56), true);
+    assert.equal(canRenderPullRefreshInScrollSpacer(96), true);
+
+    assert.equal(shouldDispatchPullRefreshOffset(70, 95, PULL_REFRESH_TRIGGER_OFFSET_VP, false), false);
+    assert.equal(shouldDispatchPullRefreshOffset(70, 95, PULL_REFRESH_TRIGGER_OFFSET_VP, true), true);
+    assert.equal(shouldDispatchPullRefreshOffset(95, 95.2, PULL_REFRESH_TRIGGER_OFFSET_VP, true), false);
+    assert.equal(shouldDispatchPullRefreshOffset(95, 140, PULL_REFRESH_TRIGGER_OFFSET_VP, true), true);
+    assert.equal(shouldDispatchPullRefreshOffset(140, 64, PULL_REFRESH_TRIGGER_OFFSET_VP, true), true);
+
+    assert.equal(resolveOverlayPullRefreshOffsetVp(0, PULL_REFRESH_STATUS_INACTIVE, false), 0);
+    assert.equal(resolveOverlayPullRefreshOffsetVp(22, PULL_REFRESH_STATUS_DRAG, false), 22);
+    assert.equal(resolveOverlayPullRefreshOffsetVp(110, PULL_REFRESH_STATUS_OVER_DRAG, false), 110);
+    assert.equal(resolveOverlayPullRefreshOffsetVp(64, PULL_REFRESH_STATUS_REFRESH, true), 64);
+    assert.equal(resolveOverlayPullRefreshOffsetVp(0, PULL_REFRESH_STATUS_REFRESH, true), PULL_REFRESH_TRIGGER_OFFSET_VP);
+    assert.equal(resolveOverlayPullRefreshOffsetVp(0, PULL_REFRESH_STATUS_INACTIVE, true), PULL_REFRESH_TRIGGER_OFFSET_VP);
+    assert.equal(resolveOverlayPullRefreshOffsetVp(0, PULL_REFRESH_STATUS_DONE, false), 0);
+    assert.equal(resolveOverlayPullRefreshOffsetVp(18, PULL_REFRESH_STATUS_DONE, false), 18);
+  });
+
+  it('aligns MessagesPage & DynamicUpFeedPane overlay geometry bit-for-bit with Home card-attached bounds', () => {
+    for (const sample of [
+      { topPad: 96, barBottom: 88, pull: 32 },
+      { topPad: 96, barBottom: 88, pull: 64 },
+      { topPad: 96, barBottom: 88, pull: 140 },
+      { topPad: 134, barBottom: 126, pull: 64 },
+      { topPad: 56, barBottom: 48, pull: 64 }
+    ]) {
+      const home = computeCardAttachedIndicatorBounds(
+        sample.topPad,
+        sample.barBottom,
+        sample.pull,
+        PULL_REFRESH_HOME_COLUMN_SPACE_VP
+      );
+      const overlay = computeOverlayIndicatorBounds(
+        sample.topPad + PULL_REFRESH_HOME_COLUMN_SPACE_VP,
+        sample.barBottom,
+        sample.pull
+      );
+      assert.deepEqual(overlay, home);
+    }
+
+    const msgHover = computeOverlayIndicatorBounds(142, 130, PULL_REFRESH_TRIGGER_OFFSET_VP);
+    assert.equal(msgHover.gapToCardVp, PULL_REFRESH_CARD_GAP_VP);
+    assert.equal(msgHover.clearanceBelowTopBarVp, 30);
+    assert.equal(msgHover.indicatorBottomVp - msgHover.indicatorTopVp, PULL_REFRESH_INDICATOR_SIZE_VP);
+
+    const msgDeep = computeOverlayIndicatorBounds(142, 130, 140);
+    assert.equal(msgDeep.gapToCardVp, PULL_REFRESH_CARD_GAP_VP);
+    assert.equal(msgDeep.indicatorTopVp - msgHover.indicatorTopVp, 76);
+    assert.equal(msgDeep.cardTopVp - msgHover.cardTopVp, 76);
+
+    const msgZeroInset = computeOverlayIndicatorBounds(102, 90, PULL_REFRESH_TRIGGER_OFFSET_VP);
+    assert.equal(msgZeroInset.gapToCardVp, PULL_REFRESH_CARD_GAP_VP);
+    assert.equal(msgZeroInset.clearanceBelowTopBarVp, 30);
+
+    assert.equal(computeOverlayIndicatorBoxTopVp(16, 0), -32);
+    const dynMid = computeOverlayIndicatorBounds(16, 0, PULL_REFRESH_FADE_END_VP);
+    assert.equal(dynMid.gapToCardVp, PULL_REFRESH_CARD_GAP_VP);
+    assert.equal(dynMid.clearanceBelowTopBarVp, 4);
+
+    const dynHover = computeOverlayIndicatorBounds(16, 0, PULL_REFRESH_TRIGGER_OFFSET_VP);
+    assert.equal(dynHover.gapToCardVp, PULL_REFRESH_CARD_GAP_VP);
+    assert.equal(dynHover.clearanceBelowTopBarVp, 34);
+
+    const dynDeep = computeOverlayIndicatorBounds(16, 0, 140);
+    assert.equal(dynDeep.gapToCardVp, PULL_REFRESH_CARD_GAP_VP);
+    assert.equal(dynDeep.indicatorTopVp - dynHover.indicatorTopVp, 76);
+  });
+
+  it('eliminates bare Refresh sites repo-wide and wires FloatingRefreshOverlay cleanly on MessagesPage & DynamicUpFeedPane (#765)', () => {
+    const widgetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/FloatingRefreshIndicator.ets'), 'utf8');
+    const msgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MessagesPage.ets'), 'utf8');
+    const dynPaneSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets'), 'utf8');
+
+    assert.equal(widgetSrc.includes('export struct FloatingRefreshOverlay'), true);
+    assert.equal(widgetSrc.includes('this.controller.detach(this.attachToken);'), true);
+    assert.equal(widgetSrc.includes('trackBeyondTrigger: boolean = false'), true);
+    assert.equal(widgetSrc.includes('HitTestMode.None'), true);
+    assert.equal(/\bTokens\.accent\b/.test(widgetSrc), false);
+
+    assert.equal(dynPaneSrc.includes('canRenderPullRefreshInScrollSpacer(this.contentTopPadVp())'), true);
+    assert.equal(dynPaneSrc.includes('FloatingRefreshOverlay({'), true);
+    assert.equal(dynPaneSrc.includes('firstCardRestTopVp: this.contentTopPadVp() + PULL_REFRESH_HOME_COLUMN_SPACE_VP'), true);
+
+    for (const tabKey of ['whisper', 'reply', 'at', 'like']) {
+      assert.equal(msgSrc.includes(`indicatorId: 'messages_pull_refresh_${tabKey}'`), true, `missing messages_pull_refresh_${tabKey}`);
+    }
+    assert.equal(msgSrc.includes('this.hiddenRefreshWhisper = createHiddenRefreshContent(uiCtx);'), true);
+    assert.equal(msgSrc.includes('this.hiddenRefreshReply = createHiddenRefreshContent(uiCtx);'), true);
+    assert.equal(msgSrc.includes('this.hiddenRefreshAt = createHiddenRefreshContent(uiCtx);'), true);
+    assert.equal(msgSrc.includes('this.hiddenRefreshLike = createHiddenRefreshContent(uiCtx);'), true);
+    assert.equal(msgSrc.includes('disposeHiddenRefreshContent(this.hiddenRefreshWhisper);'), true);
+    assert.equal(msgSrc.includes('disposeHiddenRefreshContent(this.hiddenRefreshReply);'), true);
+    assert.equal(msgSrc.includes('disposeHiddenRefreshContent(this.hiddenRefreshAt);'), true);
+    assert.equal(msgSrc.includes('disposeHiddenRefreshContent(this.hiddenRefreshLike);'), true);
+
+    const walkEts = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          out.push(...walkEts(full));
+        } else if (ent.isFile() && ent.name.endsWith('.ets')) {
+          out.push(full);
+        }
+      }
+      return out;
+    };
+    const bareRefreshHits: string[] = [];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const file of walkEts(path.join(REPO_ROOT, 'entry/src/main/ets'))) {
+      const text = fs.readFileSync(file, 'utf8');
+      const matches = text.match(/\bRefresh\s*\(\{[^}]*\}\)/g) ?? [];
+      for (const m of matches) {
+        if (!m.includes('refreshingContent:')) {
+          bareRefreshHits.push(path.relative(REPO_ROOT, file) + ': ' + m);
+        }
+      }
+    }
+    assert.deepEqual(bareRefreshHits, [], 'Every Refresh() site must unify via hiddenRefreshContent + FloatingRefreshIndicator');
+    assert.equal(emojiRe.test(widgetSrc), false);
+    assert.equal(emojiRe.test(msgSrc), false);
+    assert.equal(emojiRe.test(dynPaneSrc), false);
+  });
+});
+
+// ============================================================================
+// Suite 385: PiliPlus-Style QR Login External Open, Save-to-Gallery & Self-Loop Guard (#771)
+// ============================================================================
+describe('Suite 385: QR login external app open, save-to-gallery & self-redirect guard (#771)', () => {
+  const webQrCurrent =
+    'https://account.bilibili.com/h5/account-h5/auth/scan-web?navhide=1&callback=close&qrcode_key=15c453f7e92cec7e9b2fabaa81244185&from=';
+  const webQrLegacy =
+    'https://passport.bilibili.com/h5-app/passport/login/scan?navhide=1&qrcode_key=8587cf8106a0b863c46d6bab913537f6&from=';
+  const appQrUrl =
+    'https://passport.bilibili.com/x/passport-tv-login/h5/qrcode/auth?auth_code=8ea0e8b2d6dbeeafad3b4fb0d5fc1351&mobi_app=android';
+
+  it('validates official Web/App QR auth URLs strictly and builds PiliPlus-compatible bilibili://browser deep links', () => {
+    assert.equal(isSafeBiliQrAuthUrl(webQrCurrent), true);
+    assert.equal(isSafeBiliQrAuthUrl(webQrLegacy), true);
+    assert.equal(isSafeBiliQrAuthUrl(appQrUrl), true);
+    assert.equal(isSafeBiliQrAuthUrl('https://passport.bilibili.com:443/x/passport-tv-login/h5/qrcode/auth?auth_code=abc'), true);
+    assert.equal(isBiliQrAuthEndpointUrl(webQrCurrent), true);
+    assert.equal(isBiliQrAuthEndpointUrl(webQrLegacy), true);
+    assert.equal(isBiliQrAuthEndpointUrl(appQrUrl), true);
+
+    assert.equal(isSafeBiliQrAuthUrl('http://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=1'), false);
+    assert.equal(isSafeBiliQrAuthUrl('https://account.bilibili.com.evil.com/h5/account-h5/auth/scan-web?qrcode_key=1'), false);
+    assert.equal(isSafeBiliQrAuthUrl('https://passport.bilibili.com@evil.com/x/passport-tv-login/h5/qrcode/auth'), false);
+    assert.equal(isSafeBiliQrAuthUrl('https://passport.bilibili.com:8443/x/passport-tv-login/h5/qrcode/auth'), false);
+    assert.equal(isSafeBiliQrAuthUrl(appQrUrl + '#frag'), false);
+    assert.equal(isSafeBiliQrAuthUrl(appQrUrl + ' extra'), false);
+    assert.equal(isBiliQrAuthEndpointUrl('https://account.bilibili.com/account/home'), false);
+
+    const wrappedWeb = buildBiliExternalOpenUri(webQrCurrent);
+    assert.equal(wrappedWeb, 'bilibili://browser?url=' + encodeURIComponent(webQrCurrent));
+    assert.equal(extractQrAuthUrlFromBrowserScheme(wrappedWeb), webQrCurrent);
+
+    const wrappedApp = buildBiliExternalOpenUri(appQrUrl);
+    assert.equal(wrappedApp, 'bilibili://browser?url=' + encodeURIComponent(appQrUrl));
+    assert.equal(extractQrAuthUrlFromBrowserScheme(wrappedApp), appQrUrl);
+    assert.equal(extractQrAuthUrlFromBrowserScheme('bilibili://browser/?foo=1&url=' + encodeURIComponent(webQrLegacy)), webQrLegacy);
+    assert.equal(
+      extractQrAuthUrlFromBrowserScheme('bilibili://browser?url=' + encodeURIComponent(encodeURIComponent(appQrUrl))),
+      appQrUrl
+    );
+    assert.equal(buildBiliExternalOpenUri('https://evil.example/scan'), '');
+
+    assert.equal(
+      extractQrAuthUrlFromBrowserScheme('bilibili://browser?url=' + encodeURIComponent('https://www.bilibili.com/video/BV1xx411c7mD')),
+      ''
+    );
+    assert.equal(extractQrAuthUrlFromBrowserScheme('bilibili://video/170001'), '');
+  });
+
+  it('classifies external open outcomes, sideload self-redirect, cancel vs failure, countdown & poll guards', () => {
+    assert.equal(classifyExternalOpenSuccess('yylx.danmaku.bili', 'com.balabala.app'), 'external_opened');
+    assert.equal(classifyExternalOpenSuccess('com.balabala.app', 'com.balabala.app'), 'self_redirect');
+    assert.equal(classifyExternalOpenSuccess('com.custom.resign.bili', 'com.custom.resign.bili'), 'self_redirect');
+    assert.equal(isSelfBundleMatch('COM.BALABALA.APP', ''), true);
+    assert.equal(isSelfBundleMatch('', 'com.balabala.app'), false);
+
+    assert.equal(classifyExternalOpenFailureMessage('{"errMsg":"User closed the implicit startup picker"}'), 'user_canceled');
+    assert.equal(classifyExternalOpenFailureMessage('{"errMsg":"User refused redirection"}'), 'user_canceled');
+    assert.equal(classifyExternalOpenFailureMessage('{"errMsg":"Failed to call openLink"}'), 'unavailable');
+    assert.equal(classifyExternalOpenFailureMessage(''), 'unavailable');
+
+    assert.equal(shouldTriggerQrSelfRedirectFallback(1000, 2500, false), true);
+    assert.equal(shouldTriggerQrSelfRedirectFallback(1000, 1000 + QR_EXT_OPEN_CORRELATION_WINDOW_MS, false), true);
+    assert.equal(shouldTriggerQrSelfRedirectFallback(1000, 1000 + QR_EXT_OPEN_CORRELATION_WINDOW_MS + 1, false), false);
+    assert.equal(shouldTriggerQrSelfRedirectFallback(1000, 2500, true), false);
+    assert.equal(shouldTriggerQrSelfRedirectFallback(0, 2500, false), false);
+
+    const startMs = 1_700_000_000_000;
+    const expireMs = startMs + QR_LOGIN_TTL_SEC * 1000;
+    assert.equal(computeQrRemainingSec(expireMs, startMs), 180);
+    assert.equal(computeQrRemainingSec(expireMs, startMs + 59_200), 121);
+    assert.equal(computeQrRemainingSec(expireMs, expireMs), 0);
+    assert.equal(computeQrRemainingSec(expireMs, expireMs + 5000), 0);
+    assert.equal(formatQrCountdownLabel(176), '剩余有效时间：176 秒');
+    assert.equal(formatQrCountdownLabel(0), '二维码已过期，请刷新');
+
+    assert.equal(shouldPollQrNow({ pageDisposed: false, loginMode: 'qr', qrKey: 'k1', expired: false, pollInFlight: false }), true);
+    assert.equal(shouldPollQrNow({ pageDisposed: false, loginMode: 'sms', qrKey: 'k1', expired: false, pollInFlight: false }), false);
+    assert.equal(shouldPollQrNow({ pageDisposed: false, loginMode: 'qr', qrKey: 'k1', expired: true, pollInFlight: false }), false);
+    assert.equal(shouldPollQrNow({ pageDisposed: false, loginMode: 'qr', qrKey: 'k1', expired: false, pollInFlight: true }), false);
+    assert.equal(shouldBlockQrAction(webQrCurrent, false, false), false);
+    assert.equal(shouldBlockQrAction(webQrCurrent, true, false), true);
+    assert.equal(shouldBlockQrAction(webQrCurrent, false, true), true);
+    assert.equal(shouldBlockQrAction('', false, false), true);
+    assert.equal(shouldShowQrCopyUrlBar(webQrCurrent, false), true);
+    assert.equal(shouldShowQrCopyUrlBar(webQrCurrent, true), false);
+  });
+
+  it('encodes real Web/App QR auth URLs via QrCodeMatrix and computes crisp integer export geometry & safe file names', () => {
+    const webMatrix = encodeQrMatrix(webQrCurrent);
+    const appMatrix = encodeQrMatrix(appQrUrl);
+    assert.ok(webMatrix !== null && webMatrix.size >= 45, 'Live Web QR auth URL must fit QrCodeMatrix');
+    assert.ok(appMatrix !== null && appMatrix.size >= 45, 'Live App QR auth URL must fit QrCodeMatrix');
+
+    const box = computeQrRenderBox(webMatrix!.size, QR_LOGIN_EXPORT_SIZE_PX, QR_LOGIN_EXPORT_QUIET_PX);
+    assert.ok(box.cellPx >= 10);
+    assert.equal(box.drawnPx, box.cellPx * webMatrix!.size);
+    assert.ok(box.offsetPx >= QR_LOGIN_EXPORT_QUIET_PX);
+    assert.ok(box.offsetPx + box.drawnPx <= QR_LOGIN_EXPORT_SIZE_PX);
+
+    const fWeb = buildQrExportFileName('web', '15c453f7e92cec7e9b2fabaa81244185', 1735470000123);
+    assert.equal(fWeb, 'BalaBala_QR_web_81244185_1735470000123');
+    const fApp = buildQrExportFileName('app', 'app:8ea0e8b2d6dbeeafad3b4fb0d5fc1351', 1735470000456);
+    assert.equal(fApp, 'BalaBala_QR_app_d5fc1351_1735470000456');
+  });
+
+  it('verifies LoginPage, LoginQrAssistHelper, EntryAbility & StorageKeys wiring and zero literal Emoji (#771)', () => {
+    const loginSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/LoginPage.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/LoginQrAssistHelper.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/LoginQrAssistRules.ets'), 'utf8');
+    const entrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+
+    for (const anchor of [
+      'login_qr_countdown_text',
+      'login_qr_status_text',
+      'login_qr_open_other_btn',
+      'login_qr_save_btn',
+      'login_qr_refresh_btn',
+      'login_qr_mode_switch_btn',
+      'login_qr_copy_url_btn'
+    ]) {
+      assert.equal(loginSrc.includes(`'${anchor}'`), true, 'LoginPage missing QR QA anchor: ' + anchor);
+    }
+    assert.equal(loginSrc.includes("qrAuthMode: QrLoginMode = 'web'"), true, 'Default QR mode must stay standard Web QR');
+    assert.equal(loginSrc.includes('SaveDescription.SAVE_TO_GALLERY'), true, 'Must use native SaveButton SAVE_TO_GALLERY');
+    assert.equal(loginSrc.includes('onAppForegroundResume'), true, 'LoginPage must immediately poll & reconcile countdown on foreground resume');
+    assert.equal(loginSrc.includes('this.stopQrCountdown()'), true, 'LoginPage must clear countdown timer on dispose/refresh');
+    assert.equal(helperSrc.includes('showAssetsCreationDialog'), true, 'Save helper must keep dialog fallback when SaveButton auth fails');
+    assert.equal(helperSrc.includes('completionHandler'), true, 'External open helper must wire CompletionHandler');
+    assert.equal(keysSrc.includes("QR_LOGIN_SELF_REDIRECT_TICK: string = 'qrLoginSelfRedirectTick'"), true);
+    assert.equal(entrySrc.includes('extractQrAuthUrlFromBrowserScheme(uri)'), true, 'EntryAbility must absorb QR self-redirect before openBiliLinks toggle');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LoginPage.ets', loginSrc],
+      ['LoginQrAssistHelper.ets', helperSrc],
+      ['LoginQrAssistRules.ets', rulesSrc],
+      ['EntryAbility.ets', entrySrc],
+      ['StorageKeys.ets', keysSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 386: Global Scroll Smoothness, History Switch Live-Snap & Hero Push/Pop Freeze Governance (#777)
+// ============================================================================
+describe('Suite 386: Global Scroll Smoothness, History Switch Live-Snap & Hero Push/Pop Freeze Governance (#777)', () => {
+  it('enforces tap-intent TouchPrewarm debounce, PrefsStore busy-flush deferral & Home window hysteresis rules (#777)', () => {
+    assert.ok(TOUCH_PREWARM_CONFIRM_DELAY_MS >= 40 && TOUCH_PREWARM_CONFIRM_DELAY_MS <= 80);
+    assert.equal(shouldArmTouchPrewarmOnDown(false, false, false), true);
+    assert.equal(shouldArmTouchPrewarmOnDown(true, false, false), false);
+    assert.equal(shouldArmTouchPrewarmOnDown(false, true, false), false);
+    assert.equal(shouldArmTouchPrewarmOnDown(false, false, true), false);
+
+    assert.equal(shouldFlushTouchPrewarmOnUp(true, false, false), true);
+    assert.equal(shouldFlushTouchPrewarmOnUp(false, false, false), false);
+    assert.equal(shouldFlushTouchPrewarmOnUp(true, true, false), false);
+    assert.equal(shouldFlushTouchPrewarmOnUp(true, false, true), false);
+
+    assert.ok(PREFS_FLUSH_BUSY_DEFER_MS >= 300 && PREFS_FLUSH_MAX_BUSY_DEFERS >= 3);
+    assert.equal(shouldDeferPrefsFlushForBusyUi(false, 0), false);
+    assert.equal(shouldDeferPrefsFlushForBusyUi(true, 0), true);
+    assert.equal(shouldDeferPrefsFlushForBusyUi(true, PREFS_FLUSH_MAX_BUSY_DEFERS - 1), true);
+    assert.equal(shouldDeferPrefsFlushForBusyUi(true, PREFS_FLUSH_MAX_BUSY_DEFERS), false);
+
+    const ovPhone = resolveHomeWindowOverscanVp(820);
+    assert.ok(ovPhone.topVp >= 760 && ovPhone.bottomVp >= 1080);
+    assert.equal(shouldRunHomeWindowSyncOnScroll(-1, 0), true);
+    assert.equal(shouldRunHomeWindowSyncOnScroll(200, 200 + HOME_WINDOW_SYNC_MIN_DELTA_VP - 1), false);
+    assert.equal(shouldRunHomeWindowSyncOnScroll(200, 200 + HOME_WINDOW_SYNC_MIN_DELTA_VP), true);
+    assert.equal(shouldRunHomeWindowSyncOnScroll(30, 0), true);
+  });
+
+  it('enforces in-place switch live-snap fit, session bind deferral, empty-reset guard, Hero surface/scope/toast deferral (#777)', () => {
+    assert.equal(resolveInPlaceSwitchSessionBindDelayMs(320, true), 0);
+    const bindDelay = resolveInPlaceSwitchSessionBindDelayMs(320, false);
+    assert.ok(bindDelay >= IN_PLACE_SWITCH_SESSION_DEFER_MS && bindDelay <= 300);
+
+    assert.equal(shouldDeferCommentRestoreForInPlaceSwitch('intro', false, false, false), true);
+    assert.equal(shouldDeferCommentRestoreForInPlaceSwitch('related', false, false, false), true);
+    assert.equal(shouldDeferCommentRestoreForInPlaceSwitch('comments', false, false, false), false);
+    assert.equal(shouldDeferCommentRestoreForInPlaceSwitch('intro', true, false, false), false);
+    assert.equal(shouldDeferCommentRestoreForInPlaceSwitch('intro', false, true, false), false);
+    assert.equal(shouldDeferCommentRestoreForInPlaceSwitch('intro', false, false, true), false);
+
+    assert.equal(shouldCaptureInPlaceSwitchLiveSnap(true, false, true, false), true);
+    assert.equal(shouldCaptureInPlaceSwitchLiveSnap(false, false, true, false), false);
+    assert.equal(shouldCaptureInPlaceSwitchLiveSnap(true, true, true, false), false);
+    assert.equal(shouldCaptureInPlaceSwitchLiveSnap(true, false, false, false), false);
+    assert.equal(shouldCaptureInPlaceSwitchLiveSnap(true, false, true, true), false);
+
+    assert.equal(resolveInPlaceSwitchOutSnapFit(1080, 1920, 390, 220, ImageFit.Cover), ImageFit.Contain);
+    assert.equal(resolveInPlaceSwitchOutSnapFit(1920, 1080, 390, 220, ImageFit.Cover), ImageFit.Cover);
+    assert.equal(resolveInPlaceSwitchOutSnapFit(0, 0, 390, 220, ImageFit.Cover), ImageFit.Cover);
+
+    assert.equal(shouldResetArrayStateOnSessionSwitch(0), false);
+    assert.equal(shouldResetArrayStateOnSessionSwitch(3), true);
+
+    assert.equal(shouldDeferPlayerScopeEntryDuringHeroPush(true, false, false), true);
+    assert.equal(shouldDeferPlayerScopeEntryDuringHeroPush(false, false, false), false);
+    assert.equal(shouldDeferPlayerScopeEntryDuringHeroPush(true, true, false), false);
+    assert.equal(shouldDeferPlayerScopeEntryDuringHeroPush(true, false, true), false);
+
+    assert.equal(shouldDeferAvPlayerCreateOnHeroPush(true, false), true);
+    assert.equal(shouldDeferAvPlayerCreateOnHeroPush(false, false), false);
+    assert.equal(shouldDeferAvPlayerCreateOnHeroPush(true, true), false);
+
+    const effSurf = resolveHeroPushEffectiveSurfaceMountDelayMs(64, 340, true);
+    assert.ok(effSurf >= 220 && effSurf < 340);
+    const effSurfClassic = resolveHeroPushEffectiveSurfaceMountDelayMs(64, 400, false);
+    assert.ok(effSurfClassic >= 250 && effSurfClassic < 400);
+
+    assert.ok(GLASS_TOAST_TRANSITION_DEFER_MAX_MS >= 360 && GLASS_TOAST_TRANSITION_DEFER_MAX_MS <= 960);
+    assert.ok(GLASS_TOAST_POST_SETTLE_YIELD_MS >= 32 && GLASS_TOAST_POST_SETTLE_YIELD_MS <= 80);
+    assert.equal(shouldDeferGlassToastSubWindowForTransition(true, false, false), true);
+    assert.equal(shouldDeferGlassToastSubWindowForTransition(false, true, false), true);
+    assert.equal(shouldDeferGlassToastSubWindowForTransition(true, true, true), false);
+    assert.equal(shouldDeferGlassToastSubWindowForTransition(false, false, false), false);
+  });
+
+  it('wires #777 fixes across Scroll, TouchPrewarm, GlassToastHost, PrefsStore, Home, Dynamic, PlayerPage & LivePlayerPage with zero Emoji', () => {
+    const files: Array<[string, string]> = [
+      ['ScrollPerfRules.ets', 'entry/src/main/ets/common/ScrollPerfRules.ets'],
+      ['TouchPrewarmGuard.ets', 'entry/src/main/ets/common/TouchPrewarmGuard.ets'],
+      ['GlassToastPolicy.ets', 'entry/src/main/ets/common/GlassToastPolicy.ets'],
+      ['GlassToastHost.ets', 'entry/src/main/ets/common/GlassToastHost.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['AudioPlayerManager.ets', 'entry/src/main/ets/core/player/AudioPlayerManager.ets'],
+      ['HomeRcmdCache.ets', 'entry/src/main/ets/core/storage/HomeRcmdCache.ets'],
+      ['Index.ets', 'entry/src/main/ets/pages/Index.ets'],
+      ['HomeFeedCanvas.ets', 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'],
+      ['MorphVideoCard.ets', 'entry/src/main/ets/feature/home/MorphVideoCard.ets'],
+      ['VideoCardView.ets', 'entry/src/main/ets/feature/home/VideoCardView.ets'],
+      ['DynamicTabPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'],
+      ['PlayerIntroTab.ets', 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'],
+      ['PlayerCommentTab.ets', 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'],
+      ['PlayerHistorySwitchPolicy.ets', 'entry/src/main/ets/feature/player/PlayerHistorySwitchPolicy.ets'],
+      ['PlayerHeroTransitionPolicy.ets', 'entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets'],
+      ['PlayerSurfaceSnapHelper.ets', 'entry/src/main/ets/feature/player/PlayerSurfaceSnapHelper.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const byName = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      byName.set(name, src);
+    }
+
+    assert.equal(byName.get('TouchPrewarmGuard.ets')!.includes('TOUCH_PREWARM_CONFIRM_DELAY_MS'), true);
+    assert.equal(byName.get('TouchPrewarmGuard.ets')!.includes('shouldArmTouchPrewarmOnDown('), true);
+    assert.equal(byName.get('TouchPrewarmGuard.ets')!.includes('shouldFlushTouchPrewarmOnUp('), true);
+    assert.equal(byName.get('MorphVideoCard.ets')!.includes('TouchPrewarmGuard'), true);
+    assert.equal(byName.get('MorphVideoCard.ets')!.includes('PlayPreloadCache.warmOnTouch('), false);
+    assert.equal(byName.get('MorphVideoCard.ets')!.includes('resolveFeedCoverSourceSize('), true);
+    assert.equal(byName.get('VideoCardView.ets')!.includes('TouchPrewarmGuard'), true);
+    assert.equal(byName.get('VideoCardView.ets')!.includes('PlayPreloadCache.warmOnTouch('), false);
+    assert.equal(byName.get('VideoCardView.ets')!.includes('resolveFeedCoverSourceSize('), true);
+    assert.equal(byName.get('HomeFeedCanvas.ets')!.includes('resolveHomeWindowOverscanVp('), true);
+    assert.equal(byName.get('HomeFeedCanvas.ets')!.includes('shouldRunHomeWindowSyncOnScroll('), true);
+    assert.equal(byName.get('PrefsStore.ets')!.includes('shouldDeferPrefsFlushForBusyUi('), true);
+    assert.equal(byName.get('PrefsStore.ets')!.includes('homeSnapDirty'), true);
+    assert.equal(byName.get('PrefsStore.ets')!.includes('if (PrefsStore.audioQueueSnapDirty)'), true);
+    assert.equal(byName.get('AudioPlayerManager.ets')!.includes('this.persistSnapshot(false);'), true);
+    assert.equal(byName.get('Index.ets')!.includes('PrefsStore.setFlushBusyChecker('), true);
+    assert.equal(byName.get('HomeRcmdCache.ets')!.includes('static setExternalScrollActive('), true);
+    assert.equal(byName.get('DynamicTabPage.ets')!.includes("HomeRcmdCache.setExternalScrollActive('dynamic_tab'"), true);
+    assert.equal(byName.get('PlayerIntroTab.ets')!.includes("HomeRcmdCache.setExternalScrollActive('player_intro_tab'"), true);
+    assert.equal(byName.get('PlayerCommentTab.ets')!.includes("HomeRcmdCache.setExternalScrollActive('player_comment_tab'"), true);
+    assert.equal(byName.get('GlassToastHost.ets')!.includes('shouldDeferGlassToastSubWindowForTransition('), true);
+
+    const playerSrc = byName.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('captureDownscaledSurfaceSnapAsync('), true);
+    assert.equal(playerSrc.includes('IN_PLACE_SWITCH_SNAP_DEADLINE_MS'), true);
+    assert.equal(playerSrc.includes('resolveInPlaceSwitchSessionBindDelayMs('), true);
+    assert.equal(playerSrc.includes('shouldDeferCommentRestoreForInPlaceSwitch('), true);
+    assert.equal(playerSrc.includes('shouldResetArrayStateOnSessionSwitch('), true);
+    assert.equal(playerSrc.includes('shouldDeferPlayerScopeEntryDuringHeroPush('), true);
+    assert.equal(playerSrc.includes('shouldDeferAvPlayerCreateOnHeroPush('), true);
+    assert.equal(playerSrc.includes('resolveHeroPushEffectiveSurfaceMountDelayMs('), true);
+    assert.equal(playerSrc.includes("Motion.beginTransitionPriority('player_hero_pop'"), true);
+    assert.equal(playerSrc.includes('(!this.firstFrameReady && !this.heroPopFrozen)'), true);
+    assert.equal(byName.get('LivePlayerPage.ets')!.includes("Motion.beginTransitionPriority('live_pop'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 387: Live Room Entry Jank & Playback Buffering Deadlock Governance (#782)
+// ============================================================================
+describe('Suite 387: Live Room Entry Jank & Playback Buffering Deadlock Governance (#782)', () => {
+  it('detects live protocols and builds deadlock-free HarmonyOS PlaybackStrategy per protocol (#782)', () => {
+    const flvUrl = 'https://cn-bj-fx-01-01.bilivideo.com/live-bvc/959619/live_abc_bluray.flv?expires=1798554597&qn=10000';
+    const fmp4Url = 'https://cn-bj-fx-01-01.bilivideo.com/live-bvc/212731/live_abc_bluray/index.m3u8?expires=1798554597';
+    const tsUrl = 'https://d1--cn-gotcha104b.bilivideo.com/live-bvc/857477/live_abc_bluray.m3u8?expires=1798554597';
+
+    assert.equal(detectLiveStreamProtocol(flvUrl), 'flv');
+    assert.equal(detectLiveStreamProtocol(fmp4Url), 'hls_fmp4');
+    assert.equal(detectLiveStreamProtocol(tsUrl), 'hls_ts');
+    assert.equal(detectLiveStreamProtocol(''), 'unknown');
+
+    const flvPlan = resolveLivePlaybackStrategy({
+      url: flvUrl,
+      compactBufferMode: false,
+      pureAudioStream: false,
+      isCellular: false,
+      smoothPriority: 'off',
+      bufferDurationSec: 5
+    });
+    assert.equal(flvPlan.protocol, 'flv');
+    assert.equal(flvPlan.preferredBufferDurationForPlaying, undefined);
+    assert.equal(flvPlan.thresholdForAutoQuickPlay, undefined);
+    assert.equal(flvPlan.preferredBufferDuration !== undefined && flvPlan.preferredBufferDuration >= 5 && flvPlan.preferredBufferDuration <= 8, true);
+    assert.equal(flvPlan.showFirstFrameOnPrepare, true);
+    assert.equal(flvPlan.preferredHdr, false);
+
+    const flvCompact = resolveLivePlaybackStrategy({
+      url: flvUrl,
+      compactBufferMode: true,
+      pureAudioStream: true,
+      isCellular: true,
+      smoothPriority: 'on',
+      bufferDurationSec: 12
+    });
+    assert.equal(flvCompact.preferredBufferDuration, 4);
+    assert.equal(flvCompact.showFirstFrameOnPrepare, false);
+
+    for (const hlsUrl of [fmp4Url, tsUrl]) {
+      const hlsPlan = resolveLivePlaybackStrategy({
+        url: hlsUrl,
+        compactBufferMode: false,
+        pureAudioStream: false,
+        isCellular: false,
+        smoothPriority: 'off',
+        bufferDurationSec: 10
+      });
+      assert.equal(hlsPlan.preferredBufferDuration, undefined);
+      assert.equal(hlsPlan.preferredBufferDurationForPlaying, undefined);
+      assert.equal(hlsPlan.thresholdForAutoQuickPlay, undefined);
+      assert.equal(hlsPlan.showFirstFrameOnPrepare, true);
+      assert.equal(hlsPlan.preferredHdr, false);
+    }
+
+    assert.equal(resolveLivePrepareWatchdogMs(flvUrl, false), 5500);
+    assert.equal(resolveLivePrepareWatchdogMs(fmp4Url, false), 6500);
+    assert.equal(resolveLivePrepareWatchdogMs(flvUrl, true), 7500);
+  });
+
+  it('ranks direct regional edge hosts ahead of gotcha 302 redirect, gotcha101 degraded, PCDN & blacklisted hosts (#782)', () => {
+    assert.equal(isLiveRedirectGotchaHost('cn-bj-fx-01-01.bilivideo.com'), false);
+    assert.equal(isLiveRedirectGotchaHost('d1--cn-gotcha04b.bilivideo.com'), true);
+    assert.equal(isLiveRedirectGotchaHost('7fe6.v.smtcdns.net'), true);
+    assert.equal(isLiveKnownDegradedHost('d1--cn-gotcha101.bilivideo.com'), true);
+    assert.equal(isLiveKnownDegradedHost('cn-bj-fx-01-01.bilivideo.com'), false);
+
+    const tierDirect = resolveLiveHostTier({
+      url: 'https://cn-bj-fx-01-01.bilivideo.com/live.flv',
+      host: 'cn-bj-fx-01-01.bilivideo.com',
+      blacklisted: false, slow: false, pcdn: false, directCellMode: false, directWhitelist: false
+    });
+    const tierGotcha = resolveLiveHostTier({
+      url: 'https://d1--cn-gotcha04b.bilivideo.com/live.flv',
+      host: 'd1--cn-gotcha04b.bilivideo.com',
+      blacklisted: false, slow: false, pcdn: false, directCellMode: false, directWhitelist: false
+    });
+    const tierGotcha101 = resolveLiveHostTier({
+      url: 'https://d1--cn-gotcha101.bilivideo.com/live.m3u8',
+      host: 'd1--cn-gotcha101.bilivideo.com',
+      blacklisted: false, slow: false, pcdn: false, directCellMode: false, directWhitelist: false
+    });
+    const tierPcdn = resolveLiveHostTier({
+      url: 'https://d1.mcdn.bilivideo.cn:8082/live.flv',
+      host: 'd1.mcdn.bilivideo.cn',
+      blacklisted: false, slow: false, pcdn: true, directCellMode: false, directWhitelist: false
+    });
+    const tierBlack = resolveLiveHostTier({
+      url: 'https://cn-bj-fx-01-01.bilivideo.com/live.flv',
+      host: 'cn-bj-fx-01-01.bilivideo.com',
+      blacklisted: true, slow: false, pcdn: false, directCellMode: false, directWhitelist: false
+    });
+    assert.equal(tierDirect, 0);
+    assert.equal(tierGotcha, 1);
+    assert.equal(tierGotcha101, 2);
+    assert.equal(tierPcdn, 3);
+    assert.equal(tierBlack, 4);
+
+    assert.equal(resolveLiveHostTier({
+      url: 'https://cn-bj-fx-01-01.bilivideo.com/live.flv',
+      host: 'cn-bj-fx-01-01.bilivideo.com',
+      blacklisted: false, slow: false, pcdn: false, directCellMode: true, directWhitelist: true
+    }), 0);
+    assert.equal(resolveLiveHostTier({
+      url: 'https://other.cdn.example/live.flv',
+      host: 'other.cdn.example',
+      blacklisted: false, slow: false, pcdn: false, directCellMode: true, directWhitelist: false
+    }), 3);
+
+    assert.equal(shouldDeferLiveSecondaryWork({ navPushTransitionActive: true, adoptedHandoff: false, keepWs: false }), true);
+    assert.equal(shouldDeferLiveSecondaryWork({ navPushTransitionActive: false, adoptedHandoff: false, keepWs: false }), false);
+    assert.equal(shouldDeferLiveSecondaryWork({ navPushTransitionActive: true, adoptedHandoff: true, keepWs: false }), false);
+    assert.equal(shouldDeferLiveSecondaryWork({ navPushTransitionActive: true, adoptedHandoff: false, keepWs: true }), false);
+  });
+
+  it('performs lockstep sliding-window incremental sync in ArrayDataSource with zero onDataReloaded at 180-item live chat cap (#782)', () => {
+    interface ChatRow { key: string; text: string; }
+    const makeList = (start: number, count: number): ChatRow[] => {
+      const out: ChatRow[] = [];
+      for (let i = 0; i < count; i++) {
+        out.push({ key: 'm_' + String(start + i), text: 'msg_' + String(start + i) });
+      }
+      return out;
+    };
+
+    const ds = new ArrayDataSource<ChatRow>(makeList(0, 180), (r) => r.key);
+    let reloads = 0;
+    const deletes: Array<{ idx: number; countDuringCb: number; firstKeyDuringCb: string }> = [];
+    const changes: Array<{ idx: number; textDuringCb: string }> = [];
+    const adds: Array<{ idx: number; countDuringCb: number; addedKeyDuringCb: string }> = [];
+
+    ds.registerDataChangeListener({
+      onDataReloaded: () => { reloads += 1; },
+      onDataDelete: (idx: number) => {
+        deletes.push({
+          idx,
+          countDuringCb: ds.totalCount(),
+          firstKeyDuringCb: ds.totalCount() > 0 ? ds.getData(0).key : ''
+        });
+      },
+      onDataChange: (idx: number) => {
+        changes.push({ idx, textDuringCb: ds.getData(idx).text });
+      },
+      onDataAdd: (idx: number) => {
+        adds.push({
+          idx,
+          countDuringCb: ds.totalCount(),
+          addedKeyDuringCb: ds.getData(idx).key
+        });
+      },
+      onDataMove: () => {}
+    } as any);
+
+    const next = makeList(3, 180);
+    next[175] = { key: 'm_178', text: 'confirmed_self_echo' };
+    ds.sync(next, (r) => r.key, (a, b) => a.key === b.key && a.text === b.text);
+
+    assert.equal(reloads, 0, 'Sliding-window 180-item live chat sync must emit zero onDataReloaded');
+    assert.equal(deletes.length, 3);
+    assert.deepEqual(deletes, [
+      { idx: 0, countDuringCb: 179, firstKeyDuringCb: 'm_1' },
+      { idx: 0, countDuringCb: 178, firstKeyDuringCb: 'm_2' },
+      { idx: 0, countDuringCb: 177, firstKeyDuringCb: 'm_3' }
+    ]);
+    assert.deepEqual(changes, [{ idx: 175, textDuringCb: 'confirmed_self_echo' }]);
+    assert.deepEqual(adds, [
+      { idx: 177, countDuringCb: 178, addedKeyDuringCb: 'm_180' },
+      { idx: 178, countDuringCb: 179, addedKeyDuringCb: 'm_181' },
+      { idx: 179, countDuringCb: 180, addedKeyDuringCb: 'm_182' }
+    ]);
+    assert.equal(ds.totalCount(), 180);
+    assert.equal(ds.getData(0).key, 'm_3');
+    assert.equal(ds.getData(179).key, 'm_182');
+
+    deletes.length = 0;
+    changes.length = 0;
+    adds.length = 0;
+    ds.sync(makeList(5, 178), (r) => r.key, (a, b) => a.key === b.key && a.text === b.text);
+    assert.equal(reloads, 0);
+    assert.equal(deletes.length, 2);
+    assert.equal(adds.length, 0);
+    assert.equal(ds.totalCount(), 178);
+
+    ds.sync(makeList(500, 180), (r) => r.key, (a, b) => a.key === b.key && a.text === b.text);
+    assert.equal(reloads, 1);
+  });
+
+  it('wires #782 live strategy, HTTP-FLV priority, preload, push deferral, onRefreshStream & zero Emoji across all modified files', () => {
+    const files = [
+      'entry/src/main/ets/core/player/LiveStreamStrategyRules.ets',
+      'entry/src/main/ets/core/player/AvPlayerController.ets',
+      'entry/src/main/ets/core/api/BiliLiveApi.ets',
+      'entry/src/main/ets/core/player/PlayPreloadCache.ets',
+      'entry/src/main/ets/common/NavRouteHelper.ets',
+      'entry/src/main/ets/common/ArrayDataSource.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerLiveView.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliLiveApi.ets'), 'utf8');
+    assert.equal(apiSrc.includes('resolveLiveHostTier({'), true);
+    assert.equal(apiSrc.includes('const primaryBuckets: LiveStreamCandidate[][] = [sFlvAvc, sFmp4Avc, sTsAvc];'), true);
+
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    assert.equal(avSrc.includes('resolveLivePlaybackStrategy({'), true);
+    assert.equal(avSrc.includes('resolveLivePrepareWatchdogMs(this.activePrimaryVideoUrl, isFinalLive)'), true);
+
+    const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlayPreloadCache.ets'), 'utf8');
+    assert.equal(preloadSrc.includes('static warmLive(roomId: number, qualityOverride?: number): void'), true);
+    assert.equal(preloadSrc.includes('static takeLive(roomId: number, qn: number): Promise<LivePlayInfo> | null'), true);
+
+    const navSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/NavRouteHelper.ets'), 'utf8');
+    assert.equal(navSrc.includes('PlayPreloadCache.warmLive(Math.floor(param.roomId!));'), true);
+
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    assert.equal(liveSrc.includes('private liveDanmakus: LiveDanmakuMsg[] = [];'), true);
+    assert.equal(liveSrc.includes('@State private liveDanmakuRev: number = 0;'), true);
+    assert.equal(liveSrc.includes('@State private liveDanmakuMounted: boolean = true;'), true);
+    assert.equal(liveSrc.includes('onRefreshStream: async (_resumeMs: number): Promise<boolean> => {'), true);
+    assert.equal(liveSrc.includes('PlayPreloadCache.takeLive(roomId, targetQn)'), true);
+    assert.equal(liveSrc.includes('private flushDeferredLiveSecondaryWork(): void'), true);
+    assert.equal(liveSrc.includes('isFullscreenTransitionBusy: (): boolean => this.isFullscreenTransitionBusy() || this.navPushTransitionActive,'), true);
+    const appearStart = liveSrc.indexOf('aboutToAppear(): void {');
+    const appearSlice = liveSrc.slice(appearStart, appearStart + 2500);
+    assert.equal(appearSlice.includes('Adaptive.refreshFromWindow(true)'), false, 'LivePlayerPage.aboutToAppear must not perform blocking sync Adaptive.refreshFromWindow(true)');
+
+    const panelSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLiveView.ets'), 'utf8');
+    assert.equal(panelSrc.includes('@Prop navPushTransitionActive: boolean = false;'), true);
+    assert.equal(panelSrc.includes('.cachedCount(this.navPushTransitionActive ? 1 : 6)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 388: Cross-Issue Synthesis & Sibling Elevation Regression (#765 / #771 / #777 / #782)
+// ============================================================================
+describe('Suite 388: Cross-Issue Synthesis & Sibling Elevation Regression (#765 / #771 / #777 / #782)', () => {
+  it('unifies #765 pull-refresh reset & #777 external scroll gating across BOTH Dynamic classic and native-Swiper modes', () => {
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const dynPaneSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets'), 'utf8');
+
+    assert.equal(dynTabSrc.includes("HomeRcmdCache.setExternalScrollActive('dynamic_tab', false);"), true);
+    assert.equal((dynTabSrc.match(/this\.pullRefreshCtrl\.reset\(\);/g) || []).length >= 3, true);
+
+    assert.equal(dynPaneSrc.includes("return 'dynamic_up_pane_' + String(this.upMid);"), true);
+    assert.equal(
+      dynPaneSrc.includes('HomeRcmdCache.setExternalScrollActive(this.externalScrollKey(), scrollState !== ScrollState.Idle);'),
+      true,
+      'DynamicUpFeedPane must gate HomeRcmdCache background IO during native Swiper feed scrolling'
+    );
+    assert.equal(
+      (dynPaneSrc.match(/HomeRcmdCache\.setExternalScrollActive\(this\.externalScrollKey\(\), false\);/g) || []).length,
+      3,
+      'DynamicUpFeedPane must release external scroll token on UP swipe away, scroll stop, and aboutToDisappear'
+    );
+  });
+
+  it('aligns pop transition-priority Toast/Prefs deferral across PlayerPage, LivePlayerPage & StoryPage before handoff Toasts fire', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    // PlayerPage arms player_hero_pop before audio handoff, in-app PiP handoff, hero pop prep & system back
+    assert.equal((playerSrc.match(/Motion\.beginTransitionPriority\('player_hero_pop', 900\);/g) || []).length, 4);
+    assert.equal((playerSrc.match(/Motion\.endTransitionPriority\('player_hero_pop'\);/g) || []).length, 4);
+
+    // LivePlayerPage arms live_pop across audio handoff, in-app PiP, back & back-home, and releases across deferred cleanup, teardown & cancel
+    assert.equal((liveSrc.match(/Motion\.beginTransitionPriority\('live_pop', 480\);/g) || []).length, 5);
+    assert.equal((liveSrc.match(/Motion\.endTransitionPriority\('live_pop'\);/g) || []).length, 3);
+    assert.equal((liveSrc.match(/\.setManualBgListenResumeListener\(null\)/g) || []).length, 5);
+
+    // StoryPage arms story_pop before StoryBgListenController fires handoff Toast and releases on cleanup & disappear
+    assert.equal((storySrc.match(/Motion\.beginTransitionPriority\('story_pop', 760\);/g) || []).length, 3);
+    assert.equal((storySrc.match(/Motion\.endTransitionPriority\('story_pop'\);/g) || []).length, 2);
+  });
+
+  it('preserves normal BiliLinkParser routing for non-auth bilibili://browser links and enforces zero Emoji across all 37 batch .ets files', () => {
+    const nonAuthVideo = 'bilibili://browser?url=' + encodeURIComponent('https://www.bilibili.com/video/BV1xx411c7mD');
+    const nonAuthLive = 'bilibili://browser?url=' + encodeURIComponent('https://live.bilibili.com/21452505');
+    assert.equal(extractQrAuthUrlFromBrowserScheme(nonAuthVideo), '');
+    assert.equal(extractQrAuthUrlFromBrowserScheme(nonAuthLive), '');
+    assert.equal(parseBiliLink(nonAuthVideo).kind, 'video');
+    assert.equal(parseBiliLink(nonAuthLive).kind, 'live');
+
+    const batchFiles: string[] = [
+      'entry/src/main/ets/common/ArrayDataSource.ets',
+      'entry/src/main/ets/common/FloatingRefreshIndicator.ets',
+      'entry/src/main/ets/common/GlassToastHost.ets',
+      'entry/src/main/ets/common/GlassToastPolicy.ets',
+      'entry/src/main/ets/common/NavRouteHelper.ets',
+      'entry/src/main/ets/common/PullRefreshIndicatorPolicy.ets',
+      'entry/src/main/ets/common/ScrollPerfRules.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/common/TouchPrewarmGuard.ets',
+      'entry/src/main/ets/core/api/BiliLiveApi.ets',
+      'entry/src/main/ets/core/player/AudioPlayerManager.ets',
+      'entry/src/main/ets/core/player/AvPlayerController.ets',
+      'entry/src/main/ets/core/player/LiveStreamStrategyRules.ets',
+      'entry/src/main/ets/core/player/PlayPreloadCache.ets',
+      'entry/src/main/ets/core/storage/HomeRcmdCache.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/entryability/EntryAbility.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/home/MorphVideoCard.ets',
+      'entry/src/main/ets/feature/home/VideoCardView.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/mine/LoginPage.ets',
+      'entry/src/main/ets/feature/mine/LoginQrAssistHelper.ets',
+      'entry/src/main/ets/feature/mine/LoginQrAssistRules.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/feature/player/PlayerCommentTab.ets',
+      'entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets',
+      'entry/src/main/ets/feature/player/PlayerHistorySwitchPolicy.ets',
+      'entry/src/main/ets/feature/player/PlayerIntroTab.ets',
+      'entry/src/main/ets/feature/player/PlayerLiveView.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerSurfaceSnapHelper.ets',
       'entry/src/main/ets/feature/story/StoryPage.ets',
       'entry/src/main/ets/pages/Index.ets'
     ];

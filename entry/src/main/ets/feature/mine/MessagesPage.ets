@@ -1,3 +1,4 @@
+import { ComponentContent } from '@kit.ArkUI';
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
@@ -36,6 +37,12 @@ import {
 } from '../../common/CommentSendGlassPolicy';
 import { CommentSendGlassButton } from '../../common/CommentSendGlassUi';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
+import {
+  FloatingRefreshController,
+  FloatingRefreshOverlay,
+  createHiddenRefreshContent,
+  disposeHiddenRefreshContent
+} from '../../common/FloatingRefreshIndicator';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -51,6 +58,7 @@ import {
 } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
 import {
   isBottomAudioMiniBarOccupying,
   resolveSubPageBottomReserveVp
@@ -471,6 +479,14 @@ export struct MessagesPage {
 
   private tabSwiperCtrl: SwiperController = new SwiperController();
   private tabSwiperInitIdx: number = 0;
+  private pullRefreshWhisperCtrl: FloatingRefreshController = new FloatingRefreshController();
+  private pullRefreshReplyCtrl: FloatingRefreshController = new FloatingRefreshController();
+  private pullRefreshAtCtrl: FloatingRefreshController = new FloatingRefreshController();
+  private pullRefreshLikeCtrl: FloatingRefreshController = new FloatingRefreshController();
+  private hiddenRefreshWhisper: ComponentContent<Object> | undefined = undefined;
+  private hiddenRefreshReply: ComponentContent<Object> | undefined = undefined;
+  private hiddenRefreshAt: ComponentContent<Object> | undefined = undefined;
+  private hiddenRefreshLike: ComponentContent<Object> | undefined = undefined;
   private loadedTabs: Set<string> = new Set<string>();
   private loadingTabs: Set<string> = new Set<string>();
   private loadSeqs: Map<string, number> = new Map<string, number>();
@@ -580,6 +596,11 @@ export struct MessagesPage {
   private sweepTimer: number = -1;
 
   aboutToAppear(): void {
+    const uiCtx: UIContext = this.getUIContext();
+    this.hiddenRefreshWhisper = createHiddenRefreshContent(uiCtx);
+    this.hiddenRefreshReply = createHiddenRefreshContent(uiCtx);
+    this.hiddenRefreshAt = createHiddenRefreshContent(uiCtx);
+    this.hiddenRefreshLike = createHiddenRefreshContent(uiCtx);
     this.lastLoggedIn = BiliHttp.hasLoginCookie();
     this.isLoggedIn = this.lastLoggedIn;
     this.tabSwiperInitIdx = this.tabIndexOf(this.tab);
@@ -878,6 +899,18 @@ export struct MessagesPage {
   aboutToDisappear(): void {
     this.syncMineUnreadTotal();
     this.pageDisposed = true;
+    this.pullRefreshWhisperCtrl.reset();
+    this.pullRefreshReplyCtrl.reset();
+    this.pullRefreshAtCtrl.reset();
+    this.pullRefreshLikeCtrl.reset();
+    disposeHiddenRefreshContent(this.hiddenRefreshWhisper);
+    disposeHiddenRefreshContent(this.hiddenRefreshReply);
+    disposeHiddenRefreshContent(this.hiddenRefreshAt);
+    disposeHiddenRefreshContent(this.hiddenRefreshLike);
+    this.hiddenRefreshWhisper = undefined;
+    this.hiddenRefreshReply = undefined;
+    this.hiddenRefreshAt = undefined;
+    this.hiddenRefreshLike = undefined;
     resetCommentTapGuard(this.threadCopyTapGuard);
     this.pageTrans.unbind();
     Motion.endTransitionPriority('msg_swiper');
@@ -1086,6 +1119,21 @@ export struct MessagesPage {
     }
   }
 
+  private resetInactivePullRefreshIndicators(activeKind: string): void {
+    if (activeKind !== 'whisper' && !this.refreshingWhisper) {
+      this.pullRefreshWhisperCtrl.reset();
+    }
+    if (activeKind !== 'reply' && !this.refreshingReply) {
+      this.pullRefreshReplyCtrl.reset();
+    }
+    if (activeKind !== 'at' && !this.refreshingAt) {
+      this.pullRefreshAtCtrl.reset();
+    }
+    if (activeKind !== 'like' && !this.refreshingLike) {
+      this.pullRefreshLikeCtrl.reset();
+    }
+  }
+
   private commitSwiperTarget(targetIdx: number, playHaptic: boolean): void {
     if (targetIdx < 0 || targetIdx >= MSG_TABS.length) {
       return;
@@ -1098,6 +1146,7 @@ export struct MessagesPage {
       }
       this.tab = nextId;
     }
+    this.resetInactivePullRefreshIndicators(nextId);
     this.activateTab(nextId);
   }
 
@@ -3280,31 +3329,33 @@ export struct MessagesPage {
         .layoutWeight(1)
         .padding({ top: this.msgContentTopPad() })
         .justifyContent(FlexAlign.Center)
-      } else if (this.sessions.length === 0) {
-        Column({ space: 12 }) {
-          if (this.hiddenWhisperUnread > 0) {
-            Column() {
-              this.hiddenWhisperBanner()
-            }
-            .width('100%')
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
-          }
-          EmptyStateView({
-            symbol: $r('sys.symbol.message'),
-            title: BiliHttp.hasLoginCookie() ? '暂时没有私信会话' : '登录后查看并回复私信消息',
-            actionLabel: BiliHttp.hasLoginCookie() ? '' : '去登录',
-            onAction: () => {
-              this.stack.pushPathByName('login', null);
-            }
-          })
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .padding({ top: this.msgContentTopPad() })
-        .justifyContent(FlexAlign.Center)
       } else {
-        Refresh({ refreshing: $$this.refreshingWhisper }) {
-          List({ space: this.msgListBox().listSpace }) {
+        Stack({ alignContent: Alignment.Top }) {
+          Refresh({ refreshing: $$this.refreshingWhisper, refreshingContent: this.hiddenRefreshWhisper }) {
+            if (this.sessions.length === 0) {
+              Column({ space: 12 }) {
+                if (this.hiddenWhisperUnread > 0) {
+                  Column() {
+                    this.hiddenWhisperBanner()
+                  }
+                  .width('100%')
+                  .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+                }
+                EmptyStateView({
+                  symbol: $r('sys.symbol.message'),
+                  title: BiliHttp.hasLoginCookie() ? '暂时没有私信会话' : '登录后查看并回复私信消息',
+                  actionLabel: BiliHttp.hasLoginCookie() ? '' : '去登录',
+                  onAction: () => {
+                    this.stack.pushPathByName('login', null);
+                  }
+                })
+              }
+              .width('100%')
+              .height('100%')
+              .padding({ top: this.msgContentTopPad() })
+              .justifyContent(FlexAlign.Center)
+            } else {
+              List({ space: this.msgListBox().listSpace }) {
             if (this.hiddenWhisperUnread > 0) {
               ListItem() {
                 this.hiddenWhisperBanner()
@@ -3427,14 +3478,34 @@ export struct MessagesPage {
           .contentEndOffset(this.resolvedBottomOffset(20))
           .width('100%')
           .height('100%')
-          .padding({ left: this.msgListBox().outerPadH, right: this.msgListBox().outerPadH })
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
+              .padding({ left: this.msgListBox().outerPadH, right: this.msgListBox().outerPadH })
+              .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.Spring)
+            }
+          }
+          .refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)
+          .pullToRefresh(true)
+          .onOffsetChange((offset: number) => {
+            this.pullRefreshWhisperCtrl.notifyOffset(offset, PULL_REFRESH_TRIGGER_OFFSET_VP);
+          })
+          .onStateChange((state: RefreshStatus) => {
+            this.pullRefreshWhisperCtrl.notifyState(state);
+          })
+          .onRefreshing(() => {
+            Haptics.soft();
+            void this.loadTab('whisper', true);
+          })
+          .width('100%')
+          .height('100%')
+
+          FloatingRefreshOverlay({
+            firstCardRestTopVp: this.msgContentTopPad(),
+            refreshing: this.refreshingWhisper,
+            triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+            indicatorId: 'messages_pull_refresh_whisper',
+            controller: this.pullRefreshWhisperCtrl
+          })
         }
-        .onRefreshing(() => {
-          Haptics.soft();
-          void this.loadTab('whisper', true);
-        })
         .width('100%')
         .layoutWeight(1)
       }
@@ -3914,13 +3985,33 @@ export struct MessagesPage {
               .padding({ top: this.msgContentTopPad() })
               .justifyContent(FlexAlign.Center)
             } else {
-              Refresh({ refreshing: $$this.refreshingReply }) {
-                this.feedListView('reply', '暂时没有回复消息', $r('sys.symbol.message'))
+              Stack({ alignContent: Alignment.Top }) {
+                Refresh({ refreshing: $$this.refreshingReply, refreshingContent: this.hiddenRefreshReply }) {
+                  this.feedListView('reply', '暂时没有回复消息', $r('sys.symbol.message'))
+                }
+                .refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)
+                .pullToRefresh(true)
+                .onOffsetChange((offset: number) => {
+                  this.pullRefreshReplyCtrl.notifyOffset(offset, PULL_REFRESH_TRIGGER_OFFSET_VP);
+                })
+                .onStateChange((state: RefreshStatus) => {
+                  this.pullRefreshReplyCtrl.notifyState(state);
+                })
+                .onRefreshing(() => {
+                  Haptics.soft();
+                  void this.loadTab('reply', true);
+                })
+                .width('100%')
+                .height('100%')
+
+                FloatingRefreshOverlay({
+                  firstCardRestTopVp: this.msgContentTopPad(),
+                  refreshing: this.refreshingReply,
+                  triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+                  indicatorId: 'messages_pull_refresh_reply',
+                  controller: this.pullRefreshReplyCtrl
+                })
               }
-              .onRefreshing(() => {
-                Haptics.soft();
-                void this.loadTab('reply', true);
-              })
               .width('100%')
               .layoutWeight(1)
             }
@@ -3938,13 +4029,33 @@ export struct MessagesPage {
               .padding({ top: this.msgContentTopPad() })
               .justifyContent(FlexAlign.Center)
             } else {
-              Refresh({ refreshing: $$this.refreshingAt }) {
-                this.feedListView('at', '暂时没有 @我的消息', $r('sys.symbol.bell'))
+              Stack({ alignContent: Alignment.Top }) {
+                Refresh({ refreshing: $$this.refreshingAt, refreshingContent: this.hiddenRefreshAt }) {
+                  this.feedListView('at', '暂时没有 @我的消息', $r('sys.symbol.bell'))
+                }
+                .refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)
+                .pullToRefresh(true)
+                .onOffsetChange((offset: number) => {
+                  this.pullRefreshAtCtrl.notifyOffset(offset, PULL_REFRESH_TRIGGER_OFFSET_VP);
+                })
+                .onStateChange((state: RefreshStatus) => {
+                  this.pullRefreshAtCtrl.notifyState(state);
+                })
+                .onRefreshing(() => {
+                  Haptics.soft();
+                  void this.loadTab('at', true);
+                })
+                .width('100%')
+                .height('100%')
+
+                FloatingRefreshOverlay({
+                  firstCardRestTopVp: this.msgContentTopPad(),
+                  refreshing: this.refreshingAt,
+                  triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+                  indicatorId: 'messages_pull_refresh_at',
+                  controller: this.pullRefreshAtCtrl
+                })
               }
-              .onRefreshing(() => {
-                Haptics.soft();
-                void this.loadTab('at', true);
-              })
               .width('100%')
               .layoutWeight(1)
             }
@@ -3962,13 +4073,33 @@ export struct MessagesPage {
               .padding({ top: this.msgContentTopPad() })
               .justifyContent(FlexAlign.Center)
             } else {
-              Refresh({ refreshing: $$this.refreshingLike }) {
-                this.feedListView('like', '暂时没有收到的赞', $r('sys.symbol.hand_thumbsup'))
+              Stack({ alignContent: Alignment.Top }) {
+                Refresh({ refreshing: $$this.refreshingLike, refreshingContent: this.hiddenRefreshLike }) {
+                  this.feedListView('like', '暂时没有收到的赞', $r('sys.symbol.hand_thumbsup'))
+                }
+                .refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)
+                .pullToRefresh(true)
+                .onOffsetChange((offset: number) => {
+                  this.pullRefreshLikeCtrl.notifyOffset(offset, PULL_REFRESH_TRIGGER_OFFSET_VP);
+                })
+                .onStateChange((state: RefreshStatus) => {
+                  this.pullRefreshLikeCtrl.notifyState(state);
+                })
+                .onRefreshing(() => {
+                  Haptics.soft();
+                  void this.loadTab('like', true);
+                })
+                .width('100%')
+                .height('100%')
+
+                FloatingRefreshOverlay({
+                  firstCardRestTopVp: this.msgContentTopPad(),
+                  refreshing: this.refreshingLike,
+                  triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+                  indicatorId: 'messages_pull_refresh_like',
+                  controller: this.pullRefreshLikeCtrl
+                })
               }
-              .onRefreshing(() => {
-                Haptics.soft();
-                void this.loadTab('like', true);
-              })
               .width('100%')
               .layoutWeight(1)
             }

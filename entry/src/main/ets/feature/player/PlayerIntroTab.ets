@@ -43,6 +43,7 @@ import {
   shouldShowPlayerSeasonCard
 } from '../../core/api/SeasonSubscribeHelper';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
 import { PlayerActionBarView } from './PlayerActionBar';
 import {
@@ -480,6 +481,7 @@ export struct PlayerIntroTabView {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    HomeRcmdCache.setExternalScrollActive('player_intro_tab', false);
     this.touchPrewarm.clear();
     this.resetIntroDescSelection();
     this.clearPartsLocateTimer();
@@ -2948,6 +2950,9 @@ export struct PlayerIntroTabView {
     .cachedCount(resolvePlayerListCachedCount(3, this.preloadReady))
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+    .onScrollStart(() => {
+      HomeRcmdCache.setExternalScrollActive('player_intro_tab', true);
+    })
     .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
       if (this.shouldBlockScrollForStageDrag(scrollOffset, scrollSource)) {
         return { offsetRemain: 0 };
@@ -2965,6 +2970,7 @@ export struct PlayerIntroTabView {
       }
     })
     .onScrollStop(() => {
+      HomeRcmdCache.setExternalScrollActive('player_intro_tab', false);
       try {
         const y: number = this.scroller.currentOffset().yOffset;
         this.lastReportedIntroScrollY = y;
@@ -3018,6 +3024,10 @@ export struct PlayerRelatedTabView {
 
   aboutToAppear(): void {
     this.syncRelatedSource();
+  }
+
+  aboutToDisappear(): void {
+    HomeRcmdCache.setExternalScrollActive('player_related_tab', false);
   }
 
   private syncRelatedSource(): void {
@@ -3075,6 +3085,9 @@ export struct PlayerRelatedTabView {
     .cachedCount(resolvePlayerListCachedCount(6, this.preloadReady))
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+    .onScrollStart(() => {
+      HomeRcmdCache.setExternalScrollActive('player_related_tab', true);
+    })
     .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
       if (this.shouldBlockScrollForStageDrag(scrollOffset, scrollSource)) {
         return { offsetRemain: 0 };
@@ -3092,6 +3105,7 @@ export struct PlayerRelatedTabView {
       }
     })
     .onScrollStop(() => {
+      HomeRcmdCache.setExternalScrollActive('player_related_tab', false);
       try {
         const y: number = this.scroller.currentOffset().yOffset;
         this.lastReportedRelatedScrollY = y;

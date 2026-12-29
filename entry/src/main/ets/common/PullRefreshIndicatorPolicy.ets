@@ -22,6 +22,21 @@ export const PULL_REFRESH_INDICATOR_SIZE_VP: number = 32;
 export const PULL_REFRESH_INDICATOR_BOX_HEIGHT_VP: number = 36;
 export const PULL_REFRESH_INDICATOR_BOTTOM_PAD_VP: number = 2;
 
+/** Scroll 内嵌 FloatingRefreshTopSpacer 完整显示（不被 Scroll y<0 裁剪）所需的最小 topPad（vp） */
+export const PULL_REFRESH_INDICATOR_MIN_SPACER_VP: number =
+  PULL_REFRESH_INDICATOR_BOX_HEIGHT_VP + PULL_REFRESH_INDICATOR_BOTTOM_PAD_VP;
+
+/** 首页参考 Column 间距与紧跟卡片恒定距离（10 + 2 + (36 - 32)/2 = 14vp；槽顶距首卡顶 48vp） */
+export const PULL_REFRESH_HOME_COLUMN_SPACE_VP: number = 10;
+export const PULL_REFRESH_CARD_GAP_VP: number =
+  PULL_REFRESH_HOME_COLUMN_SPACE_VP +
+  PULL_REFRESH_INDICATOR_BOTTOM_PAD_VP +
+  (PULL_REFRESH_INDICATOR_BOX_HEIGHT_VP - PULL_REFRESH_INDICATOR_SIZE_VP) / 2;
+export const PULL_REFRESH_OVERLAY_BOX_ABOVE_CARD_VP: number =
+  PULL_REFRESH_INDICATOR_BOX_HEIGHT_VP +
+  PULL_REFRESH_HOME_COLUMN_SPACE_VP +
+  PULL_REFRESH_INDICATOR_BOTTOM_PAD_VP;
+
 /** 淡入与可见门限：前 6vp 仍隐于顶栏胶囊背后，6vp..34vp 随露出顶栏底沿平滑浮现 */
 export const PULL_REFRESH_VISIBLE_EPSILON_VP: number = 0.5;
 export const PULL_REFRESH_FADE_START_VP: number = 6;
@@ -167,7 +182,8 @@ export function resolvePullRefreshVisualState(
 export function shouldDispatchPullRefreshOffset(
   prevOffsetVp: number,
   nextOffsetVp: number,
-  triggerOffsetVp: number = PULL_REFRESH_TRIGGER_OFFSET_VP
+  triggerOffsetVp: number = PULL_REFRESH_TRIGGER_OFFSET_VP,
+  trackBeyondTrigger: boolean = false
 ): boolean {
   const prev: number = normalizePullRefreshOffsetVp(prevOffsetVp);
   const next: number = normalizePullRefreshOffsetVp(nextOffsetVp);
@@ -183,12 +199,93 @@ export function shouldDispatchPullRefreshOffset(
   if (prevZero && nextZero) {
     return false;
   }
-  if (prev >= safeTrigger && next >= safeTrigger) {
+  if (!trackBeyondTrigger && prev >= safeTrigger && next >= safeTrigger) {
     return false;
   }
   return Math.abs(next - prev) >= PULL_REFRESH_OFFSET_DISPATCH_EPSILON_VP ||
     (prev < safeTrigger && next >= safeTrigger) ||
     (prev >= safeTrigger && next < safeTrigger);
+}
+
+/**
+ * 判断顶部留白是否足够在 Scroll 内部直接通过 FloatingRefreshTopSpacer 渲染而不被 Scroll(y < 0) 裁剪：
+ * - 当 topPadVp >= 38vp（首页、我的、听视频、动态经典模式、动态滑屏无吸顶 UP 栏）时，圆圈完整落于 Scroll [0, topPadVp] 内；
+ * - 当 topPadVp < 38vp（如动态滑屏吸顶 UP 栏下 topPadVp = 6vp）时，必须切至外层 Stack 兄弟 FloatingRefreshOverlay，
+ *   否则圆圈会被 Scroll 顶部边界直接裁切消失。
+ */
+export function canRenderPullRefreshInScrollSpacer(topPadVp: number): boolean {
+  return Number.isFinite(topPadVp) && topPadVp >= PULL_REFRESH_INDICATOR_MIN_SPACER_VP;
+}
+
+/**
+ * 解析 FloatingRefreshOverlay 的有效下拉位移（vp）：
+ * - 手指拖拽/过阈值/收起全阶段严格 1:1 跟随 Refresh.onOffsetChange 真实位移；
+ * - 仅当处于 RefreshStatus.Refresh 且未收到有效位移（如程序式触发 refreshing=true 而不派发 onOffsetChange）时，
+ *   回退至 triggerOffsetVp，防止圆圈停留在顶栏/吸顶栏背后不可见。
+ */
+export function resolveOverlayPullRefreshOffsetVp(
+  rawOffsetVp: number,
+  status: number,
+  refreshing: boolean,
+  triggerOffsetVp: number = PULL_REFRESH_TRIGGER_OFFSET_VP
+): number {
+  const offsetVp: number = normalizePullRefreshOffsetVp(rawOffsetVp);
+  const safeTrigger: number = (Number.isFinite(triggerOffsetVp) && triggerOffsetVp > 8)
+    ? triggerOffsetVp
+    : PULL_REFRESH_TRIGGER_OFFSET_VP;
+  if (
+    status !== PULL_REFRESH_STATUS_DONE &&
+    offsetVp <= PULL_REFRESH_VISIBLE_EPSILON_VP &&
+    (status === PULL_REFRESH_STATUS_REFRESH || refreshing)
+  ) {
+    return safeTrigger;
+  }
+  return offsetVp;
+}
+
+/**
+ * 计算外层兄弟浮层 FloatingRefreshOverlay 容器（36vp 高）顶边在宿主 Stack 坐标系中的 Y（vp）：
+ * - 与首页 FloatingRefreshTopSpacer 共享同一几何基准：无论静止首卡位于哪一高度（如消息中心 List.contentStartOffset
+ *   或动态滑屏吸顶 UP 栏下 16vp），圆圈下沿到首卡顶边间距始终恒定为 14vp（与首页完全对齐）。
+ */
+export function computeOverlayIndicatorBoxTopVp(
+  firstCardRestTopVp: number,
+  pullOffsetVp: number
+): number {
+  const safeCardRestTop: number = Number.isFinite(firstCardRestTopVp) && firstCardRestTopVp >= 0
+    ? firstCardRestTopVp
+    : 0;
+  const safePull: number = normalizePullRefreshOffsetVp(pullOffsetVp);
+  return safeCardRestTop - PULL_REFRESH_OVERLAY_BOX_ABOVE_CARD_VP + safePull;
+}
+
+/**
+ * 计算 FloatingRefreshOverlay 圆圈在宿主坐标系中的精确纵向范围（供回归单测校验与首页 100% 几何对齐）。
+ */
+export function computeOverlayIndicatorBounds(
+  firstCardRestTopVp: number,
+  topBarBottomVp: number,
+  pullOffsetVp: number
+): PullRefreshIndicatorBounds {
+  const safeCardRestTop: number = Number.isFinite(firstCardRestTopVp) && firstCardRestTopVp >= 0
+    ? firstCardRestTopVp
+    : 0;
+  const safeBarBottom: number = Number.isFinite(topBarBottomVp) && topBarBottomVp >= 0 ? topBarBottomVp : 0;
+  const safePull: number = normalizePullRefreshOffsetVp(pullOffsetVp);
+
+  const innerInset: number = (PULL_REFRESH_INDICATOR_BOX_HEIGHT_VP - PULL_REFRESH_INDICATOR_SIZE_VP) / 2;
+  const boxTopVp: number = computeOverlayIndicatorBoxTopVp(safeCardRestTop, safePull);
+  const indicatorTopVp: number = boxTopVp + innerInset;
+  const indicatorBottomVp: number = indicatorTopVp + PULL_REFRESH_INDICATOR_SIZE_VP;
+  const cardTopVp: number = safeCardRestTop + safePull;
+
+  return {
+    indicatorTopVp: indicatorTopVp,
+    indicatorBottomVp: indicatorBottomVp,
+    cardTopVp: cardTopVp,
+    gapToCardVp: cardTopVp - indicatorBottomVp,
+    clearanceBelowTopBarVp: indicatorTopVp - safeBarBottom
+  };
 }
 
 /**

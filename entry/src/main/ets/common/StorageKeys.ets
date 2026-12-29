@@ -77,6 +77,7 @@ export class StorageKeys {
   static readonly SETTINGS_NEW_BADGE_REV: string = 'settingsNewBadgeRev';
   static readonly SIMPLE_SETTINGS_MODE: string = 'simpleSettingsMode';
   static readonly AUTH_REFRESH_TICK: string = 'authRefreshTick';
+  static readonly QR_LOGIN_SELF_REDIRECT_TICK: string = 'qrLoginSelfRedirectTick';
   static readonly MINE_ASSETS_TICK: string = 'mineAssetsTick';
   static readonly MINE_HISTORY_TICK: string = 'mineHistoryTick';
   static readonly UP_REMARK_REV: string = 'upRemarkRev';

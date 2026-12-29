@@ -1,6 +1,7 @@
 import { LivePlayInfo, LiveQualityOption, LiveStreamCandidate } from '../../common/Types';
 import { BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
+import { resolveLiveHostTier } from '../player/LiveStreamStrategyRules';
 import { PrefsStore } from '../storage/PrefsStore';
 import { asNum, asObj, asStr } from './BiliApiJson';
 
@@ -43,61 +44,41 @@ function isLivePcdnHost(url: string): boolean {
   return false;
 }
 
-function isLiveOverseasOrSlowHost(url: string): boolean {
-  if (NetUtil.isHostSlow(url)) {
-    return true;
-  }
-  const host: string = NetUtil.extractHost(url);
-  if (host === '') {
-    return false;
-  }
-  return host.indexOf('akamaized.net') >= 0 || host.indexOf('mirrorakam') >= 0 ||
-    host.indexOf('ov-gotcha') >= 0 || host.indexOf('-ov.') >= 0 ||
-    host.startsWith('cn-hk-');
-}
-
 function liveHostRank(url: string): number {
-  if (NetUtil.isHostBlacklisted(url)) {
-    return 3;
-  }
+  const host: string = NetUtil.extractHost(url);
   const directCell: boolean = PrefsStore.settings().biliDirectTraffic && NetUtil.isCellular();
-  if (directCell) {
-    if (NetUtil.isDirectTrafficWhitelistHost(url)) {
-      return NetUtil.isHostSlow(url) ? 1 : 0;
-    }
-    if (isLivePcdnHost(url) || isLiveOverseasOrSlowHost(url)) {
-      return 2;
-    }
-    // 非 *.bilivideo.com 域名在定向流量模式下降权至白名单之后
-    return 2;
-  }
-  if (isLivePcdnHost(url)) {
-    return 2;
-  }
-  if (isLiveOverseasOrSlowHost(url)) {
-    return 1;
-  }
-  return 0;
+  return resolveLiveHostTier({
+    url: url,
+    host: host,
+    blacklisted: NetUtil.isHostBlacklisted(url),
+    slow: NetUtil.isHostSlow(url),
+    pcdn: isLivePcdnHost(url),
+    directCellMode: directCell,
+    directWhitelist: directCell && NetUtil.isDirectTrafficWhitelistHost(url)
+  });
 }
 
 function sortLiveBucket(list: LiveStreamCandidate[]): LiveStreamCandidate[] {
-  const clean: LiveStreamCandidate[] = [];
+  const edge: LiveStreamCandidate[] = [];
+  const gotcha: LiveStreamCandidate[] = [];
   const slow: LiveStreamCandidate[] = [];
   const pcdn: LiveStreamCandidate[] = [];
   const bad: LiveStreamCandidate[] = [];
   for (let i = 0; i < list.length; i++) {
     const rank: number = liveHostRank(list[i].url);
     if (rank === 0) {
-      clean.push(list[i]);
+      edge.push(list[i]);
     } else if (rank === 1) {
-      slow.push(list[i]);
+      gotcha.push(list[i]);
     } else if (rank === 2) {
+      slow.push(list[i]);
+    } else if (rank === 3) {
       pcdn.push(list[i]);
     } else {
       bad.push(list[i]);
     }
   }
-  return clean.concat(slow).concat(pcdn).concat(bad);
+  return edge.concat(gotcha).concat(slow).concat(pcdn).concat(bad);
 }
 
 export class BiliLiveApi {
@@ -105,9 +86,9 @@ export class BiliLiveApi {
    * 直播间多协议/多 CDN 候选流信息：
    * - 携带 live.bilibili.com Referer/Origin 与 buvid，避免风控空流与 403；
    * - 校验 live_status，精准区分未开播 / 轮播 / 流不可用；
-   * - 优先 AVC (H.264) 并按「HLS fMP4 -> HTTP-FLV -> HLS TS」跨协议交错排序备用主机：
-   *   HLS fMP4 与点播 DASH 同属 ISOBMFF 分片硬解管线，在鸿蒙 HiStreamer 上无 HTTP-FLV 的高频解封装停顿抖动且支持按片重试，
-   *   同时保留 HTTP-FLV 与 HLS TS 作为秒级跨协议故障转移备选。
+   * - 优先 AVC (H.264) 并按「HTTP-FLV -> HLS fMP4 -> HLS TS」跨协议交错排序备用主机：
+   *   HTTP-FLV 单条长连接在鸿蒙 HiStreamer 上 293ms 完成探测、无 1s m3u8 轮询与分片边界卡顿，
+   *   同时按直连区域边缘节点优先于 gotcha 302 节点排序，并保留 HLS fMP4 / HLS TS 跨协议故障转移。
    */
   static async fetchLivePlayInfo(roomId: number, qn: number = 150): Promise<LivePlayInfo> {
     const emptyInfo: LivePlayInfo = {
@@ -327,8 +308,8 @@ export class BiliLiveApi {
       }
     };
 
-    // 第一轮跨协议交错：主 HLS-fMP4 -> 主 HTTP-FLV -> 主 HLS-TS；优先走与点播同源的 fMP4 分片硬解管线规避 FLV 解封装抖动，异常 1 跳即切换协议
-    const primaryBuckets: LiveStreamCandidate[][] = [sFmp4Avc, sFlvAvc, sTsAvc];
+    // 第一轮跨协议交错：主 HTTP-FLV -> 主 HLS-fMP4 -> 主 HLS-TS；优先走直连边缘 HTTP-FLV 单长连接秒开，异常 1 跳即跨协议容灾
+    const primaryBuckets: LiveStreamCandidate[][] = [sFlvAvc, sFmp4Avc, sTsAvc];
     for (let slot = 0; slot < 2; slot++) {
       for (let b = 0; b < primaryBuckets.length; b++) {
         if (slot < primaryBuckets[b].length) {
@@ -355,7 +336,7 @@ export class BiliLiveApi {
       const wlCands: LiveStreamCandidate[] = [];
       const fbCands: LiveStreamCandidate[] = [];
       for (let i = 0; i < ordered.length; i++) {
-        if (liveHostRank(ordered[i].url) <= 1) {
+        if (liveHostRank(ordered[i].url) <= 2) {
           wlCands.push(ordered[i]);
         } else {
           fbCands.push(ordered[i]);

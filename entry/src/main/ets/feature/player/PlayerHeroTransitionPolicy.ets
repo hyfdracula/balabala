@@ -273,3 +273,48 @@ export function resolveHeroPopSurfaceSnapPolicy(
     deadlineMs: forPip ? 70 : 38
   };
 }
+
+/**
+ * 判定一镜到底进场（Hero Push）首帧是否应延后登记 `SafeArea.enterPlayerOrientationScope`（即写 `playerRouteActive = true`）：
+ * - 写入 `playerRouteActive = true` 会同步唤醒底层 ShellPage 与首页/动态/我的/听四张宿主页的 @Watch；
+ * - 进场 Hero 期间首页正作为底图执行纯 GPU 景深微缩，延后至 Hero 落稳后再同步该全局标记可削减首帧主线程尖峰。
+ */
+export function shouldDeferPlayerScopeEntryDuringHeroPush(
+  heroActive: boolean,
+  isFullscreen: boolean,
+  adoptedFromPip: boolean
+): boolean {
+  return heroActive && !isFullscreen && !adoptedFromPip;
+}
+
+/**
+ * 判定一镜到底进场首帧是否应将 `avCtrl.ensureCreated()`（原生 AVPlayer 创建及 11 路 NAPI 回调绑定）
+ * 错峰 32ms 避开 aboutToAppear 第 0 帧建树竞争（PlayPreloadCache 网络流预热仍于 0ms 并行起飞）。
+ */
+export function shouldDeferAvPlayerCreateOnHeroPush(
+  heroActive: boolean,
+  adoptedFromPip: boolean
+): boolean {
+  return heroActive && !adoptedFromPip;
+}
+
+/**
+ * 计算一镜到底进场时 XComponent 视频 Surface 挂载的有效避峰延迟（ms）：
+ * - 鸿蒙实测中，在 Hero 飞行前半程（64ms）挂载 XComponent 会同步触发 `RSSurfaceNode::Create` + `APS_MANAGER`
+ *   IPC 造成 ~196ms 主线程卡顿，且翻动 `renderGroup(true -> false)` 触发半透明阶段全屏 SaveLayer；
+ * - 将挂载点顺延至视觉落位约 78% 处（封面已临近贴顶、页面不透明度接近 1），确保全程零飞行中段卡顿且不拖慢起播。
+ */
+export function resolveHeroPushEffectiveSurfaceMountDelayMs(
+  specSurfaceMountDelayMs: number,
+  visualSettleMs: number,
+  useSpring: boolean
+): number {
+  const base: number = Number.isFinite(specSurfaceMountDelayMs) && specSurfaceMountDelayMs > 0
+    ? Math.round(specSurfaceMountDelayMs)
+    : 64;
+  const settle: number = Number.isFinite(visualSettleMs) && visualSettleMs > 120
+    ? Math.round(visualSettleMs)
+    : 340;
+  const target: number = Math.round(settle * (useSpring ? 0.78 : 0.74));
+  return Math.max(base, Math.min(settle - 28, target));
+}

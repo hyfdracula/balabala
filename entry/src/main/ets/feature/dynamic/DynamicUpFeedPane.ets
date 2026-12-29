@@ -5,6 +5,7 @@ import { EmptyStateView, FloatingBarSpec, ShellBottomSpacer } from '../../common
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
   FloatingRefreshController,
+  FloatingRefreshOverlay,
   FloatingRefreshTopSpacer,
   createHiddenRefreshContent,
   disposeHiddenRefreshContent
@@ -13,7 +14,11 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
-import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
+import {
+  PULL_REFRESH_HOME_COLUMN_SPACE_VP,
+  PULL_REFRESH_TRIGGER_OFFSET_VP,
+  canRenderPullRefreshInScrollSpacer
+} from '../../common/PullRefreshIndicatorPolicy';
 import { resolveDynamicMediaSourceSize, stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import {
@@ -30,6 +35,7 @@ import {
 } from '../../common/Types';
 import { BiliUserApi, DynamicFeedPage } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   HOME_LOAD_MORE_ERROR_COOLDOWN_MS,
@@ -311,6 +317,10 @@ export struct DynamicUpFeedPane {
 
   private cacheKey(): string {
     return this.upMid > 0 ? (String(this.upMid) + '_all') : ('0_' + this.filterType);
+  }
+
+  private externalScrollKey(): string {
+    return 'dynamic_up_pane_' + String(this.upMid);
   }
 
   private contentTopPadVp(): number {
@@ -876,6 +886,7 @@ export struct DynamicUpFeedPane {
         this.schedulePostCommitWindowExpand(this.feedReqSeq);
       }
     } else {
+      HomeRcmdCache.setExternalScrollActive(this.externalScrollKey(), false);
       this.saveCurrentToCacheIfValid();
       if (!this.refreshing) {
         this.pullRefreshCtrl.reset();
@@ -1031,6 +1042,7 @@ export struct DynamicUpFeedPane {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    HomeRcmdCache.setExternalScrollActive(this.externalScrollKey(), false);
     this.saveCurrentToCacheIfValid();
     if (this.sharedPaneBridges.get(this.upMid) === this.bridge) {
       this.sharedPaneBridges.delete(this.upMid);
@@ -1454,18 +1466,24 @@ export struct DynamicUpFeedPane {
   }
 
   build() {
-    Refresh({ refreshing: $$this.refreshing, refreshingContent: this.hiddenRefreshContent }) {
-      Scroll(this.scroller) {
-        Column({ space: 10 }) {
-          FloatingRefreshTopSpacer({
-            topPadVp: this.contentTopPadVp(),
-            refreshing: this.refreshing,
-            triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
-            indicatorId: this.upMid === 0 ? 'dynamic_pull_refresh_indicator' : ('dynamic_swiper_refresh_' + this.upMid),
-            controller: this.pullRefreshCtrl
-          })
+    Stack({ alignContent: Alignment.Top }) {
+      Refresh({ refreshing: $$this.refreshing, refreshingContent: this.hiddenRefreshContent }) {
+        Scroll(this.scroller) {
+          Column({ space: PULL_REFRESH_HOME_COLUMN_SPACE_VP }) {
+            if (canRenderPullRefreshInScrollSpacer(this.contentTopPadVp())) {
+              FloatingRefreshTopSpacer({
+                topPadVp: this.contentTopPadVp(),
+                refreshing: this.refreshing,
+                triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+                indicatorId: this.upMid === 0 ? 'dynamic_pull_refresh_indicator' : ('dynamic_swiper_refresh_' + this.upMid),
+                controller: this.pullRefreshCtrl
+              })
+            } else {
+              Blank()
+                .height(this.contentTopPadVp())
+            }
 
-          this.liveUpsStrip()
+            this.liveUpsStrip()
 
           Column({ space: this.dynBoxLayout().continuous && !this.dynBoxLayout().showCardChrome ? 0 : 10 }) {
             this.upLiveBannerView()
@@ -1579,6 +1597,7 @@ export struct DynamicUpFeedPane {
         if (!this.isPaneActive()) {
           return;
         }
+        HomeRcmdCache.setExternalScrollActive(this.externalScrollKey(), scrollState !== ScrollState.Idle);
         const isSc: boolean = y > 10;
         if (isSc !== this.lastReportedScrolled) {
           this.lastReportedScrolled = isSc;
@@ -1626,6 +1645,7 @@ export struct DynamicUpFeedPane {
         return { offsetRemain: offset };
       })
       .onScrollStop(() => {
+        HomeRcmdCache.setExternalScrollActive(this.externalScrollKey(), false);
         if (!this.isPaneActive()) {
           return;
         }
@@ -1681,5 +1701,19 @@ export struct DynamicUpFeedPane {
     })
     .width('100%')
     .height('100%')
+
+      if (!canRenderPullRefreshInScrollSpacer(this.contentTopPadVp())) {
+        FloatingRefreshOverlay({
+          firstCardRestTopVp: this.contentTopPadVp() + PULL_REFRESH_HOME_COLUMN_SPACE_VP,
+          refreshing: this.refreshing,
+          triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+          indicatorId: this.upMid === 0 ? 'dynamic_pull_refresh_indicator' : ('dynamic_swiper_refresh_' + this.upMid),
+          controller: this.pullRefreshCtrl
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .clip(true)
   }
 }

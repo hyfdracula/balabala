@@ -37,6 +37,10 @@ import {
   LAUNCH_SPLASH_ICON_FOLLOW,
   normalizeLaunchSplashIconMode
 } from '../../common/LaunchSplashPolicy';
+import {
+  PREFS_FLUSH_BUSY_DEFER_MS,
+  shouldDeferPrefsFlushForBusyUi
+} from '../../common/ScrollPerfRules';
 import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
 import {
   PlayerControlLayoutConfig,
@@ -1635,6 +1639,27 @@ export class PrefsStore {
   private static recentWatched: Map<string, number> = new Map<string, number>();
   private static recentSeenFlushTimer: number = -1;
   private static recentSeenDirty: boolean = false;
+  private static flushBusyChecker: (() => boolean) | null = null;
+  private static bgFlushDeferCount: number = 0;
+  private static audioQueueSnapDirty: boolean = false;
+  private static pendingAudioQueueSnapPayload: string = '';
+  private static homeSnapDirty: boolean = false;
+  private static homeSnapWriteCtx: boolean = false;
+
+  static setFlushBusyChecker(checker: (() => boolean) | null): void {
+    PrefsStore.flushBusyChecker = checker;
+  }
+
+  private static isUiBusyForBgFlush(): boolean {
+    if (PrefsStore.flushBusyChecker === null) {
+      return false;
+    }
+    try {
+      return PrefsStore.flushBusyChecker();
+    } catch (_e) {
+      return false;
+    }
+  }
 
   static isInitialized(): boolean {
     return PrefsStore.ready;
@@ -1924,12 +1949,33 @@ export class PrefsStore {
         wrote = true;
       }
     }
+    if (PrefsStore.audioQueueSnapDirty) {
+      PrefsStore.audioQueueSnapDirty = false;
+      try {
+        PrefsStore.pref.putSync('listen_queue_snap_v1', PrefsStore.pendingAudioQueueSnapPayload);
+        wrote = true;
+      } catch (_ae) {
+      }
+    }
+    if (PrefsStore.homeSnapDirty && PrefsStore.cachedHomeSnap !== null) {
+      PrefsStore.homeSnapDirty = false;
+      const writeCtx: boolean = PrefsStore.homeSnapWriteCtx;
+      PrefsStore.homeSnapWriteCtx = false;
+      try {
+        PrefsStore.pref.putSync('home_rcmd_snap', JSON.stringify(PrefsStore.cachedHomeSnap));
+        if (PrefsStore.cachedHomeSnap.length === 0 || writeCtx) {
+          PrefsStore.pref.putSync('home_rcmd_snap_ctx', PrefsStore.cachedHomeSnapCtx);
+        }
+        wrote = true;
+      } catch (_hs) {
+      }
+    }
     return wrote;
   }
 
   /**
-   * 合并非关键高频后台持久化（观看进度、本地观看历史、近期曝光/已看去重表）为单次批写 + 单次异步 `pref.flush()`，
-   * 避免连续切换视频或连按返回时单秒触发 3~4 次整文件 `balabala_cfg` XML 重写阻塞磁盘 I/O。
+   * 合并非关键高频后台持久化（观看进度、本地观看历史、近期曝光/已看去重表、听视频队列快照）为单次批写 + 单次异步 `pref.flush()`，
+   * 避免连续切换视频、连按返回或滚屏期触发整文件 `balabala_cfg` XML 重写阻塞磁盘 I/O 与 UI 掉帧。
    */
   private static scheduleCoalescedBgFlush(delayMs: number = 1400): void {
     if (PrefsStore.pref === null) {
@@ -1938,6 +1984,12 @@ export class PrefsStore {
     PrefsStore.clearBgPrefFlushTimer();
     PrefsStore.bgPrefFlushTimer = setTimeout(() => {
       PrefsStore.bgPrefFlushTimer = -1;
+      if (shouldDeferPrefsFlushForBusyUi(PrefsStore.isUiBusyForBgFlush(), PrefsStore.bgFlushDeferCount)) {
+        PrefsStore.bgFlushDeferCount += 1;
+        PrefsStore.scheduleCoalescedBgFlush(PREFS_FLUSH_BUSY_DEFER_MS);
+        return;
+      }
+      PrefsStore.bgFlushDeferCount = 0;
       if (PrefsStore.writeDirtyBackgroundBuffersToPref() && PrefsStore.pref !== null) {
         try {
           void PrefsStore.pref.flush();
@@ -1962,6 +2014,7 @@ export class PrefsStore {
       PrefsStore.recentSeenFlushTimer = -1;
     }
     PrefsStore.clearBgPrefFlushTimer();
+    PrefsStore.bgFlushDeferCount = 0;
     if (PrefsStore.writeDirtyBackgroundBuffersToPref()) {
       PrefsStore.flushPrefSync();
     }
@@ -4198,6 +4251,17 @@ export class PrefsStore {
     if (PrefsStore.pref === null) {
       return;
     }
+    if (PrefsStore.isUiBusyForBgFlush()) {
+      PrefsStore.homeSnapDirty = true;
+      if (trimmed.length === 0 || contextKey !== undefined) {
+        PrefsStore.homeSnapWriteCtx = true;
+      }
+      PrefsStore.bgFlushDeferCount = 0;
+      PrefsStore.scheduleCoalescedBgFlush(PREFS_FLUSH_BUSY_DEFER_MS);
+      return;
+    }
+    PrefsStore.homeSnapDirty = false;
+    PrefsStore.homeSnapWriteCtx = false;
     try {
       PrefsStore.pref.putSync('home_rcmd_snap', JSON.stringify(trimmed));
       if (trimmed.length === 0 || contextKey !== undefined) {
@@ -6654,12 +6718,17 @@ export class PrefsStore {
   }
 
   static loadAudioQueueSnapshot(): AudioQueueSnapshot | null {
+    if (PrefsStore.audioQueueSnapDirty) {
+      return parseAudioQueueSnapshotJson(PrefsStore.pendingAudioQueueSnapPayload);
+    }
     return parseAudioQueueSnapshotJson(PrefsStore.getStr('listen_queue_snap_v1', ''));
   }
 
   static saveAudioQueueSnapshot(snap: AudioQueueSnapshot | null, syncFlush: boolean = false): void {
     const payload: string = (snap === null || snap.queue.length === 0) ? '' : serializeAudioQueueSnapshot(snap);
     if (syncFlush) {
+      PrefsStore.audioQueueSnapDirty = false;
+      PrefsStore.pendingAudioQueueSnapPayload = payload;
       if (PrefsStore.pref === null) {
         return;
       }
@@ -6670,6 +6739,15 @@ export class PrefsStore {
       }
       return;
     }
+    if (PrefsStore.isUiBusyForBgFlush()) {
+      PrefsStore.pendingAudioQueueSnapPayload = payload;
+      PrefsStore.audioQueueSnapDirty = true;
+      PrefsStore.bgFlushDeferCount = 0;
+      PrefsStore.scheduleCoalescedBgFlush(PREFS_FLUSH_BUSY_DEFER_MS);
+      return;
+    }
+    PrefsStore.audioQueueSnapDirty = false;
+    PrefsStore.pendingAudioQueueSnapPayload = payload;
     PrefsStore.putStr('listen_queue_snap_v1', payload);
   }
 

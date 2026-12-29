@@ -9,7 +9,9 @@ import {
   PULL_REFRESH_STATUS_INACTIVE,
   PULL_REFRESH_TRIGGER_OFFSET_VP,
   PullRefreshVisualState,
+  computeOverlayIndicatorBoxTopVp,
   normalizePullRefreshOffsetVp,
+  resolveOverlayPullRefreshOffsetVp,
   resolvePullRefreshVisualState,
   shouldDispatchPullRefreshOffset
 } from './PullRefreshIndicatorPolicy';
@@ -52,24 +54,37 @@ export function disposeHiddenRefreshContent(content: ComponentContent<Object> | 
 export class FloatingRefreshController {
   private offsetVp: number = 0;
   private status: number = PULL_REFRESH_STATUS_INACTIVE;
+  private trackBeyondTrigger: boolean = false;
+  private attachToken: number = 0;
   private onOffsetCb: ((offsetVp: number) => void) | undefined = undefined;
   private onStatusCb: ((status: number) => void) | undefined = undefined;
 
-  attach(onOffset: (offsetVp: number) => void, onStatus: (status: number) => void): void {
+  attach(
+    onOffset: (offsetVp: number) => void,
+    onStatus: (status: number) => void,
+    trackBeyondTrigger: boolean = false
+  ): number {
+    this.attachToken += 1;
+    this.trackBeyondTrigger = trackBeyondTrigger;
     this.onOffsetCb = onOffset;
     this.onStatusCb = onStatus;
     onStatus(this.status);
     onOffset(this.offsetVp);
+    return this.attachToken;
   }
 
-  detach(): void {
+  detach(token?: number): void {
+    if (token !== undefined && token !== this.attachToken) {
+      return;
+    }
+    this.trackBeyondTrigger = false;
     this.onOffsetCb = undefined;
     this.onStatusCb = undefined;
   }
 
   notifyOffset(rawOffsetVp: number, triggerOffsetVp: number = PULL_REFRESH_TRIGGER_OFFSET_VP): void {
     const next: number = normalizePullRefreshOffsetVp(rawOffsetVp);
-    if (!shouldDispatchPullRefreshOffset(this.offsetVp, next, triggerOffsetVp)) {
+    if (!shouldDispatchPullRefreshOffset(this.offsetVp, next, triggerOffsetVp, this.trackBeyondTrigger)) {
       return;
     }
     this.offsetVp = next;
@@ -126,20 +141,22 @@ export struct FloatingRefreshTopSpacer {
 
   @State private pullOffsetVp: number = 0;
   @State private refreshStatus: number = PULL_REFRESH_STATUS_INACTIVE;
+  private attachToken: number = 0;
 
   aboutToAppear(): void {
-    this.controller.attach(
+    this.attachToken = this.controller.attach(
       (offsetVp: number) => {
         this.pullOffsetVp = offsetVp;
       },
       (status: number) => {
         this.refreshStatus = status;
-      }
+      },
+      false
     );
   }
 
   aboutToDisappear(): void {
-    this.controller.detach();
+    this.controller.detach(this.attachToken);
   }
 
   private visualState(): PullRefreshVisualState {
@@ -173,6 +190,90 @@ export struct FloatingRefreshTopSpacer {
     }
     .width('100%')
     .height(Math.max(0, this.topPadVp))
+    .clip(false)
+    .hitTestBehavior(HitTestMode.None)
+  }
+}
+
+/**
+ * 悬浮刷新圆圈外置兄弟浮层（与 Refresh 并列置于 Stack({ alignContent: Alignment.Top })）：
+ * - 专用于两类无法在 Scroll 顶部插入 >= 38vp 留白槽的场景：
+ *   1) 多列 List.lanes + contentStartOffset（如消息中心 4 页签，含空态页）—— 始终整宽居中且不破坏多列与索引；
+ *   2) 吸顶次级栏下方顶留白不足 38vp（如动态滑屏模式吸顶 UP 头像栏下 topPadVp = 6vp）—— 避免被 Scroll(y < 0) 裁剪消失；
+ * - 复用同一套 FloatingRefreshController、PullRefreshIndicatorPolicy、32vp LoadingProgress 与响应式 pal.accent，
+ *   垂直位置严格按首卡静止顶边对齐首页（圆圈底距首卡顶恒定 14vp），全程 HitTestMode.None 零触控拦截。
+ */
+@Component
+export struct FloatingRefreshOverlay {
+  @Prop firstCardRestTopVp: number = 106;
+  @Prop refreshing: boolean = false;
+  @Prop triggerOffsetVp: number = PULL_REFRESH_TRIGGER_OFFSET_VP;
+  @Prop indicatorId: string = '';
+  controller: FloatingRefreshController = new FloatingRefreshController();
+
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+
+  @State private pullOffsetVp: number = 0;
+  @State private refreshStatus: number = PULL_REFRESH_STATUS_INACTIVE;
+  private attachToken: number = 0;
+
+  aboutToAppear(): void {
+    this.attachToken = this.controller.attach(
+      (offsetVp: number) => {
+        this.pullOffsetVp = offsetVp;
+      },
+      (status: number) => {
+        this.refreshStatus = status;
+      },
+      true
+    );
+  }
+
+  aboutToDisappear(): void {
+    this.controller.detach(this.attachToken);
+  }
+
+  private visualState(): PullRefreshVisualState {
+    return resolvePullRefreshVisualState(
+      this.pullOffsetVp,
+      this.refreshStatus,
+      this.refreshing,
+      this.triggerOffsetVp
+    );
+  }
+
+  private boxTopVp(): number {
+    const effectiveOffsetVp: number = resolveOverlayPullRefreshOffsetVp(
+      this.pullOffsetVp,
+      this.refreshStatus,
+      this.refreshing,
+      this.triggerOffsetVp
+    );
+    return computeOverlayIndicatorBoxTopVp(this.firstCardRestTopVp, effectiveOffsetVp);
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.visualState().mounted) {
+        Row() {
+          LoadingProgress()
+            .width(PULL_REFRESH_INDICATOR_SIZE_VP)
+            .height(PULL_REFRESH_INDICATOR_SIZE_VP)
+            .color(this.pal.accent)
+        }
+        .id(this.indicatorId !== '' ? this.indicatorId : 'floating_pull_refresh_overlay')
+        .width('100%')
+        .height(PULL_REFRESH_INDICATOR_BOX_HEIGHT_VP)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .opacity(this.visualState().opacity)
+        .scale({ x: this.visualState().scale, y: this.visualState().scale })
+        .translate({ y: this.boxTopVp() })
+        .hitTestBehavior(HitTestMode.None)
+      }
+    }
+    .width('100%')
+    .height(PULL_REFRESH_INDICATOR_BOX_HEIGHT_VP)
     .clip(false)
     .hitTestBehavior(HitTestMode.None)
   }

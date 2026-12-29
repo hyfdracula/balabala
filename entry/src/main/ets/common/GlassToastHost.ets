@@ -5,7 +5,9 @@ import { AppCtx } from './AppCtx';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, normalizeDockBottomOffset } from './DockConfig';
 import {
   GLASS_TOAST_CONTAINER_HEIGHT_VP,
+  GLASS_TOAST_POST_SETTLE_YIELD_MS,
   GLASS_TOAST_SUBWINDOW_ZLEVEL,
+  GLASS_TOAST_TRANSITION_DEFER_MAX_MS,
   GlassToastOverlayAction,
   GlassToastOverlayState,
   createGlassToastOverlayState,
@@ -18,8 +20,10 @@ import {
   onGlassToastRequest,
   resetGlassToastOverlayState,
   resolveGlassToastBottomOffsetVp,
-  resolveGlassToastExitSettleMs
+  resolveGlassToastExitSettleMs,
+  shouldDeferGlassToastSubWindowForTransition
 } from './GlassToastPolicy';
+import { HeroTransition } from './HeroTransition';
 import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from './Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { StorageKeys } from './StorageKeys';
@@ -284,6 +288,7 @@ export struct GlassToastHost {
   private activeSubWin: window.Window | null = null;
   private hideTimer: number = -1;
   private exitTimer: number = -1;
+  private deferOpenTimer: number = -1;
   private overlayIconTick: number = 0;
   private readonly cleanupHook: () => void = () => {
     this.teardownActiveSubWindow();
@@ -333,6 +338,10 @@ export struct GlassToastHost {
   private clearTimers(): void {
     this.clearHideTimer();
     this.clearExitTimer();
+    if (this.deferOpenTimer >= 0) {
+      clearTimeout(this.deferOpenTimer);
+      this.deferOpenTimer = -1;
+    }
   }
 
   private syncKeyboardHeightSnapshot(): void {
@@ -540,13 +549,17 @@ export struct GlassToastHost {
     return subWin;
   }
 
-  private openTopSubWindow(gen: number, seq: number): void {
+  private launchTopSubWindowNow(gen: number, seq: number): void {
+    if (gen !== this.overlayState.sessionGen || this.overlayState.activeSeq <= 0 || this.toastText === '') {
+      return;
+    }
+    const effectiveSeq: number = this.overlayState.activeSeq > 0 ? this.overlayState.activeSeq : seq;
     this.fallbackShown = false;
     AppStorage.setOrCreate(GLASS_TOAST_INLINE_FALLBACK_KEY, false);
     this.syncKeyboardHeightSnapshot();
     this.bumpIconTick();
     AppStorage.setOrCreate(GLASS_TOAST_OVERLAY_VISIBLE_KEY, true);
-    this.armHideTimer(seq);
+    this.armHideTimer(effectiveSeq);
 
     void this.createAndShowSubWindow(gen).then((subWin: window.Window | null) => {
       if (subWin === null) {
@@ -584,6 +597,35 @@ export struct GlassToastHost {
         this.activateInlineFallback(this.toastSeq);
       }
     });
+  }
+
+  private openTopSubWindow(gen: number, seq: number): void {
+    // 导航/一镜到底动画进行中时避让冷创建顶层子窗（createSubWindow + setUIContent），消除退场首帧 180ms 阻塞
+    if (shouldDeferGlassToastSubWindowForTransition(
+      Motion.isTransitionPriorityActive(),
+      HeroTransition.isNavTransitionInFlight(),
+      this.activeSubWin !== null
+    )) {
+      this.fallbackShown = false;
+      AppStorage.setOrCreate(GLASS_TOAST_INLINE_FALLBACK_KEY, false);
+      void Motion.awaitTransitionSettle(GLASS_TOAST_TRANSITION_DEFER_MAX_MS).then(() => {
+        if (gen !== this.overlayState.sessionGen || this.overlayState.activeSeq <= 0) {
+          return;
+        }
+        if (this.deferOpenTimer >= 0) {
+          clearTimeout(this.deferOpenTimer);
+        }
+        this.deferOpenTimer = setTimeout(() => {
+          this.deferOpenTimer = -1;
+          if (gen !== this.overlayState.sessionGen || this.overlayState.activeSeq <= 0) {
+            return;
+          }
+          this.launchTopSubWindowNow(gen, this.overlayState.activeSeq);
+        }, GLASS_TOAST_POST_SETTLE_YIELD_MS);
+      });
+      return;
+    }
+    this.launchTopSubWindowNow(gen, seq);
   }
 
   private onToastSeq(): void {

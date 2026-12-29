@@ -424,6 +424,11 @@ struct Index {
   }
 
   aboutToAppear(): void {
+    PrefsStore.setFlushBusyChecker((): boolean => {
+      return HomeRcmdCache.isUserScrolling() ||
+        Motion.isTransitionPriorityActive() ||
+        HeroTransition.isNavTransitionInFlight();
+    });
     const cfg = PrefsStore.settings();
     this.themeMode = cfg.themeMode;
     this.privacyAccepted = PrefsStore.isPrivacyAccepted();
@@ -456,6 +461,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    PrefsStore.setFlushBusyChecker(null);
     this.bigImgShareSeq += 1;
     this.finishLaunchSplash();
     this.clearClipboardTimers();

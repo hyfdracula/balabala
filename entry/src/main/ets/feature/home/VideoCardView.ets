@@ -20,7 +20,9 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
+import { resolveFeedCoverSourceSize } from '../../common/ScrollPerfRules';
 import { Toast } from '../../common/Toast';
+import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
@@ -132,9 +134,7 @@ export struct VideoCardView {
   private cachedViewCompact: boolean = false;
   private cachedViewWinW: number = -1;
   private cachedViewPlan: CoverViewCountPlan | null = null;
-  private touchDownX: number = 0;
-  private touchDownY: number = 0;
-  private touchWarmed: boolean = false;
+  private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
   private lastLongPressAt: number = 0;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
   private readonly onHeroSourceVisChange: (hidden: boolean) => void = (hidden: boolean): void => {
@@ -244,7 +244,7 @@ export struct VideoCardView {
     if (this.popupArmed) {
       this.popupArmed = false;
     }
-    this.touchWarmed = false;
+    this.touchPrewarm.clear();
     this.lastLongPressAt = 0;
     if (this.failedLocalCoverUrl !== '') {
       this.failedLocalCoverUrl = '';
@@ -270,7 +270,7 @@ export struct VideoCardView {
     if (this.dislikeMenuOpen) {
       this.dislikeMenuOpen = false;
     }
-    this.touchWarmed = false;
+    this.touchPrewarm.clear();
     if (this.heroCoverHidden) {
       this.heroCoverHidden = false;
     }
@@ -278,6 +278,7 @@ export struct VideoCardView {
 
   aboutToDisappear(): void {
     this.clearPopupArmTimer();
+    this.touchPrewarm.clear();
     HeroTransition.unregisterSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
     this.heroCoverHidden = false;
   }
@@ -322,22 +323,7 @@ export struct VideoCardView {
     if (this.item.isLive || this.item.bvid === '') {
       return;
     }
-    if (ev.type === TouchType.Down && ev.touches.length > 0) {
-      this.touchDownX = ev.touches[0].displayX;
-      this.touchDownY = ev.touches[0].displayY;
-      this.touchWarmed = true;
-      PlayPreloadCache.warmOnTouch(this.item.bvid, this.item.cid);
-    } else if (ev.type === TouchType.Move && this.touchWarmed && ev.touches.length > 0) {
-      const dx: number = Math.abs(ev.touches[0].displayX - this.touchDownX);
-      const dy: number = Math.abs(ev.touches[0].displayY - this.touchDownY);
-      if (dx > 14 || dy > 14) {
-        this.touchWarmed = false;
-        PlayPreloadCache.cancelTouchPrewarm(this.item.bvid, this.item.cid);
-      }
-    } else if (ev.type === TouchType.Cancel && this.touchWarmed) {
-      this.touchWarmed = false;
-      PlayPreloadCache.cancelTouchPrewarm(this.item.bvid, this.item.cid);
-    }
+    this.touchPrewarm.handleVideoTouch(ev, this.item.bvid, this.item.cid);
   }
 
   private ownerDisplayName(): string {
@@ -955,6 +941,12 @@ export struct VideoCardView {
         .aspectRatio(aspect)
         .objectFit(ImageFit.Cover)
         .autoResize(true)
+        .sourceSize(resolveFeedCoverSourceSize(
+          this.largeCover ? 'large' : (this.columns === 1 ? 'list' : (this.columns >= 3 ? 'grid3' : 'grid2')),
+          this.columns,
+          this.largeCover,
+          this.compactList || this.narrowList
+        ))
         .draggable(false)
         .backgroundColor(this.pal.surface2)
         .borderRadius(radius)
@@ -1261,6 +1253,7 @@ export struct VideoCardView {
               .borderRadius(17)
               .objectFit(ImageFit.Cover)
               .autoResize(true)
+              .sourceSize({ width: 128, height: 128 })
               .draggable(false)
               .backgroundColor(this.pal.surface2)
               .onError(() => {
@@ -1343,7 +1336,7 @@ export struct VideoCardView {
         if ((Date.now() - this.lastLongPressAt) < 420) {
           return;
         }
-        this.touchWarmed = false;
+        this.touchPrewarm.disarm();
         if (!this.item.isLive && this.item.bvid !== '') {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
@@ -1480,7 +1473,7 @@ export struct VideoCardView {
         if ((Date.now() - this.lastLongPressAt) < 420) {
           return;
         }
-        this.touchWarmed = false;
+        this.touchPrewarm.disarm();
         if (!this.item.isLive && this.item.bvid !== '') {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
@@ -1571,7 +1564,7 @@ export struct VideoCardView {
         if ((Date.now() - this.lastLongPressAt) < 420) {
           return;
         }
-        this.touchWarmed = false;
+        this.touchPrewarm.disarm();
         if (!this.item.isLive && this.item.bvid !== '') {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
