@@ -227,6 +227,7 @@ import {
   DanmakuThumbupResult
 } from '../../core/danmaku/DanmakuProto';
 import { shouldResetDanmakuOnCidChange } from '../../core/danmaku/DanmakuResilienceRules';
+import { shouldAutoRecoverPlayErrorOnDetailCid } from '../../core/api/PlayUrlResilienceRules';
 import { shouldEnablePipDanmaku, shouldSyncDanmakuClockInBackground } from '../../core/danmaku/PipDanmakuRules';
 import { SystemPipDanmakuController } from '../../core/danmaku/SystemPipDanmakuController';
 import { DanmakuQuickPanel, danmakuColorHexOf } from '../../core/danmaku/DanmakuSettingsPanel';
@@ -16168,8 +16169,15 @@ export struct PlayerPage {
         epId: 0
       };
     }
-    if (this.playError !== '' && detail.isBangumi !== true && detail.bvid === this.currentBvid &&
-      nextCid > 0 && nextCid !== prevCid && replacedAnyStaleCid) {
+    if (shouldAutoRecoverPlayErrorOnDetailCid(
+      this.playError,
+      detail.isBangumi === true,
+      detail.bvid,
+      this.currentBvid,
+      prevCid,
+      nextCid,
+      replacedAnyStaleCid
+    )) {
       void this.loadVideoSession(this.currentBvid, nextCid, this.currentAid);
     }
     if (this.avCtrl !== null && this.param.isLive !== true) {
@@ -27692,9 +27700,18 @@ export struct PlayerPage {
                   .backgroundColor(Tokens.accent)
                   .onClick(() => {
                     Haptics.tap();
-                    if (this.detail !== null && this.detail.isBangumi === true) {
-                      void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid, true);
+                    const isBgmRetry: boolean = (this.detail !== null && this.detail.isBangumi === true) ||
+                      (this.detail === null && this.param.isBangumi === true &&
+                        ((this.param.seasonId ?? 0) > 0 || this.currentEpId > 0 || (this.param.epId ?? 0) > 0));
+                    if (isBgmRetry) {
+                      const retrySid: number = this.detail !== null
+                        ? (this.detail.seasonId ?? (this.param.seasonId ?? 0))
+                        : (this.param.seasonId ?? 0);
+                      const retryEid: number = this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0);
+                      PlayPreloadCache.invalidateBangumi(retrySid, retryEid);
+                      void this.loadBangumiSession(retrySid, retryEid, this.currentAid, true);
                     } else {
+                      PlayPreloadCache.invalidateVideo(this.currentBvid, this.currentCid);
                       void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, true);
                     }
                   })

@@ -4,16 +4,22 @@ import { DiagLog } from '../../common/DiagLog';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import {
   countHealthyDownloadAlternatives,
+  detectMidChunkThrottle,
+  DownloadHostSpeedTracker,
+  DownloadPoolPartition,
   DownloadSpeedVerdict,
   evaluateDownloadChunkSpeed,
   isRejectedDownloadErrorHeaders,
+  MEDIA_DL_MAX_WINDOW_RAM_BYTES,
   MediaDownloadPlan,
   parseDownloadContentRange,
   ParsedDownloadRange,
+  partitionDownloadPool,
+  resolveAdaptiveChunkBytes,
   resolveMediaDownloadPlan,
   resolveProbeChunkBytes,
-  selectDownloadChunkCandidates,
   shouldAbortSlowDownloadAttempt,
+  shouldHedgeTailChunk,
   shouldUseMultiCdnDownload,
   StreamDownloadResult
 } from './MediaDownloadRules';
@@ -29,6 +35,10 @@ export interface MediaDownloadOptions {
   onProgress?: (written: number, total: number) => void;
   shouldCancel?: () => boolean;
   onRegisterCancel?: (cancelFn: (() => void) | null) => void;
+  /** 本地沙箱 .part/.m4s 文件支持随机 offset 异步落盘，彻底消除滑动窗口队头阻塞 */
+  allowOutOfOrderWrite?: boolean;
+  /** 覆盖默认最大并发 worker 数（供并发下载音轨限流，避免抢占主视频轨带宽） */
+  maxWorkersOverride?: number;
 }
 
 interface RefCountedDownloadSession {
@@ -40,6 +50,7 @@ interface RefCountedDownloadSession {
 interface OrderedWriteBatch {
   offset: number;
   chunks: Uint8Array[];
+  bytes: number;
 }
 
 interface DownloadChunkJob {
@@ -48,10 +59,16 @@ interface DownloadChunkJob {
   end: number;
   totalLen: number;
   receivedBytes: number;
-  buffers: Uint8Array[];
+  stagingBuf: Uint8Array;
   done: boolean;
+  committed: boolean;
   failed: boolean;
+  hedged: boolean;
+  activeUrl: string;
+  activeHost: string;
+  activeAttemptStartMs: number;
   cancelCurrent: (() => void) | null;
+  cancelHedge: (() => void) | null;
 }
 
 interface ProbeOutcome {
@@ -65,9 +82,11 @@ interface ProbeOutcome {
 }
 
 const PROGRESS_EMIT_MIN_INTERVAL_MS: number = 140;
-const WATCHDOG_INTERVAL_MS: number = 900;
+const WATCHDOG_INTERVAL_MS: number = 500;
 const MAX_ZERO_ROUNDS_PER_CHUNK: number = 4;
 const MAX_WRITE_COALESCE_BYTES: number = 640 * 1024;
+const MAX_DISK_QUEUE_BACKPRESSURE_BYTES: number = 16 * 1024 * 1024;
+const EMPTY_U8: Uint8Array = new Uint8Array(0);
 
 function toExactArrayBuffer(u8: Uint8Array): ArrayBuffer {
   if (u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength) {
@@ -128,7 +147,10 @@ class OrderedFdWriter {
   private aborted: boolean = false;
   private errored: boolean = false;
   private lastErrorMsg: string = '';
+  private pendingBytes: number = 0;
+  private backpressureWaiters: Array<() => void> = [];
   public flushedBytes: number = 0;
+  public totalWrittenBytes: number = 0;
 
   constructor(fd: number) {
     this.fd = fd;
@@ -142,11 +164,43 @@ class OrderedFdWriter {
     return this.lastErrorMsg;
   }
 
+  queuedBytes(): number {
+    return this.pendingBytes;
+  }
+
+  private notifyDrainWaiters(): void {
+    if (this.backpressureWaiters.length === 0) {
+      return;
+    }
+    const list: Array<() => void> = this.backpressureWaiters;
+    this.backpressureWaiters = [];
+    for (let i = 0; i < list.length; i++) {
+      list[i]();
+    }
+  }
+
+  waitBelow(limitBytes: number): Promise<void> {
+    if (this.aborted || this.errored || this.pendingBytes <= limitBytes) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve: () => void) => {
+      this.backpressureWaiters.push(resolve);
+    });
+  }
+
   enqueue(offset: number, chunks: Uint8Array[]): void {
     if (this.aborted || this.errored || chunks.length === 0) {
       return;
     }
-    this.queue.push({ offset: offset, chunks: chunks });
+    let batchBytes: number = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      batchBytes += chunks[i].byteLength;
+    }
+    if (batchBytes <= 0) {
+      return;
+    }
+    this.pendingBytes += batchBytes;
+    this.queue.push({ offset: offset, chunks: chunks, bytes: batchBytes });
     if (!this.flushing) {
       this.flushing = true;
       this.flushPromise = this.runFlush();
@@ -156,6 +210,8 @@ class OrderedFdWriter {
   abort(): void {
     this.aborted = true;
     this.queue = [];
+    this.pendingBytes = 0;
+    this.notifyDrainWaiters();
   }
 
   async resetAfterTruncate(): Promise<void> {
@@ -165,6 +221,8 @@ class OrderedFdWriter {
     this.errored = false;
     this.lastErrorMsg = '';
     this.flushedBytes = 0;
+    this.totalWrittenBytes = 0;
+    this.pendingBytes = 0;
   }
 
   async finish(): Promise<void> {
@@ -187,6 +245,7 @@ class OrderedFdWriter {
       }
       pos += written;
     }
+    this.totalWrittenBytes += total;
     const endOffset: number = offset + total;
     if (endOffset > this.flushedBytes) {
       this.flushedBytes = endOffset;
@@ -236,13 +295,18 @@ class OrderedFdWriter {
             curOffset += mergedLen;
           }
         }
+        this.pendingBytes = Math.max(0, this.pendingBytes - batch.bytes);
+        this.notifyDrainWaiters();
       }
     } catch (e) {
       this.errored = true;
       this.lastErrorMsg = e instanceof Error ? e.message : String(e);
       this.queue = [];
+      this.pendingBytes = 0;
+      this.notifyDrainWaiters();
     } finally {
       this.flushing = false;
+      this.notifyDrainWaiters();
     }
   }
 }
@@ -250,12 +314,19 @@ class OrderedFdWriter {
 /**
  * 离线缓存 / 导出大文件专用多节点并发 Range 流式下载引擎：
  * - 独立引用计数 rcp 连接池（maxConnectionsPerHost=8, maxTotalConnections=24），失败安全轮换不误杀在途流；
- * - 256KB 首探测快启 + Wi-Fi 6 路 640KB / 蜂窝 3 路 512KB 跨多官方 UPOS 镜像并发拉取（规避 B 站 >750KB 单请求限速墙）；
- * - 实时速率监测 + 慢节点自动软降权与早停切链 + 异步顺序落盘 + 毫秒级即时取消。
+ * - 严格隔离国内官方 UPOS 主并发池与 PCDN/海外兜底池，彻底杜绝盲目轮转撞慢节点；
+ * - 实时 EWMA 节点速度排行（高速梯队优先 + 双节点分摊防单节点 IP 限流）+ 动态分片自适应（640KB->2MB Wi-Fi / 512KB->1.5MB 蜂窝，中段突发限速自动回落）；
+ * - 沙箱文件直写 offset 消除队头阻塞 + 相对速度早停切链 + 尾部慢片竞争对冲 + 单次拷贝缓冲 + 毫秒级即时取消。
  */
 export class MediaDownloadEngine {
   private static sessionHolder: RefCountedDownloadSession | null = null;
   private static consecutiveSessionFails: number = 0;
+  private static hostTracker: DownloadHostSpeedTracker = new DownloadHostSpeedTracker();
+  private static lastNetworkKind: string = '';
+
+  static resetHostSpeedTracker(): void {
+    MediaDownloadEngine.hostTracker.reset();
+  }
 
   private static acquireSession(): RefCountedDownloadSession {
     if (MediaDownloadEngine.sessionHolder === null || MediaDownloadEngine.sessionHolder.retired) {
@@ -333,14 +404,32 @@ export class MediaDownloadEngine {
     return pool;
   }
 
-  private static applySpeedVerdict(url: string, bytes: number, elapsedMs: number, isCellular: boolean): DownloadSpeedVerdict {
-    const verdict: DownloadSpeedVerdict = evaluateDownloadChunkSpeed(bytes, elapsedMs, isCellular);
-    if (verdict === 'fast') {
+  private static applySpeedVerdict(
+    url: string,
+    bytes: number,
+    elapsedMs: number,
+    isCellular: boolean,
+    activeWorkers: number = 1,
+    primaryPool: string[] = []
+  ): DownloadSpeedVerdict {
+    const nowMs: number = Date.now();
+    const ewmaKbps: number = MediaDownloadEngine.hostTracker.recordSuccess(url, bytes, elapsedMs, nowMs);
+    const verdict: DownloadSpeedVerdict = evaluateDownloadChunkSpeed(bytes, elapsedMs, isCellular, activeWorkers);
+    const bestPeerKbps: number = primaryPool.length > 0
+      ? MediaDownloadEngine.hostTracker.getBestKbps(primaryPool, nowMs, NetUtil.extractHost(url))
+      : 0;
+    const isRelativelyThrottled: boolean = bestPeerKbps >= 1000 && ewmaKbps > 0 && ewmaKbps < (bestPeerKbps * 0.25);
+
+    if (verdict === 'fast' && !isRelativelyThrottled) {
       NetUtil.reportHostSuccess(url, true);
-    } else if (verdict === 'slow') {
-      NetUtil.reportHostSlow(url);
+    } else if (verdict === 'slow' || isRelativelyThrottled) {
+      // 仅当单节点相对其他健康镜像显著限流或并发折算后仍低于绝对慢阈值时才上报全局慢节点，避免中速宽带多路并发误杀全池
+      if (isRelativelyThrottled || activeWorkers <= 2 || bestPeerKbps <= 0) {
+        NetUtil.reportHostSlow(url);
+      }
       const kbps: number = elapsedMs > 0 ? Math.round((bytes / 1024) / (elapsedMs / 1000)) : 0;
-      DiagLog.record('CACHE', 'dl_slow_rotate host=' + NetUtil.extractHost(url) + ' kbps=' + String(kbps));
+      DiagLog.record('CACHE', 'dl_slow_rotate host=' + NetUtil.extractHost(url) + ' kbps=' + String(kbps) +
+        ' peerBest=' + String(Math.round(bestPeerKbps)));
     } else {
       NetUtil.reportHostSuccess(url, false);
     }
@@ -369,9 +458,21 @@ export class MediaDownloadEngine {
     const dlStartMs: number = Date.now();
     const cfg: AppSettings = PrefsStore.settings();
     const isCell: boolean = NetUtil.isCellular();
+    const netKind: string = isCell ? 'cell' : 'wifi';
+    if (MediaDownloadEngine.lastNetworkKind !== '' && MediaDownloadEngine.lastNetworkKind !== netKind) {
+      MediaDownloadEngine.hostTracker.reset();
+    }
+    MediaDownloadEngine.lastNetworkKind = netKind;
+
     const directCell: boolean = cfg.biliDirectTraffic && isCell;
     const multiCdn: boolean = shouldUseMultiCdnDownload(cfg.cdnNode, cfg.biliDirectTraffic, isCell);
     const pool: string[] = MediaDownloadEngine.buildCandidatePool(cleanUrls, multiCdn, directCell);
+    const partition: DownloadPoolPartition = multiCdn
+      ? partitionDownloadPool(pool)
+      : { primary: pool.slice(), fallback: [] };
+    const primaryPool: string[] = partition.primary.length > 0 ? partition.primary : pool.slice();
+    const fallbackPool: string[] = partition.fallback;
+    const allowOutOfOrder: boolean = opts.allowOutOfOrderWrite === true;
     const expectedTotal: number = opts.expectedSizeBytes > 0 ? Math.floor(opts.expectedSizeBytes) : 0;
     const writer: OrderedFdWriter = new OrderedFdWriter(opts.fd);
 
@@ -429,8 +530,9 @@ export class MediaDownloadEngine {
 
     DiagLog.record(
       'CACHE',
-      'dl_start pool=' + String(pool.length) + ' multiCdn=' + (multiCdn ? '1' : '0') +
-        ' expect=' + String(expectedTotal) + ' host0=' + NetUtil.extractHost(pool[0])
+      'dl_start primary=' + String(primaryPool.length) + ' fallback=' + String(fallbackPool.length) +
+        ' multiCdn=' + (multiCdn ? '1' : '0') + ' directWrite=' + (allowOutOfOrder ? '1' : '0') +
+        ' expect=' + String(expectedTotal) + ' host0=' + NetUtil.extractHost(primaryPool[0])
     );
 
     try {
@@ -441,13 +543,14 @@ export class MediaDownloadEngine {
           totalBytes: expectedTotal,
           statusCode: -2,
           errorMsg: '已取消下载',
-          usedUrl: pool[0]
+          usedUrl: primaryPool[0]
         };
       }
 
       // 阶段 1：极速首块探测（256KB），校验 Range 支持、获取权威总字节数并即刻出首进度
       const probe: ProbeOutcome = await MediaDownloadEngine.runProbeChunk(
-        pool,
+        primaryPool,
+        fallbackPool,
         expectedTotal,
         isCell,
         multiCdn,
@@ -526,7 +629,7 @@ export class MediaDownloadEngine {
         };
       }
 
-      // 阶段 2：规划尾段并发多节点 Range 下载（或总大小未知时顺序 640KB Range 续传）
+      // 阶段 2：规划尾段并发多节点自适应 Range 下载（或总大小未知时顺序 Range 续传）
       const totalBytes: number = probe.totalBytes;
       const tailStart: number = probe.writtenBytes;
       const remainBytes: number = totalBytes > tailStart ? (totalBytes - tailStart) : 0;
@@ -535,16 +638,19 @@ export class MediaDownloadEngine {
         isCellular: isCell,
         directTraffic: cfg.biliDirectTraffic,
         cdnNode: cfg.cdnNode,
-        candidateCount: pool.length
+        candidateCount: primaryPool.length,
+        maxWorkersOverride: opts.maxWorkersOverride
       });
 
       if (probe.kind === 'continue_parallel' && plan.parallel && totalBytes > tailStart) {
         const tailRes: StreamDownloadResult = await MediaDownloadEngine.runParallelRangeTail(
-          pool,
+          primaryPool,
+          fallbackPool,
           tailStart,
           totalBytes,
           plan,
           isCell,
+          allowOutOfOrder,
           writer,
           opts,
           activeCancels,
@@ -557,7 +663,7 @@ export class MediaDownloadEngine {
         if (tailRes.ok && writer.hasError()) {
           return {
             ok: false,
-            bytesWritten: writer.flushedBytes,
+            bytesWritten: writer.totalWrittenBytes,
             totalBytes: totalBytes,
             statusCode: 0,
             errorMsg: writer.errorMessage() !== '' ? writer.errorMessage() : '写入文件失败',
@@ -565,8 +671,8 @@ export class MediaDownloadEngine {
           };
         }
         if (tailRes.ok) {
-          const finalBytes: number = writer.flushedBytes;
-          if (finalBytes < totalBytes) {
+          const finalBytes: number = allowOutOfOrder ? writer.totalWrittenBytes : writer.flushedBytes;
+          if (finalBytes < totalBytes || writer.flushedBytes < totalBytes) {
             return {
               ok: false,
               bytesWritten: finalBytes,
@@ -576,10 +682,10 @@ export class MediaDownloadEngine {
               usedUrl: tailRes.usedUrl
             };
           }
-          emitProgress(finalBytes, totalBytes, true);
+          emitProgress(totalBytes, totalBytes, true);
           return {
             ok: true,
-            bytesWritten: finalBytes,
+            bytesWritten: totalBytes,
             totalBytes: totalBytes,
             statusCode: 206,
             errorMsg: '',
@@ -589,9 +695,10 @@ export class MediaDownloadEngine {
         return tailRes;
       }
 
-      // 阶段 2B：剩余不足 2 片或总大小未知 -> 有界 640KB/512KB 顺序 Range 下载（仍享慢节点切换与异步落盘）
+      // 阶段 2B：剩余不足 2 片或总大小未知 -> 有界顺序 Range 下载（仍享高速节点排行与异步落盘）
       const serialRes: StreamDownloadResult = await MediaDownloadEngine.runSerialRangeTail(
-        pool,
+        primaryPool,
+        fallbackPool,
         tailStart,
         totalBytes,
         plan.chunkBytes,
@@ -638,7 +745,8 @@ export class MediaDownloadEngine {
   }
 
   private static async runProbeChunk(
-    pool: string[],
+    primaryPool: string[],
+    fallbackPool: string[],
     expectedTotal: number,
     isCell: boolean,
     multiCdn: boolean,
@@ -651,8 +759,9 @@ export class MediaDownloadEngine {
     const probeLen: number = resolveProbeChunkBytes(expectedTotal);
     const probeEnd: number = probeLen - 1;
     const rangeVal: string = 'bytes=0-' + String(probeEnd);
-    const ordered: string[] = selectDownloadChunkCandidates(
-      pool,
+    const ordered: string[] = MediaDownloadEngine.hostTracker.selectOrderedCandidates(
+      primaryPool,
+      fallbackPool,
       0,
       multiCdn,
       (u: string) => NetUtil.isHostBlacklisted(u),
@@ -661,7 +770,7 @@ export class MediaDownloadEngine {
     const maxAttempts: number = Math.max(ordered.length, 2);
     let lastStatus: number = 0;
     let lastErr: string = '';
-    let lastUrl: string = ordered.length > 0 ? ordered[0] : pool[0];
+    let lastUrl: string = ordered.length > 0 ? ordered[0] : primaryPool[0];
     let rangeUnsupportedUrl: string = '';
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -713,12 +822,6 @@ export class MediaDownloadEngine {
       };
       activeCancels.add(cancelReqOnly);
 
-      const altHealthy: number = countHealthyDownloadAlternatives(
-        pool,
-        targetUrl,
-        (u: string) => NetUtil.isHostBlacklisted(u),
-        (u: string) => NetUtil.isHostSlow(u)
-      );
       const watchdogId: number = setInterval(() => {
         if (reqAborted || isCancelledNow()) {
           cancelReqOnly();
@@ -727,13 +830,35 @@ export class MediaDownloadEngine {
         if (mode200Stream) {
           return;
         }
-        const elapsed: number = Date.now() - attemptStartMs;
+        const nowMs: number = Date.now();
+        const elapsed: number = nowMs - attemptStartMs;
+        const altHealthy: number = Math.max(
+          MediaDownloadEngine.hostTracker.countFasterAlternatives(
+            primaryPool,
+            targetUrl,
+            (u: string) => NetUtil.isHostBlacklisted(u),
+            (u: string) => NetUtil.isHostSlow(u),
+            nowMs
+          ),
+          countHealthyDownloadAlternatives(
+            primaryPool,
+            targetUrl,
+            (u: string) => NetUtil.isHostBlacklisted(u),
+            (u: string) => NetUtil.isHostSlow(u)
+          )
+        );
+        const refFast: number = MediaDownloadEngine.hostTracker.getBestKbps(
+          primaryPool,
+          nowMs,
+          NetUtil.extractHost(targetUrl)
+        );
         if (shouldAbortSlowDownloadAttempt({
           elapsedMs: elapsed,
           receivedBytes: received,
           isCellular: isCell,
           alternativeHealthyCount: altHealthy,
-          isHeadOfLine: true
+          isHeadOfLine: true,
+          referenceFastKbps: refFast
         })) {
           abortedBySlow = true;
           cancelReqOnly();
@@ -887,7 +1012,7 @@ export class MediaDownloadEngine {
 
       if (mode200Stream) {
         if (!writer.hasError() && received > 0 && (expected200Len <= 0 || received >= expected200Len)) {
-          MediaDownloadEngine.applySpeedVerdict(targetUrl, received, elapsedMs, isCell);
+          MediaDownloadEngine.applySpeedVerdict(targetUrl, received, elapsedMs, isCell, 1, primaryPool);
           return {
             kind: 'done',
             writtenBytes: received,
@@ -908,13 +1033,15 @@ export class MediaDownloadEngine {
           rangeUnsupportedUrl = targetUrl;
         }
         lastErr = '响应流不完整';
-        NetUtil.reportHostFailure(targetUrl);
+        if (MediaDownloadEngine.hostTracker.recordFailure(targetUrl, received <= 0)) {
+          NetUtil.reportHostFailure(targetUrl);
+        }
         continue;
       }
 
       if (statusCode === 206 && headersVerified && received > 0 && !abortedBySlow && !sawRemoteError) {
         writer.enqueue(0, probeBuffers);
-        MediaDownloadEngine.applySpeedVerdict(targetUrl, received, elapsedMs, isCell);
+        MediaDownloadEngine.applySpeedVerdict(targetUrl, received, elapsedMs, isCell, 1, primaryPool);
         emitProgress(received, totalBytes, true);
         if ((totalBytes > 0 && received >= totalBytes) || (totalBytes <= 0 && received < probeLen)) {
           return {
@@ -939,6 +1066,7 @@ export class MediaDownloadEngine {
       }
 
       if (abortedBySlow) {
+        MediaDownloadEngine.hostTracker.recordSlowAbort(targetUrl, received, elapsedMs);
         NetUtil.reportHostSlow(targetUrl);
         DiagLog.record('CACHE', 'dl_probe_slow_abort host=' + NetUtil.extractHost(targetUrl) +
           ' bytes=' + String(received) + ' ms=' + String(elapsedMs));
@@ -952,7 +1080,9 @@ export class MediaDownloadEngine {
       if (statusCode > 0) {
         lastErr = 'HTTP ' + String(statusCode);
       }
-      NetUtil.reportHostFailure(targetUrl);
+      if (MediaDownloadEngine.hostTracker.recordFailure(targetUrl, true)) {
+        NetUtil.reportHostFailure(targetUrl);
+      }
       MediaDownloadEngine.recordSessionFailure();
       DiagLog.record('CACHE', 'dl_probe_fail http=' + String(statusCode) +
         ' host=' + NetUtil.extractHost(targetUrl) + ' err=' + lastErr.slice(0, 80));
@@ -970,11 +1100,13 @@ export class MediaDownloadEngine {
   }
 
   private static async runParallelRangeTail(
-    pool: string[],
+    primaryPool: string[],
+    fallbackPool: string[],
     tailStart: number,
     totalBytes: number,
     plan: MediaDownloadPlan,
     isCell: boolean,
+    allowOutOfOrder: boolean,
     writer: OrderedFdWriter,
     opts: MediaDownloadOptions,
     activeCancels: Set<() => void>,
@@ -985,20 +1117,34 @@ export class MediaDownloadEngine {
   ): Promise<StreamDownloadResult> {
     const tailEnd: number = totalBytes - 1;
     const tailLen: number = tailEnd - tailStart + 1;
-    const totalChunks: number = Math.ceil(tailLen / plan.chunkBytes);
     const jobs: Map<number, DownloadChunkJob> = new Map<number, DownloadChunkJob>();
 
+    let nextOffset: number = tailStart;
     let nextScheduleIdx: number = 0;
     let nextCommitIdx: number = 0;
     let activeWorkers: number = 0;
+    let activeHedges: number = 0;
+    let bufferedRamBytes: number = 0;
+    let completedTailBytes: number = 0;
     let liveReceivedBytes: number = tailStart;
+    let curChunkBytes: number = plan.chunkBytes;
+    let midChunkThrottled: boolean = false;
     let fatalFailed: boolean = false;
     let lastStatus: number = 206;
     let lastErr: string = '';
-    let lastUsedUrl: string = pool[0];
+    let lastUsedUrl: string = primaryPool[0];
     let wakeupResolve: (() => void) | null = null;
+    let tailWakeTimer: number = -1;
+
+    const clearTailWakeTimer = (): void => {
+      if (tailWakeTimer >= 0) {
+        clearTimeout(tailWakeTimer);
+        tailWakeTimer = -1;
+      }
+    };
 
     const wakeScheduler = (): void => {
+      clearTailWakeTimer();
       if (wakeupResolve !== null) {
         const fn: () => void = wakeupResolve;
         wakeupResolve = null;
@@ -1006,15 +1152,40 @@ export class MediaDownloadEngine {
       }
     };
 
-    const drainCommitted = (): void => {
-      while (!fatalFailed && !isCancelledNow() && !writer.hasError() && nextCommitIdx < totalChunks) {
+    const releaseJobBuffer = (job: DownloadChunkJob): Uint8Array => {
+      const buf: Uint8Array = job.stagingBuf;
+      if (buf.byteLength > 0) {
+        job.stagingBuf = EMPTY_U8;
+        bufferedRamBytes = Math.max(0, bufferedRamBytes - job.totalLen);
+      }
+      return buf;
+    };
+
+    const commitOrDrain = (completedJob?: DownloadChunkJob): void => {
+      if (fatalFailed || isCancelledNow() || writer.hasError()) {
+        return;
+      }
+      if (allowOutOfOrder) {
+        if (completedJob !== undefined && completedJob.done && !completedJob.committed) {
+          completedJob.committed = true;
+          const buf: Uint8Array = releaseJobBuffer(completedJob);
+          writer.enqueue(completedJob.start, [buf]);
+          jobs.delete(completedJob.idx);
+          completedTailBytes += completedJob.totalLen;
+        }
+        return;
+      }
+      while (!fatalFailed && !isCancelledNow() && !writer.hasError()) {
         const head: DownloadChunkJob | undefined = jobs.get(nextCommitIdx);
         if (head === undefined || !head.done) {
           break;
         }
-        const bufs: Uint8Array[] = head.buffers;
-        head.buffers = [];
-        writer.enqueue(head.start, bufs);
+        if (!head.committed) {
+          head.committed = true;
+          const buf: Uint8Array = releaseJobBuffer(head);
+          writer.enqueue(head.start, [buf]);
+          completedTailBytes += head.totalLen;
+        }
         jobs.delete(nextCommitIdx);
         nextCommitIdx += 1;
       }
@@ -1031,36 +1202,283 @@ export class MediaDownloadEngine {
       });
     };
 
+    const runTailHedgeWorker = async (job: DownloadChunkJob, hedgeUrl: string): Promise<void> => {
+      if (job.done || job.failed || fatalFailed || isCancelledNow() || writer.hasError()) {
+        return;
+      }
+      const hedgeStart: number = job.start + job.receivedBytes;
+      const hedgeLen: number = job.end - hedgeStart + 1;
+      if (hedgeLen <= 0) {
+        return;
+      }
+      const rangeVal: string = 'bytes=' + String(hedgeStart) + '-' + String(job.end);
+      const hedgeBuf: Uint8Array = new Uint8Array(hedgeLen);
+      const holder: RefCountedDownloadSession = MediaDownloadEngine.acquireSession();
+      const sess: rcp.Session = holder.session;
+      const attemptStartMs: number = Date.now();
+      let reqAborted: boolean = false;
+      let upstreamStatus: number = 0;
+      let inRedirect: boolean = false;
+      let rangeVerified: boolean = false;
+      let hedgeReceived: number = 0;
+      let mergedHeaders: Record<string, string> = {};
+      let cachedCr: string = '';
+
+      const req: rcp.Request = new rcp.Request(
+        hedgeUrl,
+        'GET',
+        buildMediaHeaders(opts.userAgent, opts.referer, rangeVal)
+      );
+      const cancelHedgeReq = (): void => {
+        if (reqAborted) {
+          return;
+        }
+        reqAborted = true;
+        try {
+          sess.cancel(req);
+        } catch (_ce) {
+        }
+      };
+      job.cancelHedge = cancelHedgeReq;
+      activeCancels.add(cancelHedgeReq);
+      activeHedges += 1;
+
+      const events: rcp.HttpEventsHandler = {
+        onStatusCodeReceive: (code: number) => {
+          upstreamStatus = code;
+          if (code >= 300 && code < 400) {
+            inRedirect = true;
+            mergedHeaders = {};
+            cachedCr = '';
+            return;
+          }
+          if (code === 206) {
+            inRedirect = false;
+            return;
+          }
+          cancelHedgeReq();
+        },
+        onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+          if (reqAborted || job.done || fatalFailed || isCancelledNow() || rangeVerified) {
+            return;
+          }
+          if (upstreamStatus >= 400 || (upstreamStatus >= 200 && upstreamStatus < 300 && upstreamStatus !== 206)) {
+            cancelHedgeReq();
+            return;
+          }
+          const hm: Record<string, string> = normalizeResponseHeaders(rawHdr);
+          const hasLoc: boolean = (hm['location'] ?? '') !== '';
+          const hasCr: boolean = (hm['content-range'] ?? '') !== '';
+          if (hasCr) {
+            inRedirect = false;
+            cachedCr = hm['content-range'];
+          }
+          if ((inRedirect && !hasCr) || (hasLoc && !hasCr)) {
+            mergedHeaders = {};
+            return;
+          }
+          mergeResponseHeaders(mergedHeaders, hm);
+        },
+        onDataReceive: (incomingData: ArrayBuffer): number => {
+          const len: number = incomingData.byteLength;
+          if (len === 0 || reqAborted || job.done || fatalFailed || isCancelledNow() || upstreamStatus >= 400 || writer.hasError()) {
+            if (job.done && !reqAborted) {
+              cancelHedgeReq();
+            }
+            return len;
+          }
+          if (!rangeVerified) {
+            if (isRejectedDownloadErrorHeaders(mergedHeaders, rangeVal)) {
+              cancelHedgeReq();
+              return len;
+            }
+            const crStr: string = (mergedHeaders['content-range'] ?? '') !== ''
+              ? mergedHeaders['content-range']
+              : cachedCr;
+            const crBounds: ParsedDownloadRange | null = crStr !== '' ? parseDownloadContentRange(crStr) : null;
+            if (crBounds === null || crBounds.start !== hedgeStart ||
+              (crBounds.totalBytes > 0 && crBounds.totalBytes !== totalBytes)) {
+              cancelHedgeReq();
+              return len;
+            }
+            rangeVerified = true;
+          }
+          const remain: number = hedgeLen - hedgeReceived;
+          if (remain <= 0) {
+            return len;
+          }
+          const take: number = Math.min(len, remain);
+          hedgeBuf.set(new Uint8Array(incomingData, 0, take), hedgeReceived);
+          hedgeReceived += take;
+          return len;
+        }
+      };
+
+      req.configuration = {
+        transfer: {
+          autoRedirect: true,
+          maxAutoRedirects: 6,
+          timeout: {
+            connectMs: 4000,
+            transferMs: 12000,
+            inactivityMs: 5000
+          }
+        },
+        tracing: {
+          httpEventsHandler: events
+        }
+      };
+
+      try {
+        await sess.fetch(req);
+      } catch (_e) {
+      } finally {
+        activeCancels.delete(cancelHedgeReq);
+        if (job.cancelHedge === cancelHedgeReq) {
+          job.cancelHedge = null;
+        }
+        MediaDownloadEngine.releaseSession(holder);
+        activeHedges = Math.max(0, activeHedges - 1);
+      }
+
+      const elapsedMs: number = Math.max(1, Date.now() - attemptStartMs);
+      if (!job.done && !job.failed && !fatalFailed && !isCancelledNow() && !writer.hasError() &&
+        upstreamStatus === 206 && rangeVerified && hedgeReceived >= hedgeLen && job.stagingBuf.byteLength >= job.totalLen) {
+        const prevReceived: number = job.receivedBytes;
+        const relOff: number = hedgeStart - job.start;
+        job.stagingBuf.set(hedgeBuf, relOff);
+        job.receivedBytes = job.totalLen;
+        job.done = true;
+        lastUsedUrl = hedgeUrl;
+        const delta: number = Math.max(0, job.totalLen - prevReceived);
+        liveReceivedBytes += delta;
+        emitProgress(liveReceivedBytes, totalBytes, false);
+        const slowUrl: string = job.activeUrl;
+        const slowElapsed: number = Math.max(1, Date.now() - job.activeAttemptStartMs);
+        if (job.cancelCurrent !== null) {
+          try {
+            job.cancelCurrent();
+          } catch (_ce) {
+          }
+        }
+        MediaDownloadEngine.applySpeedVerdict(hedgeUrl, hedgeReceived, elapsedMs, isCell, Math.max(1, activeWorkers), primaryPool);
+        if (slowUrl !== '' && NetUtil.extractHost(slowUrl) !== NetUtil.extractHost(hedgeUrl)) {
+          MediaDownloadEngine.hostTracker.recordSlowAbort(slowUrl, prevReceived, slowElapsed);
+        }
+        DiagLog.record('CACHE', 'dl_tail_hedge_win idx=' + String(job.idx) +
+          ' winner=' + NetUtil.extractHost(hedgeUrl) + ' loser=' + NetUtil.extractHost(slowUrl) +
+          ' ms=' + String(elapsedMs));
+        commitOrDrain(job);
+      }
+      wakeScheduler();
+    };
+
+    const tryLaunchTailHedge = (): boolean => {
+      if (nextOffset < totalBytes || (activeWorkers + activeHedges) >= plan.workers || jobs.size === 0) {
+        return false;
+      }
+      const nowMs: number = Date.now();
+      let candidateJob: DownloadChunkJob | null = null;
+      let longestElapsed: number = 0;
+      jobs.forEach((j: DownloadChunkJob) => {
+        if (j.done || j.failed || j.hedged || j.activeAttemptStartMs <= 0) {
+          return;
+        }
+        const el: number = nowMs - j.activeAttemptStartMs;
+        if (el > longestElapsed) {
+          longestElapsed = el;
+          candidateJob = j;
+        }
+      });
+      if (candidateJob === null) {
+        return false;
+      }
+      const slowJob: DownloadChunkJob = candidateJob;
+      const orderedAlt: string[] = MediaDownloadEngine.hostTracker.selectOrderedCandidates(
+        primaryPool,
+        [],
+        nextScheduleIdx + 1,
+        plan.multiCdn,
+        (u: string) => NetUtil.isHostBlacklisted(u),
+        (u: string) => NetUtil.isHostSlow(u),
+        nowMs
+      );
+      let altUrl: string = '';
+      for (let i = 0; i < orderedAlt.length; i++) {
+        const u: string = orderedAlt[i];
+        const h: string = NetUtil.extractHost(u);
+        if (h !== '' && h !== slowJob.activeHost && !NetUtil.isHostBlacklisted(u) &&
+          !MediaDownloadEngine.hostTracker.isCooled(u, nowMs)) {
+          altUrl = u;
+          break;
+        }
+      }
+      const refFast: number = MediaDownloadEngine.hostTracker.getBestKbps(primaryPool, nowMs, slowJob.activeHost);
+      if (altUrl === '' || !shouldHedgeTailChunk({
+        elapsedMs: longestElapsed,
+        receivedBytes: slowJob.receivedBytes,
+        totalLen: slowJob.totalLen,
+        alreadyHedged: slowJob.hedged,
+        hasFasterAlternative: altUrl !== '',
+        referenceFastKbps: refFast
+      })) {
+        return false;
+      }
+      slowJob.hedged = true;
+      void runTailHedgeWorker(slowJob, altUrl);
+      return true;
+    };
+
     const runChunkWorker = async (job: DownloadChunkJob): Promise<void> => {
       let zeroRounds: number = 0;
       try {
-        while (job.receivedBytes < job.totalLen && !fatalFailed && !isCancelledNow() && !writer.hasError()) {
-          const orderedUrls: string[] = selectDownloadChunkCandidates(
-            pool,
-            job.idx + zeroRounds,
-            plan.multiCdn,
-            (u: string) => NetUtil.isHostBlacklisted(u),
-            (u: string) => NetUtil.isHostSlow(u)
-          );
+        while (!job.done && job.receivedBytes < job.totalLen && !fatalFailed && !isCancelledNow() && !writer.hasError()) {
+          const roundTried: Set<string> = new Set<string>();
           let progressedRound: boolean = false;
+          const maxTriesThisRound: number = Math.max(primaryPool.length + fallbackPool.length, 2);
 
-          for (let ui = 0; ui < orderedUrls.length; ui++) {
-            if (job.receivedBytes >= job.totalLen || fatalFailed || isCancelledNow() || writer.hasError()) {
+          for (let ui = 0; ui < maxTriesThisRound; ui++) {
+            if (job.done || job.receivedBytes >= job.totalLen || fatalFailed || isCancelledNow() || writer.hasError()) {
               break;
             }
-            const targetUrl: string = orderedUrls[ui];
+            const nowPick: number = Date.now();
+            const dynamicCandidates: string[] = MediaDownloadEngine.hostTracker.selectOrderedCandidates(
+              primaryPool,
+              fallbackPool,
+              job.idx + zeroRounds + ui,
+              plan.multiCdn,
+              (u: string) => NetUtil.isHostBlacklisted(u),
+              (u: string) => NetUtil.isHostSlow(u),
+              nowPick
+            );
+            let targetUrl: string = '';
+            for (let ci = 0; ci < dynamicCandidates.length; ci++) {
+              if (!roundTried.has(dynamicCandidates[ci])) {
+                targetUrl = dynamicCandidates[ci];
+                break;
+              }
+            }
+            if (targetUrl === '') {
+              break;
+            }
+            roundTried.add(targetUrl);
             lastUsedUrl = targetUrl;
             const expectedStart: number = job.start + job.receivedBytes;
             const rangeVal: string = 'bytes=' + String(expectedStart) + '-' + String(job.end);
             const holder: RefCountedDownloadSession = MediaDownloadEngine.acquireSession();
             const sess: rcp.Session = holder.session;
             const attemptStartMs: number = Date.now();
+            job.activeUrl = targetUrl;
+            job.activeHost = NetUtil.extractHost(targetUrl);
+            job.activeAttemptStartMs = attemptStartMs;
             let reqAborted: boolean = false;
             let abortedBySlow: boolean = false;
             let upstreamStatus: number = 0;
             let inRedirect: boolean = false;
             let rangeVerified: boolean = false;
             let attemptReceived: number = 0;
+            let firstPhaseBytes: number = 0;
+            let firstPhaseMs: number = 0;
             let sawRemoteError: boolean = false;
             let mergedHeaders: Record<string, string> = {};
             let cachedCr: string = '';
@@ -1084,23 +1502,42 @@ export class MediaDownloadEngine {
             activeCancels.add(cancelReqOnly);
 
             const watchdogId: number = setInterval(() => {
-              if (reqAborted || fatalFailed || isCancelledNow() || writer.hasError()) {
+              if (reqAborted || job.done || fatalFailed || isCancelledNow() || writer.hasError()) {
                 cancelReqOnly();
                 return;
               }
-              const altHealthy: number = countHealthyDownloadAlternatives(
-                pool,
-                targetUrl,
-                (u: string) => NetUtil.isHostBlacklisted(u),
-                (u: string) => NetUtil.isHostSlow(u)
+              const nowWd: number = Date.now();
+              const altHealthy: number = Math.max(
+                MediaDownloadEngine.hostTracker.countFasterAlternatives(
+                  primaryPool,
+                  targetUrl,
+                  (u: string) => NetUtil.isHostBlacklisted(u),
+                  (u: string) => NetUtil.isHostSlow(u),
+                  nowWd
+                ),
+                countHealthyDownloadAlternatives(
+                  primaryPool,
+                  targetUrl,
+                  (u: string) => NetUtil.isHostBlacklisted(u),
+                  (u: string) => NetUtil.isHostSlow(u)
+                )
               );
-              const isHol: boolean = job.idx === nextCommitIdx && (nextScheduleIdx - nextCommitIdx) >= plan.workers;
+              const refFast: number = MediaDownloadEngine.hostTracker.getBestKbps(
+                primaryPool,
+                nowWd,
+                job.activeHost
+              );
+              const isTailPhase: boolean = nextOffset >= totalBytes;
+              const isHol: boolean = allowOutOfOrder
+                ? isTailPhase
+                : (job.idx === nextCommitIdx && (jobs.size >= plan.workers || isTailPhase));
               if (shouldAbortSlowDownloadAttempt({
-                elapsedMs: Date.now() - attemptStartMs,
+                elapsedMs: nowWd - attemptStartMs,
                 receivedBytes: attemptReceived,
                 isCellular: isCell,
                 alternativeHealthyCount: altHealthy,
-                isHeadOfLine: isHol
+                isHeadOfLine: isHol,
+                referenceFastKbps: refFast
               })) {
                 abortedBySlow = true;
                 cancelReqOnly();
@@ -1124,7 +1561,7 @@ export class MediaDownloadEngine {
                 cancelReqOnly();
               },
               onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
-                if (reqAborted || fatalFailed || isCancelledNow() || writer.hasError() || rangeVerified) {
+                if (reqAborted || job.done || fatalFailed || isCancelledNow() || writer.hasError() || rangeVerified) {
                   return;
                 }
                 if (upstreamStatus >= 400 || (upstreamStatus >= 200 && upstreamStatus < 300 && upstreamStatus !== 206)) {
@@ -1147,7 +1584,7 @@ export class MediaDownloadEngine {
               },
               onDataReceive: (incomingData: ArrayBuffer): number => {
                 const len: number = incomingData.byteLength;
-                if (len === 0 || reqAborted || fatalFailed || isCancelledNow() || upstreamStatus >= 400 || writer.hasError()) {
+                if (len === 0 || reqAborted || job.done || fatalFailed || isCancelledNow() || upstreamStatus >= 400 || writer.hasError()) {
                   return len;
                 }
                 if (!rangeVerified) {
@@ -1170,15 +1607,18 @@ export class MediaDownloadEngine {
                   MediaDownloadEngine.consecutiveSessionFails = 0;
                 }
                 const remainInJob: number = job.totalLen - job.receivedBytes;
-                if (remainInJob <= 0) {
+                if (remainInJob <= 0 || job.stagingBuf.byteLength < job.totalLen) {
                   return len;
                 }
                 const take: number = Math.min(len, remainInJob);
-                const copy: Uint8Array = new Uint8Array(incomingData.slice(0, take));
-                job.buffers.push(copy);
+                job.stagingBuf.set(new Uint8Array(incomingData, 0, take), job.receivedBytes);
                 job.receivedBytes += take;
                 attemptReceived += take;
                 liveReceivedBytes += take;
+                if (firstPhaseBytes === 0 && attemptReceived >= 384 * 1024) {
+                  firstPhaseBytes = attemptReceived;
+                  firstPhaseMs = Math.max(1, Date.now() - attemptStartMs);
+                }
                 emitProgress(liveReceivedBytes, totalBytes, false);
                 return len;
               }
@@ -1202,7 +1642,7 @@ export class MediaDownloadEngine {
             try {
               await sess.fetch(req);
             } catch (e) {
-              if (!reqAborted && !fatalFailed && !isCancelledNow()) {
+              if (!reqAborted && !job.done && !fatalFailed && !isCancelledNow()) {
                 sawRemoteError = true;
                 lastErr = opts.formatError(e as Object);
               }
@@ -1215,6 +1655,9 @@ export class MediaDownloadEngine {
               MediaDownloadEngine.releaseSession(holder);
             }
 
+            if (job.done) {
+              return;
+            }
             if (fatalFailed || isCancelledNow() || writer.hasError()) {
               return;
             }
@@ -1226,16 +1669,43 @@ export class MediaDownloadEngine {
 
             if (job.receivedBytes >= job.totalLen) {
               progressedRound = true;
-              MediaDownloadEngine.applySpeedVerdict(targetUrl, attemptReceived, elapsedMs, isCell);
               job.done = true;
-              drainCommitted();
+              if (job.cancelHedge !== null) {
+                try {
+                  job.cancelHedge();
+                } catch (_he) {
+                }
+              }
+              if (firstPhaseBytes > 0 && attemptReceived > firstPhaseBytes) {
+                const secondBytes: number = attemptReceived - firstPhaseBytes;
+                const secondMs: number = Math.max(1, elapsedMs - firstPhaseMs);
+                if (detectMidChunkThrottle(firstPhaseBytes, firstPhaseMs, secondBytes, secondMs)) {
+                  midChunkThrottled = true;
+                  curChunkBytes = plan.chunkBytes;
+                  DiagLog.record('CACHE', 'dl_mid_throttle_downshift host=' + job.activeHost +
+                    ' slice=' + String(Math.round(curChunkBytes / 1024)) + 'KB');
+                }
+              }
+              MediaDownloadEngine.applySpeedVerdict(
+                targetUrl,
+                attemptReceived,
+                elapsedMs,
+                isCell,
+                Math.max(1, activeWorkers),
+                primaryPool
+              );
+              commitOrDrain(job);
               return;
             }
 
             if (abortedBySlow) {
-              NetUtil.reportHostSlow(targetUrl);
+              MediaDownloadEngine.hostTracker.recordSlowAbort(targetUrl, attemptReceived, elapsedMs);
+              const bestPeer: number = MediaDownloadEngine.hostTracker.getBestKbps(primaryPool, Date.now(), job.activeHost);
+              if (bestPeer >= 800 || attemptReceived <= 0) {
+                NetUtil.reportHostSlow(targetUrl);
+              }
               DiagLog.record('CACHE', 'dl_chunk_slow_abort idx=' + String(job.idx) +
-                ' host=' + NetUtil.extractHost(targetUrl) + ' bytes=' + String(attemptReceived) + ' ms=' + String(elapsedMs));
+                ' host=' + job.activeHost + ' bytes=' + String(attemptReceived) + ' ms=' + String(elapsedMs));
               if (attemptReceived > 0) {
                 progressedRound = true;
                 zeroRounds = 0;
@@ -1246,17 +1716,21 @@ export class MediaDownloadEngine {
             if (attemptReceived > 0) {
               progressedRound = true;
               zeroRounds = 0;
-              NetUtil.reportHostFailure(targetUrl);
+              if (MediaDownloadEngine.hostTracker.recordFailure(targetUrl, false)) {
+                NetUtil.reportHostFailure(targetUrl);
+              }
               break;
             }
 
             if (sawRemoteError || upstreamStatus >= 400) {
-              NetUtil.reportHostFailure(targetUrl);
+              if (MediaDownloadEngine.hostTracker.recordFailure(targetUrl, true)) {
+                NetUtil.reportHostFailure(targetUrl);
+              }
               MediaDownloadEngine.recordSessionFailure();
             }
           }
 
-          if (!progressedRound && !fatalFailed && !isCancelledNow() && !writer.hasError()) {
+          if (!progressedRound && !job.done && !fatalFailed && !isCancelledNow() && !writer.hasError()) {
             zeroRounds += 1;
             DiagLog.record('CACHE', 'dl_chunk_zero idx=' + String(job.idx) + ' round=' + String(zeroRounds));
             if (zeroRounds >= MAX_ZERO_ROUNDS_PER_CHUNK) {
@@ -1269,52 +1743,91 @@ export class MediaDownloadEngine {
             await waitShortAbortable(Math.min(1200, 260 * zeroRounds));
           }
         }
-        if (job.receivedBytes >= job.totalLen) {
+        if (job.receivedBytes >= job.totalLen && !job.committed) {
           job.done = true;
-          drainCommitted();
+          commitOrDrain(job);
         }
       } finally {
         activeWorkers = Math.max(0, activeWorkers - 1);
         job.cancelCurrent = null;
-        drainCommitted();
+        if (job.done && job.cancelHedge !== null) {
+          try {
+            job.cancelHedge();
+          } catch (_he2) {
+          }
+        }
+        commitOrDrain(job.done ? job : undefined);
         wakeScheduler();
       }
     };
 
     DiagLog.record(
       'CACHE',
-      'dl_parallel workers=' + String(plan.workers) + ' slice=' + String(Math.round(plan.chunkBytes / 1024)) +
-        'KB slots=' + String(plan.maxWindowSlots) + ' chunks=' + String(totalChunks) + ' hosts=' + String(pool.length)
+      'dl_parallel workers=' + String(plan.workers) + ' initSlice=' + String(Math.round(plan.chunkBytes / 1024)) +
+        'KB directWrite=' + (allowOutOfOrder ? '1' : '0') + ' primary=' + String(primaryPool.length) +
+        ' fallback=' + String(fallbackPool.length)
     );
 
     try {
-      while (nextCommitIdx < totalChunks && !fatalFailed && !isCancelledNow() && !writer.hasError()) {
-        drainCommitted();
-        if (nextCommitIdx >= totalChunks || fatalFailed || isCancelledNow() || writer.hasError()) {
+      while (completedTailBytes < tailLen && !fatalFailed && !isCancelledNow() && !writer.hasError()) {
+        commitOrDrain();
+        if (completedTailBytes >= tailLen || fatalFailed || isCancelledNow() || writer.hasError()) {
           break;
+        }
+        if (writer.queuedBytes() >= MAX_DISK_QUEUE_BACKPRESSURE_BYTES) {
+          await writer.waitBelow(MAX_DISK_QUEUE_BACKPRESSURE_BYTES / 2);
+          if (fatalFailed || isCancelledNow() || writer.hasError()) {
+            break;
+          }
         }
         let launched: boolean = false;
         while (
-          nextScheduleIdx < totalChunks &&
+          nextOffset < totalBytes &&
           activeWorkers < plan.workers &&
-          (nextScheduleIdx - nextCommitIdx) < plan.maxWindowSlots &&
           !fatalFailed && !isCancelledNow() && !writer.hasError()
         ) {
+          const remainTail: number = totalBytes - nextOffset;
+          const bestNow: number = MediaDownloadEngine.hostTracker.getBestKbps(primaryPool);
+          const nextSlice: number = resolveAdaptiveChunkBytes({
+            baseChunkBytes: plan.chunkBytes,
+            currentChunkBytes: curChunkBytes,
+            isCellular: isCell,
+            remainingBytes: remainTail,
+            workers: plan.workers,
+            bestHostKbps: bestNow,
+            midChunkThrottled: midChunkThrottled
+          });
+          curChunkBytes = Math.max(plan.chunkBytes, nextSlice);
+          const cStart: number = nextOffset;
+          const cEnd: number = Math.min(tailEnd, cStart + nextSlice - 1);
+          const sliceLen: number = cEnd - cStart + 1;
+          const ramCap: number = allowOutOfOrder
+            ? Math.max(MEDIA_DL_MAX_WINDOW_RAM_BYTES, plan.workers * sliceLen)
+            : MEDIA_DL_MAX_WINDOW_RAM_BYTES;
+          if (activeWorkers > 0 && (bufferedRamBytes + sliceLen) > ramCap) {
+            break;
+          }
           const idx: number = nextScheduleIdx;
           nextScheduleIdx += 1;
-          const cStart: number = tailStart + idx * plan.chunkBytes;
-          const cEnd: number = Math.min(tailEnd, cStart + plan.chunkBytes - 1);
+          nextOffset = cEnd + 1;
           const job: DownloadChunkJob = {
             idx: idx,
             start: cStart,
             end: cEnd,
-            totalLen: cEnd - cStart + 1,
+            totalLen: sliceLen,
             receivedBytes: 0,
-            buffers: [],
+            stagingBuf: new Uint8Array(sliceLen),
             done: false,
+            committed: false,
             failed: false,
-            cancelCurrent: null
+            hedged: false,
+            activeUrl: '',
+            activeHost: '',
+            activeAttemptStartMs: 0,
+            cancelCurrent: null,
+            cancelHedge: null
           };
+          bufferedRamBytes += sliceLen;
           jobs.set(idx, job);
           activeWorkers += 1;
           launched = true;
@@ -1323,19 +1836,30 @@ export class MediaDownloadEngine {
         if (launched) {
           continue;
         }
-        if (activeWorkers === 0) {
+        if (tryLaunchTailHedge()) {
+          continue;
+        }
+        if (activeWorkers === 0 && activeHedges === 0) {
           break;
         }
         await new Promise<void>((resolve: () => void) => {
           wakeupResolve = resolve;
+          if (nextOffset >= totalBytes && jobs.size > 0) {
+            clearTailWakeTimer();
+            tailWakeTimer = setTimeout(() => {
+              tailWakeTimer = -1;
+              wakeScheduler();
+            }, 600);
+          }
         });
       }
     } finally {
+      clearTailWakeTimer();
       if (fatalFailed || isCancelledNow() || writer.hasError()) {
         triggerCancelAll();
       }
       jobs.forEach((job: DownloadChunkJob) => {
-        job.buffers = [];
+        job.stagingBuf = EMPTY_U8;
       });
       jobs.clear();
     }
@@ -1344,7 +1868,7 @@ export class MediaDownloadEngine {
       DiagLog.record('CACHE', 'dl_cancelled stage=parallel bytes=' + String(liveReceivedBytes));
       return {
         ok: false,
-        bytesWritten: writer.flushedBytes,
+        bytesWritten: writer.totalWrittenBytes,
         totalBytes: totalBytes,
         statusCode: -2,
         errorMsg: '已取消下载',
@@ -1355,7 +1879,7 @@ export class MediaDownloadEngine {
     if (writer.hasError()) {
       return {
         ok: false,
-        bytesWritten: writer.flushedBytes,
+        bytesWritten: writer.totalWrittenBytes,
         totalBytes: totalBytes,
         statusCode: 0,
         errorMsg: writer.errorMessage() !== '' ? writer.errorMessage() : '写入文件失败',
@@ -1363,13 +1887,15 @@ export class MediaDownloadEngine {
       };
     }
 
-    if (!fatalFailed && nextCommitIdx >= totalChunks) {
+    if (!fatalFailed && completedTailBytes >= tailLen) {
       const elapsedMs: number = Math.max(1, Date.now() - dlStartMs);
       const kbps: number = Math.round((totalBytes / 1024) / (elapsedMs / 1000));
       DiagLog.record(
         'CACHE',
         'dl_parallel_done bytes=' + String(totalBytes) + ' ms=' + String(elapsedMs) +
-          ' kbps=' + String(kbps) + ' workers=' + String(plan.workers) + ' host=' + NetUtil.extractHost(lastUsedUrl)
+          ' kbps=' + String(kbps) + ' workers=' + String(plan.workers) +
+          ' finalSlice=' + String(Math.round(curChunkBytes / 1024)) + 'KB' +
+          ' host=' + NetUtil.extractHost(lastUsedUrl)
       );
       return {
         ok: true,
@@ -1383,7 +1909,7 @@ export class MediaDownloadEngine {
 
     return {
       ok: false,
-      bytesWritten: writer.flushedBytes,
+      bytesWritten: writer.totalWrittenBytes,
       totalBytes: totalBytes,
       statusCode: lastStatus === 206 ? 0 : lastStatus,
       errorMsg: lastErr !== '' ? lastErr : '分片下载失败',
@@ -1392,7 +1918,8 @@ export class MediaDownloadEngine {
   }
 
   private static async runSerialRangeTail(
-    pool: string[],
+    primaryPool: string[],
+    fallbackPool: string[],
     tailStart: number,
     initialTotalBytes: number,
     chunkBytes: number,
@@ -1409,10 +1936,10 @@ export class MediaDownloadEngine {
     let totalBytes: number = initialTotalBytes;
     let chunkSeq: number = 1;
     let consecutiveFailAtOffset: number = 0;
-    const maxFails: number = Math.max(pool.length * 2, 4);
+    const maxFails: number = Math.max((primaryPool.length + fallbackPool.length) * 2, 4);
     let lastStatus: number = 206;
     let lastErr: string = '';
-    let lastUrl: string = pool[0];
+    let lastUrl: string = primaryPool[0];
 
     while (!isCancelledNow() && !writer.hasError()) {
       if (totalBytes > 0 && offset >= totalBytes) {
@@ -1429,8 +1956,9 @@ export class MediaDownloadEngine {
         };
       }
 
-      const ordered: string[] = selectDownloadChunkCandidates(
-        pool,
+      const ordered: string[] = MediaDownloadEngine.hostTracker.selectOrderedCandidates(
+        primaryPool,
+        fallbackPool,
         chunkSeq + consecutiveFailAtOffset,
         multiCdn,
         (u: string) => NetUtil.isHostBlacklisted(u),
@@ -1477,18 +2005,34 @@ export class MediaDownloadEngine {
           cancelReqOnly();
           return;
         }
-        const altHealthy: number = countHealthyDownloadAlternatives(
-          pool,
-          targetUrl,
-          (u: string) => NetUtil.isHostBlacklisted(u),
-          (u: string) => NetUtil.isHostSlow(u)
+        const nowWd: number = Date.now();
+        const altHealthy: number = Math.max(
+          MediaDownloadEngine.hostTracker.countFasterAlternatives(
+            primaryPool,
+            targetUrl,
+            (u: string) => NetUtil.isHostBlacklisted(u),
+            (u: string) => NetUtil.isHostSlow(u),
+            nowWd
+          ),
+          countHealthyDownloadAlternatives(
+            primaryPool,
+            targetUrl,
+            (u: string) => NetUtil.isHostBlacklisted(u),
+            (u: string) => NetUtil.isHostSlow(u)
+          )
+        );
+        const refFast: number = MediaDownloadEngine.hostTracker.getBestKbps(
+          primaryPool,
+          nowWd,
+          NetUtil.extractHost(targetUrl)
         );
         if (shouldAbortSlowDownloadAttempt({
-          elapsedMs: Date.now() - attemptStartMs,
+          elapsedMs: nowWd - attemptStartMs,
           receivedBytes: received,
           isCellular: isCell,
           alternativeHealthyCount: altHealthy,
-          isHeadOfLine: true
+          isHeadOfLine: true,
+          referenceFastKbps: refFast
         })) {
           abortedBySlow = true;
           cancelReqOnly();
@@ -1611,9 +2155,10 @@ export class MediaDownloadEngine {
         chunkSeq += 1;
         consecutiveFailAtOffset = 0;
         if (abortedBySlow) {
+          MediaDownloadEngine.hostTracker.recordSlowAbort(targetUrl, received, elapsedMs);
           NetUtil.reportHostSlow(targetUrl);
         } else {
-          MediaDownloadEngine.applySpeedVerdict(targetUrl, received, elapsedMs, isCell);
+          MediaDownloadEngine.applySpeedVerdict(targetUrl, received, elapsedMs, isCell, 1, primaryPool);
         }
         emitProgress(offset, totalBytes, false);
         if (totalBytes <= 0 && !abortedBySlow && !sawRemoteError && received < chunkBytes) {
@@ -1641,9 +2186,12 @@ export class MediaDownloadEngine {
       }
 
       if (abortedBySlow) {
+        MediaDownloadEngine.hostTracker.recordSlowAbort(targetUrl, received, elapsedMs);
         NetUtil.reportHostSlow(targetUrl);
       } else {
-        NetUtil.reportHostFailure(targetUrl);
+        if (MediaDownloadEngine.hostTracker.recordFailure(targetUrl, received <= 0)) {
+          NetUtil.reportHostFailure(targetUrl);
+        }
         MediaDownloadEngine.recordSessionFailure();
       }
       if (upstreamStatus > 0) {

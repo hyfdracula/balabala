@@ -1,5 +1,9 @@
 import { Haptics } from '../../common/Haptics';
 import { SafeArea } from '../../common/SafeArea';
+import {
+  SCREEN_BRIGHTNESS_MAX_PCT,
+  SCREEN_BRIGHTNESS_MIN_PCT
+} from '../../common/ScreenBrightnessRules';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
@@ -38,7 +42,10 @@ export class StoryMediaQuickModel {
     const safe: number = Number.isFinite(level)
       ? Math.max(BRIGHTNESS_HAPTIC_MIN, Math.min(BRIGHTNESS_HAPTIC_MAX, level))
       : 0.5;
-    const pct: number = Math.max(2, Math.min(100, Math.round(safe * 100)));
+    const pct: number = Math.max(
+      SCREEN_BRIGHTNESS_MIN_PCT,
+      Math.min(SCREEN_BRIGHTNESS_MAX_PCT, Math.round(safe * 100))
+    );
     if (this.brightnessPct !== pct) {
       this.brightnessPct = pct;
     }
@@ -260,7 +267,8 @@ export class StoryMediaControlController {
   }
 
   onBrightnessSliderChange(pctValue: number, mode: SliderChangeMode): void {
-    const level: number = Math.max(BRIGHTNESS_HAPTIC_MIN, Math.min(BRIGHTNESS_HAPTIC_MAX, pctValue / 100));
+    const rawLevel: number = Number.isFinite(pctValue) ? pctValue / 100 : this.brightnessVal;
+    const level: number = Math.max(BRIGHTNESS_HAPTIC_MIN, Math.min(BRIGHTNESS_HAPTIC_MAX, rawLevel));
     if (mode === SliderChangeMode.Begin) {
       this.brightHaptics.begin(this.brightnessVal);
     }

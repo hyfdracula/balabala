@@ -20,7 +20,9 @@ import { DisplayScale } from './DisplayScale';
 import { KeepScreenOnCoordinator } from './KeepScreenOnGuard';
 import {
   LandscapeMultiWindowCoordinator,
-  shouldEnableLandscapeMultiWindow
+  resolveLandscapeMultiWindowTarget,
+  shouldEnableLandscapeMultiWindow,
+  shouldForceLandscapeMultiWindowSync
 } from './LandscapeMultiWindowGuard';
 import {
   ScreenBrightnessResolveResult,
@@ -1107,13 +1109,20 @@ export class SafeArea {
 
   private static readonly onWindowStatusChange: (status: window.WindowStatusType) => void =
     (status: window.WindowStatusType): void => {
-      SafeArea.windowStatusCache.updateFromEvent(isMultiWindowStatusCode(
+      SafeArea.windowStatusCache.updateStatusFromEvent(
         status,
         window.WindowStatusType.FLOATING,
         window.WindowStatusType.SPLIT_SCREEN,
         window.WindowStatusType.MAXIMIZE
-      ));
+      );
     };
+
+  private static readonly onFreeWindowModeChange: (isFreeWindow: boolean) => void =
+    (isFreeWindow: boolean): void => {
+      SafeArea.windowStatusCache.updateFreeWindowModeFromEvent(isFreeWindow === true);
+    };
+
+  private static freeWindowApiSupported: boolean = true;
 
   private static refreshWindowStatusCache(win: window.Window): boolean {
     try {
@@ -1124,17 +1133,51 @@ export class SafeArea {
         return false;
       }
       const status: window.WindowStatusType = win.getWindowStatus();
-      const multi: boolean = isMultiWindowStatusCode(
+      if (win === SafeArea.mainWin) {
+        SafeArea.windowStatusCache.seedStatus(
+          status,
+          window.WindowStatusType.FLOATING,
+          window.WindowStatusType.SPLIT_SCREEN,
+          window.WindowStatusType.MAXIMIZE
+        );
+        return SafeArea.windowStatusCache.isMultiWindow();
+      }
+      return isMultiWindowStatusCode(
         status,
         window.WindowStatusType.FLOATING,
         window.WindowStatusType.SPLIT_SCREEN,
         window.WindowStatusType.MAXIMIZE
       );
-      if (win === SafeArea.mainWin) {
-        SafeArea.windowStatusCache.seed(multi);
-      }
-      return multi;
     } catch (_e) {
+      return false;
+    }
+  }
+
+  private static refreshFreeWindowModeCache(win: window.Window): boolean {
+    if (!SafeArea.freeWindowApiSupported) {
+      if (win === SafeArea.mainWin) {
+        SafeArea.windowStatusCache.seedFreeWindowMode(false);
+      }
+      return false;
+    }
+    try {
+      if (!canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+        SafeArea.freeWindowApiSupported = false;
+        if (win === SafeArea.mainWin) {
+          SafeArea.windowStatusCache.seedFreeWindowMode(false);
+        }
+        return false;
+      }
+      const freeWin: boolean = win.isInFreeWindowMode() === true;
+      if (win === SafeArea.mainWin) {
+        SafeArea.windowStatusCache.seedFreeWindowMode(freeWin);
+      }
+      return freeWin;
+    } catch (_e) {
+      SafeArea.freeWindowApiSupported = false;
+      if (win === SafeArea.mainWin) {
+        SafeArea.windowStatusCache.seedFreeWindowMode(false);
+      }
       return false;
     }
   }
@@ -1598,15 +1641,31 @@ export class SafeArea {
         } catch (_e) {
         }
       }
+      if (SafeArea.windowStatusCache.isFreeWindowEventBound()) {
+        try {
+          SafeArea.mainWin.off('freeWindowModeChange', SafeArea.onFreeWindowModeChange);
+        } catch (_e) {
+        }
+      }
       SafeArea.windowStatusCache.reset();
     }
     SafeArea.mainWin = win;
     SafeArea.refreshWindowStatusCache(win);
+    SafeArea.refreshFreeWindowModeCache(win);
     if (!SafeArea.windowStatusCache.isEventBound()) {
       try {
         if (canIUse('SystemCapability.Window.SessionManager')) {
           win.on('windowStatusChange', SafeArea.onWindowStatusChange);
           SafeArea.windowStatusCache.markEventBound(true);
+        }
+      } catch (_e) {
+      }
+    }
+    if (SafeArea.freeWindowApiSupported && !SafeArea.windowStatusCache.isFreeWindowEventBound()) {
+      try {
+        if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+          win.on('freeWindowModeChange', SafeArea.onFreeWindowModeChange);
+          SafeArea.windowStatusCache.markFreeWindowEventBound(true);
         }
       } catch (_e) {
       }
@@ -1668,6 +1727,12 @@ export class SafeArea {
       if (SafeArea.windowStatusCache.isEventBound()) {
         try {
           SafeArea.mainWin.off('windowStatusChange', SafeArea.onWindowStatusChange);
+        } catch (_e) {
+        }
+      }
+      if (SafeArea.windowStatusCache.isFreeWindowEventBound()) {
+        try {
+          SafeArea.mainWin.off('freeWindowModeChange', SafeArea.onFreeWindowModeChange);
         } catch (_e) {
         }
       }
@@ -2096,8 +2161,10 @@ export class SafeArea {
 
   /**
    * 同步鸿蒙智慧多窗横向小窗使能状态（需配合 module.json5 preferMultiWindowOrientation="landscape_auto"）：
-   * - 横屏视频点击全屏或横屏全屏播放时开启，系统可将竖向悬浮窗自动切换为 16:9 横向小窗，并在全屏上滑小窗时直接以横向呈现；
-   * - 退出全屏、竖屏视频全屏或离开播放页时立即关闭，恢复常规竖向小窗。
+   * - 直板机、折叠外屏与各设备全屏态横屏全屏播放时开启，支持全屏上滑直接以 16:9 横向小窗呈现；
+   * - 平板与折叠屏展开态在已处于悬浮窗/分屏或自由多窗时，若此前未开启过横向小窗则不强切，避免退出全屏返回时
+   *   被系统重置为最小悬浮窗比例（#807）；
+   * - 退出全屏、竖屏视频全屏或离开播放页时按需关闭，恢复常规小窗。
    */
   static async syncLandscapeMultiWindow(enable: boolean, force: boolean = false): Promise<void> {
     SafeArea.landscapeMultiWinCoord.setDesired(enable);
@@ -2109,10 +2176,52 @@ export class SafeArea {
     portraitFullscreen: boolean,
     force: boolean = false
   ): Promise<void> {
-    await SafeArea.syncLandscapeMultiWindow(
-      shouldEnableLandscapeMultiWindow(isFullscreen, portraitFullscreen),
-      force
+    const win: window.Window | null = SafeArea.mainWin;
+    let isFloating: boolean = false;
+    let isSplitScreen: boolean = false;
+    let isMaximized: boolean = false;
+    let isFreeWin: boolean = false;
+    if (win !== null) {
+      if (SafeArea.windowStatusCache.needsFallbackRefresh()) {
+        SafeArea.refreshWindowStatusCache(win);
+      }
+      if (SafeArea.freeWindowApiSupported && SafeArea.windowStatusCache.needsFreeWindowFallbackRefresh()) {
+        SafeArea.refreshFreeWindowModeCache(win);
+      }
+      isFloating = SafeArea.windowStatusCache.isFloating();
+      isSplitScreen = SafeArea.windowStatusCache.isSplitScreen();
+      isMaximized = SafeArea.windowStatusCache.isMaximized();
+      isFreeWin = SafeArea.windowStatusCache.isFreeWindowMode();
+    }
+    const isLargeScreen: boolean = SafeArea.isLargeScreenFormFactor();
+    const currentlyEnabledOrPending: boolean = SafeArea.landscapeMultiWinCoord.isEnabledOrDrainingEnable();
+    const baseEnable: boolean = shouldEnableLandscapeMultiWindow(isFullscreen, portraitFullscreen);
+    const wantEnable: boolean = resolveLandscapeMultiWindowTarget({
+      fullscreen: isFullscreen,
+      portraitFullscreen: portraitFullscreen,
+      isFloatingWindow: isFloating,
+      isSplitScreenWindow: isSplitScreen,
+      isMaximizedWindow: isMaximized,
+      isFreeWindowMode: isFreeWin,
+      isLargeScreen: isLargeScreen,
+      currentlyEnabledOrPending: currentlyEnabledOrPending
+    });
+    if (baseEnable && !wantEnable) {
+      DiagLog.record(
+        'MULTIWIN',
+        'preserve_ratio float=' + (isFloating ? '1' : '0') +
+          ' split=' + (isSplitScreen ? '1' : '0') +
+          ' max=' + (isMaximized ? '1' : '0') +
+          ' free=' + (isFreeWin ? '1' : '0') +
+          ' large=' + (isLargeScreen ? '1' : '0')
+      );
+    }
+    const effectiveForce: boolean = shouldForceLandscapeMultiWindowSync(
+      wantEnable,
+      force,
+      currentlyEnabledOrPending
     );
+    await SafeArea.syncLandscapeMultiWindow(wantEnable, effectiveForce);
   }
 
   private static async syncLandscapeMultiWindowAsync(force: boolean = false): Promise<void> {
@@ -2222,6 +2331,7 @@ export class SafeArea {
    *   `AUTO_ROTATION_UNSPECIFIED` 受控自动旋转，彻底消除退视频瞬间强制竖屏且受系统惯性卡在竖屏的问题。
    */
   static async exitFullscreenPreserveOrientation(): Promise<void> {
+    const hadLockedFlag: boolean = SafeArea.playerPortraitLocked || SafeArea.playerScreenLocked;
     SafeArea.playerPortraitLocked = false;
     SafeArea.playerScreenLocked = false;
     SafeArea.forcedLandscapeFromLargePortrait = false;
@@ -2238,11 +2348,21 @@ export class SafeArea {
     }
     const win: window.Window = SafeArea.mainWin;
     const reqSeq: number = ++SafeArea.fullscreenReqSeq;
+    const isMultiWin: boolean = SafeArea.isMultiWindowMode(win);
+    let needOrientRestore: boolean = !isMultiWin || hadLockedFlag;
+    if (!needOrientRestore) {
+      try {
+        needOrientRestore = SafeArea.isStaleOrientationPolicy(win.getPreferredOrientation());
+      } catch (_e) {
+      }
+    }
     const tasks: Array<Promise<void>> = [
-      SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation(), false).catch(() => {}),
       SafeArea.syncLandscapeMultiWindow(false).catch(() => {}),
       SafeArea.syncActiveSystemBarVisibility(win, true).catch(() => {})
     ];
+    if (needOrientRestore) {
+      tasks.unshift(SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation(), false).catch(() => {}));
+    }
     await Promise.all(tasks);
     if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
       return;
@@ -2451,13 +2571,23 @@ export class SafeArea {
           }
         }
       } else {
+        const hadLockedFlag: boolean = SafeArea.playerPortraitLocked || SafeArea.playerScreenLocked;
         const shouldRestorePortraitOnLarge: boolean = SafeArea.forcedLandscapeFromLargePortrait;
         SafeArea.forcedLandscapeFromLargePortrait = false;
         SafeArea.playerScreenLocked = false;
         if (isMultiWin) {
           SafeArea.playerPortraitLocked = false;
-          // 多窗模式仅恢复受控自动旋转，避免写入 USER_ROTATION_PORTRAIT 影响退出多窗后的方向
-          targetOrient = SafeArea.defaultAutoRotation();
+          let needRestoreAuto: boolean = hadLockedFlag;
+          if (!needRestoreAuto) {
+            try {
+              needRestoreAuto = SafeArea.isStaleOrientationPolicy(win.getPreferredOrientation());
+            } catch (_e) {
+            }
+          }
+          if (needRestoreAuto) {
+            // 多窗模式仅在存在残留锁向策略时恢复受控自动旋转，避免悬浮窗/分屏退出全屏下发冗余方向 IPC
+            targetOrient = SafeArea.defaultAutoRotation();
+          }
         } else if (isLargeScreen) {
           SafeArea.playerPortraitLocked = false;
           if (shouldRestorePortraitOnLarge && SafeArea.isSystemRotationLocked()) {
@@ -2498,10 +2628,11 @@ export class SafeArea {
       SafeArea.playerScreenLocked = false;
     }
 
-    const expectsRotation: boolean = targetOrient !== null && (
+    const expectsRotation: boolean = !isMultiWin && targetOrient !== null && (
       (fullscreen && !portraitVideo && !isCurrentlyLandscape) ||
       (fullscreen && portraitVideo && isCurrentlyLandscape && targetOrient === window.Orientation.PORTRAIT) ||
-      (!fullscreen && isCurrentlyLandscape)
+      (!fullscreen && isCurrentlyLandscape &&
+        (targetOrient === window.Orientation.PORTRAIT || targetOrient === window.Orientation.USER_ROTATION_PORTRAIT))
     );
     const keepBlackDuringRotation: boolean = fullscreen || expectsRotation || SafeArea.rotationInProgress;
 
@@ -2691,7 +2822,9 @@ export class SafeArea {
     const seq: number = SafeArea.brightnessTracker.beginSet(clamped);
     try {
       await SafeArea.mainWin.setWindowBrightness(clamped);
-    } catch (_e) {
+    } catch (e) {
+      hilog.warn(0x0000, 'BalaBrightness', 'setWindowBrightness(%{public}s) failed: %{public}s',
+        String(clamped), String(e));
     } finally {
       SafeArea.brightnessTracker.finishSet(seq);
     }

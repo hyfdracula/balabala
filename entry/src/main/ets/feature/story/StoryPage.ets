@@ -3434,6 +3434,9 @@ export struct StoryPage {
     const storyQn: number = this.resolveStoryQuality();
     let bvid: string = slot.bvid !== '' ? slot.bvid : this.resolveItemBvid(item);
     let cid: number = PlayPreloadCache.resolveKnownCid(bvid, slot.cid > 0 ? slot.cid : item.cid);
+    if (forceFresh && bvid !== '') {
+      PlayPreloadCache.invalidateVideo(bvid, cid);
+    }
 
     const warm: WarmVideoEntry | null = (!forceFresh && bvid !== '') ? PlayPreloadCache.take(bvid, cid) : null;
     let stream: PlayStreamBundle | null = null;
@@ -4025,7 +4028,9 @@ export struct StoryPage {
       this.activeQuality = 0;
       this.activeAcceptQualities = [];
       const bv: string = this.resolveItemBvid(targetItem);
-      if (!forceFresh && bv !== '') {
+      if (forceFresh && bv !== '') {
+        PlayPreloadCache.invalidateVideo(bv, targetItem.cid);
+      } else if (!forceFresh && bv !== '') {
         PlayPreloadCache.warmVideo(bv, targetItem.cid, this.resolveStoryQuality(), false, true);
       }
       return;

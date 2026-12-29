@@ -298,9 +298,25 @@ export struct PersonalHubPage {
     }
   }
 
+  private sameQueueTaskList(a: OfflineQueueTaskSnapshot[], b: OfflineQueueTaskSnapshot[]): boolean {
+    if (a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].key !== b[i].key || a[i].status !== b[i].status ||
+        a[i].qualityLabel !== b[i].qualityLabel || a[i].folderName !== b[i].folderName) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private onOfflineQueueTick(): void {
     if (this.mode === 'offline') {
-      this.queueTasks = OfflineCacheManager.tasksSnapshot();
+      const fresh: OfflineQueueTaskSnapshot[] = OfflineCacheManager.tasksSnapshot();
+      if (!this.sameQueueTaskList(this.queueTasks, fresh)) {
+        this.queueTasks = fresh;
+      }
     }
   }
 

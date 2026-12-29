@@ -1,3 +1,4 @@
+import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
   PlayStreamBundle,
@@ -17,6 +18,13 @@ import {
   parseSupportFormatCodecs,
   qualityLabelOf
 } from './BiliApiJson';
+import {
+  hasPlayableStreamBundleMedia,
+  PlayUrlFailureSignal,
+  resolvePlayUrlRetryDelayMs,
+  shouldFallbackToSimplifiedClassicDash,
+  shouldRetryPlayUrlOnWbi
+} from './PlayUrlResilienceRules';
 
 export interface BangumiUserStatus {
   ok: boolean;
@@ -361,31 +369,17 @@ export class BiliBangumiApi {
     };
   }
 
-  /** 拉取番剧 / 影视 PGC 播放流（DASH + 直链兜底） */
-  static async fetchBangumiPlayUrl(epId: number, cid: number, qn: number = 80): Promise<PlayStreamBundle | null> {
-    if (epId <= 0 && cid <= 0) {
-      return null;
+  private static sleepMs(ms: number): Promise<void> {
+    const safeMs: number = Number.isFinite(ms) && ms > 0 ? Math.min(1000, Math.floor(ms)) : 0;
+    if (safeMs <= 0) {
+      return Promise.resolve();
     }
-    const params: Record<string, string> = {
-      'qn': String(qn),
-      'fnval': '4048',
-      'fnver': '0',
-      'fourk': '1'
-    };
-    if (epId > 0) {
-      params['ep_id'] = String(epId);
-    }
-    if (cid > 0) {
-      params['cid'] = String(cid);
-    }
-    const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/pgc/player/web/playurl', params);
-    if (!res.ok || res.raw === null) {
-      return null;
-    }
-    const d: Record<string, Object> | null = asObj(res.raw['result']);
-    if (d === null) {
-      return null;
-    }
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(() => resolve(), safeMs);
+    });
+  }
+
+  private static parseBangumiPlayUrlBundle(d: Record<string, Object>, qn: number): PlayStreamBundle {
     const acceptQ: number[] = [];
     const rawAq = d['accept_quality'];
     if (Array.isArray(rawAq)) {
@@ -494,17 +488,105 @@ export class BiliBangumiApi {
         durlUrl = NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic, cfgCdn.customCdnHost);
       }
     }
+    const rawTimelength: number = asNum(d['timelength'], 0);
+    const dashDurSec: number = dash !== null ? asNum(dash['duration'], 0) : 0;
+    const resolvedDurationMs: number = rawTimelength > 0 ? rawTimelength : (dashDurSec > 0 ? dashDurSec * 1000 : 0);
     const formatCodecs: Record<number, string[]> | undefined = parseSupportFormatCodecs(d['support_formats']);
     return {
       quality: asNum(d['quality'], qn),
       acceptQuality: acceptQ,
       acceptDescription: acceptDesc,
-      durationMs: asNum(d['timelength'], 0),
+      durationMs: resolvedDurationMs,
       dashVideos: dashVideos,
       dashAudios: dashAudios,
       durlFallbackUrl: durlUrl,
       formatCodecs: formatCodecs
     };
+  }
+
+  /** 拉取番剧 / 影视 PGC 播放流（DASH + 瞬时抖动退避重试 + 精简 DASH 降级 + 有效媒体轨强校验） */
+  static async fetchBangumiPlayUrl(epId: number, cid: number, qn: number = 80): Promise<PlayStreamBundle | null> {
+    if (epId <= 0 && cid <= 0) {
+      return null;
+    }
+    const params: Record<string, string> = {
+      'qn': String(qn),
+      'fnval': '4048',
+      'fnver': '0',
+      'fourk': '1'
+    };
+    if (epId > 0) {
+      params['ep_id'] = String(epId);
+    }
+    if (cid > 0) {
+      params['cid'] = String(cid);
+    }
+
+    const extractPlayable = (res: HttpJsonResult): PlayStreamBundle | null => {
+      if (!res.ok || res.raw === null) {
+        return null;
+      }
+      const dObj: Record<string, Object> | null = asObj(res.raw['result']);
+      if (dObj === null) {
+        return null;
+      }
+      const parsed: PlayStreamBundle = BiliBangumiApi.parseBangumiPlayUrlBundle(dObj, qn);
+      return hasPlayableStreamBundleMedia(parsed.dashVideos.length, parsed.dashAudios.length, parsed.durlFallbackUrl)
+        ? parsed
+        : null;
+    };
+
+    let lastRes: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/pgc/player/web/playurl', params);
+    const primaryBundle: PlayStreamBundle | null = extractPlayable(lastRes);
+    if (primaryBundle !== null) {
+      return primaryBundle;
+    }
+
+    const netConnected: boolean = NetUtil.getCompactNetworkStatus().connected;
+    const lastSignal: PlayUrlFailureSignal = {
+      ok: lastRes.ok,
+      statusCode: lastRes.statusCode,
+      code: lastRes.code,
+      hasData: false
+    };
+
+    // 命中瞬时限频 (-509/-799/429)、回源 5xx/-504 或连接重置 (statusCode=0) 时短退避重试一次（-10403 会员/地区终态 0ms 跳过）
+    if (shouldRetryPlayUrlOnWbi(lastSignal, netConnected)) {
+      await BiliBangumiApi.sleepMs(resolvePlayUrlRetryDelayMs(lastRes.code, lastRes.statusCode));
+      const retryRes: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/pgc/player/web/playurl', params);
+      lastRes = retryRes;
+      const retryBundle: PlayStreamBundle | null = extractPlayable(retryRes);
+      if (retryBundle !== null) {
+        DiagLog.record('PLAYER', 'pgc_playurl_retry_ok ep=' + String(epId) + ' cid=' + String(cid));
+        return retryBundle;
+      }
+    }
+
+    // 针对高阶 qn (4K/HDR/杜比) 或 fnval=4048 偶发空流壳 / -400，降级标准 DASH (fnval=16, qn<=80) 再试一次
+    if (shouldFallbackToSimplifiedClassicDash(qn, false, lastRes.code, lastRes.statusCode, netConnected)) {
+      const simpleParams: Record<string, string> = {
+        'qn': String(Math.min(Math.max(16, qn), 80)),
+        'fnval': '16',
+        'fnver': '0'
+      };
+      if (epId > 0) {
+        simpleParams['ep_id'] = String(epId);
+      }
+      if (cid > 0) {
+        simpleParams['cid'] = String(cid);
+      }
+      const simpleRes: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/pgc/player/web/playurl', simpleParams);
+      lastRes = simpleRes;
+      const simpleBundle: PlayStreamBundle | null = extractPlayable(simpleRes);
+      if (simpleBundle !== null) {
+        DiagLog.record('PLAYER', 'pgc_playurl_simple_dash_ok ep=' + String(epId) + ' cid=' + String(cid));
+        return simpleBundle;
+      }
+    }
+
+    DiagLog.record('PLAYER', 'pgc_playurl_miss ep=' + String(epId) + ' cid=' + String(cid) +
+      ' http=' + String(lastRes.statusCode) + ' code=' + String(lastRes.code));
+    return null;
   }
 
   /** 追番 / 取消追番 */

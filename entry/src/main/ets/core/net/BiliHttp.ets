@@ -4,6 +4,7 @@ import { extractRedirectUrlFromHtml, isShortLinkHostUrl } from '../../common/Bil
 import { DiagLog } from '../../common/DiagLog';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { sharedSeasonSubscribeCache } from '../api/SeasonSubscribeHelper';
+import { isWbiRefreshableError } from '../api/PlayUrlResilienceRules';
 import { PrefsStore } from '../storage/PrefsStore';
 import { sharedWatchProgressIndex } from '../storage/WatchProgressHelper';
 import { md5Hex } from './Md5';
@@ -972,7 +973,7 @@ export class BiliHttp {
     await BiliHttp.ensureBuvid();
     const signed: Record<string, string> = await BiliHttp.signWbiParams(params);
     const res: HttpJsonResult = await BiliHttp.getJson(urlOrPath, signed, extraHeaders);
-    if (!res.ok && (res.code === -352 || res.code === -403 || res.code === -400 || res.statusCode === 412)) {
+    if (!res.ok && (isWbiRefreshableError(res.code, res.statusCode) || res.statusCode === 412)) {
       await BiliHttp.getWbiMixinKey(true);
       const retrySigned: Record<string, string> = await BiliHttp.signWbiParams(params);
       return BiliHttp.getJson(urlOrPath, retrySigned, extraHeaders);
@@ -1142,7 +1143,9 @@ export class BiliHttp {
     expectedSizeBytes: number = 0,
     onProgress?: (written: number, total: number) => void,
     shouldCancel?: () => boolean,
-    onRegisterCancel?: (cancelFn: (() => void) | null) => void
+    onRegisterCancel?: (cancelFn: (() => void) | null) => void,
+    allowOutOfOrderWrite: boolean = false,
+    maxWorkersOverride?: number
   ): Promise<StreamDownloadResult> {
     return await MediaDownloadEngine.downloadMediaToFd({
       urls: urls,
@@ -1153,7 +1156,9 @@ export class BiliHttp {
       formatError: formatHttpCatchError,
       onProgress: onProgress,
       shouldCancel: shouldCancel,
-      onRegisterCancel: onRegisterCancel
+      onRegisterCancel: onRegisterCancel,
+      allowOutOfOrderWrite: allowOutOfOrderWrite,
+      maxWorkersOverride: maxWorkersOverride
     });
   }
 

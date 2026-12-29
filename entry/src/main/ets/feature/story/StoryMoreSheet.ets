@@ -5,6 +5,10 @@ import {
   formatPlayerToastHintsStatusLabel,
   PLAYER_TOAST_HINTS_DEFAULT
 } from '../../common/PlaybackToastPolicy';
+import {
+  SCREEN_BRIGHTNESS_MAX_PCT,
+  SCREEN_BRIGHTNESS_MIN_PCT
+} from '../../common/ScreenBrightnessRules';
 import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -355,8 +359,8 @@ export struct StoryMoreSheetView {
                 .flexShrink(0)
               Slider({
                 value: this.mediaModel.brightnessPct,
-                min: 2,
-                max: 100,
+                min: SCREEN_BRIGHTNESS_MIN_PCT,
+                max: SCREEN_BRIGHTNESS_MAX_PCT,
                 step: 1,
                 style: SliderStyle.OutSet
               })

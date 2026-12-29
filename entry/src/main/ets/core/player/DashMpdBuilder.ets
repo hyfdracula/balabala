@@ -6,6 +6,7 @@ import { DiagLog } from '../../common/DiagLog';
 import { SafeArea } from '../../common/SafeArea';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
+import { DownloadPoolPartition, partitionDownloadPool } from '../net/MediaDownloadRules';
 import { CDN_PRESET_NODES, NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import {
@@ -3011,11 +3012,15 @@ export class LocalMpdServer {
     const baseUrls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, resolved);
     const expanded: string[] = plan.rotateMultiCdn ? NetUtil.expandBtrCdnUrls(baseUrls) : baseUrls;
     const pool: string[] = expanded.length > 0 ? expanded : baseUrls;
+    const part: DownloadPoolPartition = plan.rotateMultiCdn
+      ? partitionDownloadPool(pool)
+      : { primary: pool, fallback: [] };
     const healthy: string[] = [];
     const slow: string[] = [];
+    const fallbackHealthy: string[] = [];
     const degraded: string[] = [];
-    for (let i = 0; i < pool.length; i++) {
-      const u: string = pool[i];
+    for (let i = 0; i < part.primary.length; i++) {
+      const u: string = part.primary[i];
       if (NetUtil.isHostBlacklisted(u)) {
         degraded.push(u);
       } else if (NetUtil.isHostSlow(u)) {
@@ -3024,7 +3029,23 @@ export class LocalMpdServer {
         healthy.push(u);
       }
     }
-    const ordered: string[] = pickRoundRobinCandidates(healthy, slow, degraded, blockSeq, plan.rotateMultiCdn);
+    for (let i = 0; i < part.fallback.length; i++) {
+      const u: string = part.fallback[i];
+      if (NetUtil.isHostBlacklisted(u)) {
+        degraded.push(u);
+      } else if (NetUtil.isHostSlow(u)) {
+        slow.push(u);
+      } else {
+        fallbackHealthy.push(u);
+      }
+    }
+    const ordered: string[] = pickRoundRobinCandidates(
+      healthy,
+      slow.concat(fallbackHealthy),
+      degraded,
+      blockSeq,
+      plan.rotateMultiCdn
+    );
     return ordered.length > 8 ? ordered.slice(0, 8) : ordered;
   }
 
@@ -4053,11 +4074,15 @@ export class LocalMpdServer {
   }
 
   private buildBtrChunkCandidates(pool: string[], chunkIdx: number, multiCdn: boolean): string[] {
+    const part: DownloadPoolPartition = multiCdn
+      ? partitionDownloadPool(pool)
+      : { primary: pool, fallback: [] };
     const healthy: string[] = [];
     const slow: string[] = [];
+    const fallbackHealthy: string[] = [];
     const degraded: string[] = [];
-    for (let i = 0; i < pool.length; i++) {
-      const u: string = pool[i];
+    for (let i = 0; i < part.primary.length; i++) {
+      const u: string = part.primary[i];
       if (NetUtil.isHostBlacklisted(u)) {
         degraded.push(u);
       } else if (NetUtil.isHostSlow(u)) {
@@ -4066,14 +4091,25 @@ export class LocalMpdServer {
         healthy.push(u);
       }
     }
+    for (let i = 0; i < part.fallback.length; i++) {
+      const u: string = part.fallback[i];
+      if (NetUtil.isHostBlacklisted(u)) {
+        degraded.push(u);
+      } else if (NetUtil.isHostSlow(u)) {
+        slow.push(u);
+      } else {
+        fallbackHealthy.push(u);
+      }
+    }
+    const secondary: string[] = slow.concat(fallbackHealthy);
     if (multiCdn && healthy.length > 1) {
       const shift: number = chunkIdx % healthy.length;
       if (shift > 0) {
         const rotated: string[] = healthy.slice(shift).concat(healthy.slice(0, shift));
-        return rotated.concat(slow).concat(degraded);
+        return rotated.concat(secondary).concat(degraded);
       }
     }
-    return healthy.concat(slow).concat(degraded);
+    return healthy.concat(secondary).concat(degraded);
   }
 
   /**

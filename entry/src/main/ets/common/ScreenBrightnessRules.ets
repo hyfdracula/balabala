@@ -8,8 +8,10 @@
  * - 同时通过 `WindowBrightnessTracker` 隔离异步 `setWindowBrightness` 在途与 `-1` 恢复竞态。
  */
 
-export const SCREEN_BRIGHTNESS_MIN: number = 0.02;
+export const SCREEN_BRIGHTNESS_MIN: number = 0.0;
 export const SCREEN_BRIGHTNESS_MAX: number = 1.0;
+export const SCREEN_BRIGHTNESS_MIN_PCT: number = 0;
+export const SCREEN_BRIGHTNESS_MAX_PCT: number = 100;
 export const VIRTUAL_DISPLAY_DEFAULT_SDR_NITS: number = 500.0;
 const VIRTUAL_NITS_EPS: number = 0.01;
 const NEAR_ZERO_SETTINGS_THRESHOLD: number = 0.08;
@@ -39,12 +41,13 @@ export interface ScreenBrightnessResolveResult {
   source: ScreenBrightnessSource;
 }
 
-/** 将写入 `setWindowBrightness` 的目标亮度规范到 `-1`（跟随系统）或 `[0.02, 1.0]`。 */
+/** 将写入 `setWindowBrightness` 的目标亮度规范到 `-1`（跟随系统）或 `[0.0, 1.0]`（`0.0` 为系统最低可见亮度，非熄屏）。 */
 export function clampWindowBrightnessLevel(level: number): number {
   if (!Number.isFinite(level) || level < 0) {
     return -1;
   }
-  return Math.min(SCREEN_BRIGHTNESS_MAX, Math.max(SCREEN_BRIGHTNESS_MIN, level));
+  const clamped: number = Math.min(SCREEN_BRIGHTNESS_MAX, Math.max(SCREEN_BRIGHTNESS_MIN, level));
+  return clamped === 0 ? 0 : clamped;
 }
 
 /**

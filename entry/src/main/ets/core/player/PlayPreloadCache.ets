@@ -24,6 +24,7 @@ export interface WarmVideoEntry {
   createdAt: number;
   confirmed: boolean;
   touchCancelled: boolean;
+  streamFailed?: boolean;
   prewarmUrls: string[];
   detailTask: Promise<VideoDetailModel | null> | null;
   streamTask: Promise<PlayStreamBundle | null>;
@@ -37,6 +38,7 @@ export interface WarmBangumiEntry {
   createdAt: number;
   confirmed: boolean;
   touchCancelled: boolean;
+  streamFailed?: boolean;
   prewarmUrls: string[];
   detailTask: Promise<VideoDetailModel | null>;
   streamTask: Promise<PlayStreamBundle | null>;
@@ -445,6 +447,96 @@ export class PlayPreloadCache {
     }
   }
 
+  private static evictVideoEntryIfSame(key: string, target: WarmVideoEntry): void {
+    if (PlayPreloadCache.entries.get(key) === target) {
+      PlayPreloadCache.entries.delete(key);
+      const oldIdx: number = PlayPreloadCache.order.indexOf(key);
+      if (oldIdx >= 0) {
+        PlayPreloadCache.order.splice(oldIdx, 1);
+      }
+    }
+  }
+
+  private static evictBangumiEntryIfSame(key: string, target: WarmBangumiEntry): void {
+    if (PlayPreloadCache.bangumiEntries.get(key) === target) {
+      PlayPreloadCache.bangumiEntries.delete(key);
+      const oldIdx: number = PlayPreloadCache.bangumiOrder.indexOf(key);
+      if (oldIdx >= 0) {
+        PlayPreloadCache.bangumiOrder.splice(oldIdx, 1);
+      }
+    }
+  }
+
+  /** 主动清除指定视频的预热缓存槽（手动点击「重试播放」时避免复用历史失败或过期预热任务） */
+  static invalidateVideo(bvid: string, cid: number = 0): void {
+    const cleanBv: string = bvid.trim();
+    if (cleanBv === '') {
+      return;
+    }
+    const keysToDrop: string[] = [cleanBv];
+    if (cid > 0) {
+      keysToDrop.push(PlayPreloadCache.makeKey(cleanBv, cid));
+    }
+    const effectiveCid: number = PlayPreloadCache.resolveKnownCid(cleanBv, cid);
+    if (effectiveCid > 0 && effectiveCid !== cid) {
+      keysToDrop.push(PlayPreloadCache.makeKey(cleanBv, effectiveCid));
+    }
+    const prefix: string = cleanBv + '_';
+    PlayPreloadCache.entries.forEach((_v: WarmVideoEntry, k: string) => {
+      if (k.startsWith(prefix) && keysToDrop.indexOf(k) < 0) {
+        keysToDrop.push(k);
+      }
+    });
+    for (let i = 0; i < keysToDrop.length; i++) {
+      const k: string = keysToDrop[i];
+      const hit: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(k);
+      if (hit !== undefined && !hit.confirmed) {
+        PlayPreloadCache.abortUnconfirmedVideoEntry(hit);
+      }
+      PlayPreloadCache.entries.delete(k);
+      const oldIdx: number = PlayPreloadCache.order.indexOf(k);
+      if (oldIdx >= 0) {
+        PlayPreloadCache.order.splice(oldIdx, 1);
+      }
+    }
+  }
+
+  /** 主动清除指定番剧/影视剧集的预热缓存槽（手动点击「重试播放」时避免复用历史失败或过期预热任务） */
+  static invalidateBangumi(seasonId: number, epId: number): void {
+    if (seasonId <= 0 && epId <= 0) {
+      return;
+    }
+    const keysToDrop: string[] = [];
+    if (epId > 0) {
+      keysToDrop.push(PlayPreloadCache.makeBangumiKey(seasonId, epId));
+    }
+    if (seasonId > 0) {
+      const ssKey: string = PlayPreloadCache.makeBangumiKey(seasonId, 0);
+      if (keysToDrop.indexOf(ssKey) < 0) {
+        keysToDrop.push(ssKey);
+      }
+    }
+    PlayPreloadCache.bangumiEntries.forEach((v: WarmBangumiEntry, k: string) => {
+      const matchEp: boolean = epId > 0 && v.epId === epId;
+      const matchSeasonOnly: boolean = epId <= 0 && seasonId > 0 && v.seasonId === seasonId;
+      if ((matchEp || matchSeasonOnly) && keysToDrop.indexOf(k) < 0) {
+        keysToDrop.push(k);
+      }
+    });
+    for (let i = 0; i < keysToDrop.length; i++) {
+      const k: string = keysToDrop[i];
+      const hit: WarmBangumiEntry | undefined = PlayPreloadCache.bangumiEntries.get(k);
+      if (hit !== undefined && !hit.confirmed) {
+        PlayPreloadCache.abortUnconfirmedBangumiEntry(hit);
+      }
+      PlayPreloadCache.bangumiEntries.delete(k);
+      const oldIdx: number = PlayPreloadCache.bangumiOrder.indexOf(k);
+      if (oldIdx >= 0) {
+        PlayPreloadCache.bangumiOrder.splice(oldIdx, 1);
+      }
+    }
+  }
+
   private static storeVideoEntry(key: string, entry: WarmVideoEntry): void {
     PlayPreloadCache.entries.set(key, entry);
     const oldIdx: number = PlayPreloadCache.order.indexOf(key);
@@ -483,7 +575,7 @@ export class PlayPreloadCache {
     const now: number = Date.now();
     const existing: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??
       (effectiveCid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
-    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS) {
+    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS && existing.streamFailed !== true) {
       existing.touchCancelled = false;
       if (existing.prewarmUrls.length === 0) {
         void existing.streamTask.then((bundle: PlayStreamBundle | null) => {
@@ -502,6 +594,7 @@ export class PlayPreloadCache {
       createdAt: now,
       confirmed: false,
       touchCancelled: false,
+      streamFailed: false,
       prewarmUrls: [],
       detailTask: null,
       streamTask: Promise.resolve(null),
@@ -512,8 +605,15 @@ export class PlayPreloadCache {
       entry.streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, effectiveCid, qn).then((bundle: PlayStreamBundle | null) => {
         if (bundle !== null && !entry.touchCancelled) {
           entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
+        } else if (bundle === null) {
+          entry.streamFailed = true;
+          PlayPreloadCache.evictVideoEntryIfSame(key, entry);
         }
         return bundle;
+      }).catch(() => {
+        entry.streamFailed = true;
+        PlayPreloadCache.evictVideoEntryIfSame(key, entry);
+        return null;
       });
       if (cfg.playerEngine === 'direct_mp4') {
         entry.mp4Task = BiliVideoApi.fetchDirectMp4Url(cleanBv, effectiveCid, Math.min(qn, 64));
@@ -522,6 +622,8 @@ export class PlayPreloadCache {
       entry.detailTask = BiliVideoApi.fetchDetail(cleanBv);
       entry.streamTask = entry.detailTask.then((d: VideoDetailModel | null) => {
         if (entry.touchCancelled) {
+          entry.streamFailed = true;
+          PlayPreloadCache.evictVideoEntryIfSame(key, entry);
           return null;
         }
         if (d !== null && d.cid > 0) {
@@ -529,10 +631,23 @@ export class PlayPreloadCache {
           return BiliVideoApi.fetchPlayUrl(cleanBv, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
             if (bundle !== null && !entry.touchCancelled) {
               entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
+            } else if (bundle === null) {
+              entry.streamFailed = true;
+              PlayPreloadCache.evictVideoEntryIfSame(key, entry);
             }
             return bundle;
+          }).catch(() => {
+            entry.streamFailed = true;
+            PlayPreloadCache.evictVideoEntryIfSame(key, entry);
+            return null;
           });
         }
+        entry.streamFailed = true;
+        PlayPreloadCache.evictVideoEntryIfSame(key, entry);
+        return null;
+      }).catch(() => {
+        entry.streamFailed = true;
+        PlayPreloadCache.evictVideoEntryIfSame(key, entry);
         return null;
       });
       if (cfg.playerEngine === 'direct_mp4') {
@@ -649,7 +764,7 @@ export class PlayPreloadCache {
     void LocalMpdServer.shared().warmUp();
     AvPlayerController.warmPool();
 
-    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS) {
+    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS && existing.streamFailed !== true) {
       existing.touchCancelled = false;
       if (pinned) {
         existing.confirmed = true;
@@ -675,6 +790,7 @@ export class PlayPreloadCache {
       createdAt: now,
       confirmed: pinned,
       touchCancelled: false,
+      streamFailed: false,
       prewarmUrls: [],
       detailTask: includeDetail ? BiliVideoApi.fetchDetail(cleanBv) : null,
       streamTask: Promise.resolve(null),
@@ -685,8 +801,15 @@ export class PlayPreloadCache {
       entry.streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, effectiveCid, qn).then((bundle: PlayStreamBundle | null) => {
         if (bundle !== null && !entry.touchCancelled) {
           entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
+        } else if (bundle === null) {
+          entry.streamFailed = true;
+          PlayPreloadCache.evictVideoEntryIfSame(key, entry);
         }
         return bundle;
+      }).catch(() => {
+        entry.streamFailed = true;
+        PlayPreloadCache.evictVideoEntryIfSame(key, entry);
+        return null;
       });
       if (cfg.playerEngine === 'direct_mp4') {
         entry.mp4Task = BiliVideoApi.fetchDirectMp4Url(cleanBv, effectiveCid, Math.min(qn, 64));
@@ -701,10 +824,23 @@ export class PlayPreloadCache {
           return BiliVideoApi.fetchPlayUrl(cleanBv, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
             if (bundle !== null && !entry.touchCancelled) {
               entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
+            } else if (bundle === null) {
+              entry.streamFailed = true;
+              PlayPreloadCache.evictVideoEntryIfSame(key, entry);
             }
             return bundle;
+          }).catch(() => {
+            entry.streamFailed = true;
+            PlayPreloadCache.evictVideoEntryIfSame(key, entry);
+            return null;
           });
         }
+        entry.streamFailed = true;
+        PlayPreloadCache.evictVideoEntryIfSame(key, entry);
+        return null;
+      }).catch(() => {
+        entry.streamFailed = true;
+        PlayPreloadCache.evictVideoEntryIfSame(key, entry);
         return null;
       });
       if (cfg.playerEngine === 'direct_mp4') {
@@ -747,7 +883,7 @@ export class PlayPreloadCache {
     const key: string = PlayPreloadCache.makeBangumiKey(seasonId, epId);
     const now: number = Date.now();
     const existing: WarmBangumiEntry | undefined = PlayPreloadCache.bangumiEntries.get(key);
-    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS) {
+    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS && existing.streamFailed !== true) {
       existing.touchCancelled = false;
       if (!fromTouch) {
         existing.confirmed = true;
@@ -773,12 +909,15 @@ export class PlayPreloadCache {
       createdAt: now,
       confirmed: !fromTouch,
       touchCancelled: false,
+      streamFailed: false,
       prewarmUrls: [],
       detailTask: detailTask,
       streamTask: Promise.resolve(null)
     };
     entry.streamTask = detailTask.then((d: VideoDetailModel | null) => {
       if (d === null || entry.touchCancelled) {
+        entry.streamFailed = true;
+        PlayPreloadCache.evictBangumiEntryIfSame(key, entry);
         return null;
       }
       let activeEpId: number = epId;
@@ -789,9 +928,20 @@ export class PlayPreloadCache {
       return BiliVideoApi.fetchBangumiPlayUrl(activeEpId, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
         if (bundle !== null && !entry.touchCancelled) {
           entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, true, entry.confirmed);
+        } else if (bundle === null) {
+          entry.streamFailed = true;
+          PlayPreloadCache.evictBangumiEntryIfSame(key, entry);
         }
         return bundle;
+      }).catch(() => {
+        entry.streamFailed = true;
+        PlayPreloadCache.evictBangumiEntryIfSame(key, entry);
+        return null;
       });
+    }).catch(() => {
+      entry.streamFailed = true;
+      PlayPreloadCache.evictBangumiEntryIfSame(key, entry);
+      return null;
     });
 
     PlayPreloadCache.bangumiEntries.set(key, entry);
@@ -836,7 +986,7 @@ export class PlayPreloadCache {
       return null;
     }
     PlayPreloadCache.bangumiEntries.delete(hitKey);
-    if ((now - hit.createdAt) > CACHE_TTL_MS) {
+    if ((now - hit.createdAt) > CACHE_TTL_MS || hit.streamFailed === true) {
       return null;
     }
     hit.confirmed = true;
@@ -906,7 +1056,7 @@ export class PlayPreloadCache {
       return null;
     }
     PlayPreloadCache.entries.delete(hitKey);
-    if ((now - hit.createdAt) > CACHE_TTL_MS) {
+    if ((now - hit.createdAt) > CACHE_TTL_MS || hit.streamFailed === true) {
       return null;
     }
     hit.confirmed = true;

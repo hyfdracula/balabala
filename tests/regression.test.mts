@@ -744,22 +744,31 @@ import {
 import { buildBiliDashMpdMulti } from '../entry/src/main/ets/core/player/DashMpdBuilder.ets';
 import {
   countHealthyDownloadAlternatives,
+  detectMidChunkThrottle,
+  DownloadHostSpeedTracker,
   DownloadSpeedEstimator,
   evaluateDownloadChunkSpeed,
   extractUrlHost,
   formatTransferSpeed,
+  isFallbackOnlyCdnUrl,
   isRejectedDownloadErrorHeaders,
   MEDIA_DL_CELL_CHUNK_BYTES,
+  MEDIA_DL_CELL_MAX_CHUNK_BYTES,
   MEDIA_DL_CELL_WORKERS,
+  MEDIA_DL_HOST_COOLDOWN_MS,
   MEDIA_DL_PROBE_CHUNK_BYTES,
   MEDIA_DL_WIFI_CHUNK_BYTES,
+  MEDIA_DL_WIFI_MAX_CHUNK_BYTES,
   MEDIA_DL_WIFI_WORKERS,
   mergeCastPlayCdnOrder,
   parseDownloadContentRange,
+  partitionDownloadPool,
+  resolveAdaptiveChunkBytes,
   resolveMediaDownloadPlan,
   resolveProbeChunkBytes,
   selectDownloadChunkCandidates,
   shouldAbortSlowDownloadAttempt,
+  shouldHedgeTailChunk,
   shouldUseMultiCdnDownload
 } from '../entry/src/main/ets/core/net/MediaDownloadRules.ets';
 import {
@@ -1668,7 +1677,9 @@ import {
 } from '../entry/src/main/ets/common/SafeArea.ets';
 import {
   SCREEN_BRIGHTNESS_MAX,
+  SCREEN_BRIGHTNESS_MAX_PCT,
   SCREEN_BRIGHTNESS_MIN,
+  SCREEN_BRIGHTNESS_MIN_PCT,
   VIRTUAL_DISPLAY_DEFAULT_SDR_NITS,
   WindowBrightnessTracker,
   clampWindowBrightnessLevel,
@@ -1678,7 +1689,9 @@ import {
 } from '../entry/src/main/ets/common/ScreenBrightnessRules.ets';
 import {
   LandscapeMultiWindowCoordinator,
-  shouldEnableLandscapeMultiWindow
+  resolveLandscapeMultiWindowTarget,
+  shouldEnableLandscapeMultiWindow,
+  shouldForceLandscapeMultiWindowSync
 } from '../entry/src/main/ets/common/LandscapeMultiWindowGuard.ets';
 import { StorageKeys } from '../entry/src/main/ets/common/StorageKeys.ets';
 import {
@@ -1945,6 +1958,19 @@ import {
   shouldRetryStreamWithAuthoritativeCid,
   StaleCidRedirectCache
 } from '../entry/src/main/ets/core/player/VideoCidRules.ets';
+import {
+  hasPlayableStreamBundleMedia,
+  isDefinitivePlayUrlBusinessError,
+  isPlayUrlRiskControlError,
+  isPlayUrlTransientRetryableError,
+  isWbiRefreshableError,
+  resolvePlayUrlRetryDelayMs,
+  shouldAutoRecoverPlayErrorOnDetailCid,
+  shouldFallbackToClassicPlayUrl,
+  shouldFallbackToGuestClassicPlayUrl,
+  shouldFallbackToSimplifiedClassicDash,
+  shouldRetryPlayUrlOnWbi
+} from '../entry/src/main/ets/core/api/PlayUrlResilienceRules.ets';
 import {
   looksLikeAiSummaryJson,
   normalizeAiSummaryItem,
@@ -2238,6 +2264,7 @@ import {
   shouldSkipRelatedFetchOnSecondaryLoad
 } from '../entry/src/main/ets/feature/player/PlayerModels.ets';
 import {
+  BRIGHTNESS_HAPTIC_EDGE_LOW,
   BRIGHTNESS_HAPTIC_MAX,
   BRIGHTNESS_HAPTIC_MIN,
   BrightnessHapticTracker,
@@ -3745,6 +3772,7 @@ import {
 import { qualityBadgeText } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import {
   buildDownloadSheetQualityOptions,
+  computeCombinedDashDownloadPercent,
   computeDashDownloadPercent,
   DEFAULT_OFFLINE_QUALITY_CHIPS,
   formatDefaultCacheQualitySettingValue,
@@ -4453,7 +4481,8 @@ describe('7. PlayerGestureEngine state-machine & anti-regression invariants', ()
     assert.equal(bHigh.brightness, 1.0);
     assert.equal(bHigh.pct, 100);
     const bLow = playerComputeBrightnessStep(0.1, 400, 0, 400, true);
-    assert.equal(bLow.brightness, 0.02);
+    assert.equal(bLow.brightness, 0.0);
+    assert.equal(bLow.pct, 0);
 
     const z1 = playerComputeZoomHudMetrics(1.0);
     assert.equal(z1.barWidth, 0);
@@ -9397,11 +9426,11 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
 // Suite 41: Brightness Gesture Haptic Feedback, Hysteresis, Brother Live Wiring & Settings Sync (#346)
 // ============================================================================
 describe('Suite 41: Brightness Gesture Haptic Feedback, Hysteresis, Brother Live Wiring & Settings Sync (#346)', () => {
-  it('maps [0.02, 1.0] brightness monotonically to 17 haptic steps (0 low edge / 1..15 middle / 16 high edge)', () => {
+  it('maps [0.0, 1.0] brightness monotonically to 17 haptic steps (0 low edge / 1..15 middle / 16 high edge)', () => {
     assert.equal(playerResolveBrightnessHapticStep(-0.5), 0);
-    assert.equal(playerResolveBrightnessHapticStep(0.02), 0);
-    assert.equal(playerResolveBrightnessHapticStep(0.024), 0);
-    assert.equal(playerResolveBrightnessHapticStep(0.025), 1);
+    assert.equal(playerResolveBrightnessHapticStep(0.0), 0);
+    assert.equal(playerResolveBrightnessHapticStep(0.004), 0);
+    assert.equal(playerResolveBrightnessHapticStep(0.005), 1);
     assert.equal(playerResolveBrightnessHapticStep(0.995), 15);
     assert.equal(playerResolveBrightnessHapticStep(0.996), 16);
     assert.equal(playerResolveBrightnessHapticStep(1.0), 16);
@@ -9411,7 +9440,7 @@ describe('Suite 41: Brightness Gesture Haptic Feedback, Hysteresis, Brother Live
     const visited = new Set<number>();
     let prev: number = 0;
     for (let i = 0; i <= 200; i++) {
-      const b: number = 0.02 + (0.98 * i) / 200;
+      const b: number = i / 200;
       const step: number = playerResolveBrightnessHapticStep(b);
       assert.ok(step >= prev, `Expected monotonic step at brightness=${b}: ${step} < ${prev}`);
       prev = step;
@@ -9445,11 +9474,11 @@ describe('Suite 41: Brightness Gesture Haptic Feedback, Hysteresis, Brother Live
     assert.equal(tracker.update(1.0, true, true), false);
     assert.equal(tracker.update(0.997, true, true), false);
 
-    tracker.begin(0.032);
-    assert.equal(tracker.update(0.02, true, true), true);
+    tracker.begin(0.012);
+    assert.equal(tracker.update(0.0, true, true), true);
     assert.equal(tracker.getLastStep(), 0);
-    assert.equal(tracker.update(0.02, true, true), false);
-    assert.equal(tracker.update(0.022, true, true), false);
+    assert.equal(tracker.update(0.0, true, true), false);
+    assert.equal(tracker.update(0.002, true, true), false);
 
     tracker.begin(0.5);
     assert.equal(tracker.update(0.6, true, false), false);
@@ -22057,15 +22086,15 @@ describe('Suite 104: Clamped Vertical Drag Boundary Re-Anchoring for Volume & Br
     assert.equal(s7.nextAnchorOffsetY, -180);
   });
 
-  it('re-anchors brightness at both 2% floor and 100% ceiling, clamps sub-floor start, and keeps haptics spam-free', () => {
+  it('re-anchors brightness at both 0% floor and 100% ceiling, clamps sub-floor start, and keeps haptics spam-free', () => {
     const tracker = new BrightnessHapticTracker();
-    let anchorBright = 0.0;
+    let anchorBright = -0.1;
     let anchorY = 0;
     tracker.begin(anchorBright);
 
     const b1 = playerComputeBrightnessStep(anchorBright, 120, anchorY, 400, true);
     assert.equal(b1.brightness, BRIGHTNESS_HAPTIC_MIN);
-    assert.equal(b1.pct, 2);
+    assert.equal(b1.pct, 0);
     assert.equal(b1.nextAnchorVal, BRIGHTNESS_HAPTIC_MIN);
     assert.equal(b1.nextAnchorOffsetY, 120);
     assert.equal(tracker.update(b1.brightness, true, true), false);
@@ -63268,7 +63297,7 @@ describe('Suite 337: System Screen Brightness Probe & No-Jump Gesture Baseline (
     assert.equal(clampWindowBrightnessLevel(-0.2), -1);
     assert.equal(clampWindowBrightnessLevel(Number.NaN), -1);
     assert.equal(clampWindowBrightnessLevel(0), SCREEN_BRIGHTNESS_MIN);
-    assert.equal(clampWindowBrightnessLevel(0.01), SCREEN_BRIGHTNESS_MIN);
+    assert.equal(clampWindowBrightnessLevel(0.01), 0.01);
     assert.equal(clampWindowBrightnessLevel(0.36), 0.36);
     assert.equal(clampWindowBrightnessLevel(1.5), SCREEN_BRIGHTNESS_MAX);
   });
@@ -70730,5 +70759,800 @@ describe('Suite 374: Cross-Issue Synthesis & Sibling Elevation Regression (#791 
     );
     assert.deepEqual(resetWipeRules.homeFilter.savedProfiles, []);
     assert.equal(resetWipeRules.homeFilter.activeProfileId, '');
+  });
+});
+
+// ============================================================================
+// Suite 375: Offline Cache Sustained Throughput, Adaptive Host Ranking & Parallel DASH (#797)
+// ============================================================================
+describe('Suite 375: Offline Cache Sustained Throughput, Adaptive Host Ranking & Parallel DASH (#797)', () => {
+  it('isolates PCDN/MCDN/estg/Akamai URLs into fallback tier via partitionDownloadPool while preserving standalone fallback pools', () => {
+    const cos = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/v.m4s';
+    const hw = 'https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/1/v.m4s';
+    const ali = 'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/1/v.m4s';
+    const mcdn = 'https://xy116x196x156x35xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/1/v.m4s';
+    const estg = 'https://upos-sz-estgoss.bilivideo.com/upgcxcode/1/v.m4s';
+    const akamai = 'https://upos-hz-mirrorakam.akamaized.net/upgcxcode/1/v.m4s';
+    const edge = 'https://xy120x220x70x51xy.edge.mountaintoys.cn:8082/v1/resource/upgcxcode/1/v.m4s';
+
+    assert.equal(isFallbackOnlyCdnUrl(cos), false);
+    assert.equal(isFallbackOnlyCdnUrl(hw), false);
+    assert.equal(isFallbackOnlyCdnUrl(mcdn), true);
+    assert.equal(isFallbackOnlyCdnUrl(estg), true);
+    assert.equal(isFallbackOnlyCdnUrl(akamai), true);
+    assert.equal(isFallbackOnlyCdnUrl(edge), true);
+
+    const part = partitionDownloadPool([cos, hw, ali, mcdn, estg, akamai, edge, cos]);
+    assert.deepEqual(part.primary, [cos, hw, ali], 'Primary rotation pool must only hold healthy domestic UPOS/direct hosts');
+    assert.deepEqual(part.fallback, [mcdn, estg, akamai, edge], 'PCDN/MCDN/estg/Akamai must be strictly segregated into fallback tier');
+
+    // When only fallback hosts exist (e.g. user locked mcdn/akamai or overseas-only stream), promote them cleanly
+    const onlyFallback = partitionDownloadPool([mcdn, estg]);
+    assert.deepEqual(onlyFallback.primary, [mcdn, estg]);
+    assert.deepEqual(onlyFallback.fallback, []);
+  });
+
+  it('tracks per-host EWMA throughput, explores unprobed mirrors, focuses fast tier with anti-tarpit dual-host spread & recovers after cooldown', () => {
+    const cos = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/v.m4s';
+    const hw = 'https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/v.m4s';
+    const ali = 'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/v.m4s';
+    const bd = 'https://upos-sz-mirrorbd.bilivideo.com/upgcxcode/v.m4s';
+    const mcdn = 'https://xy11x22x33x44xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/v.m4s';
+    const primary = [cos, hw, ali, bd];
+    const fallback = [mcdn];
+    const noBad = (): boolean => false;
+    const noSlow = (): boolean => false;
+
+    const tracker = new DownloadHostSpeedTracker();
+    const t0 = 100000;
+
+    // 1. Explore phase: unprobed primary mirrors are rotated evenly across initial workers; fallback stays strictly at tail
+    const e0 = tracker.selectOrderedCandidates(primary, fallback, 0, true, noBad, noSlow, t0);
+    const e1 = tracker.selectOrderedCandidates(primary, fallback, 1, true, noBad, noSlow, t0);
+    assert.equal(e0[0], cos);
+    assert.equal(e1[0], hw);
+    assert.equal(e0[e0.length - 1], mcdn);
+
+    // 2. Record wildly unequal real-world speeds: cos=20MB/s, hw=15MB/s, ali=1.5MB/s, bd=0.3MB/s
+    tracker.recordSuccess(cos, 1024 * 1024, 50, t0 + 100);
+    tracker.recordSuccess(hw, 1024 * 1024, 68, t0 + 120);
+    tracker.recordSuccess(ali, 1024 * 1024, 700, t0 + 150);
+    tracker.recordSuccess(bd, 512 * 1024, 1700, t0 + 180);
+
+    // Fast tier should ONLY rotate between cos and hw, demoting slow ali & bd behind them and mcdn last
+    const s0 = tracker.selectOrderedCandidates(primary, fallback, 0, true, noBad, noSlow, t0 + 300);
+    const s1 = tracker.selectOrderedCandidates(primary, fallback, 1, true, noBad, noSlow, t0 + 300);
+    assert.equal(s0[0], cos);
+    assert.equal(s1[0], hw);
+    assert.equal(s0.indexOf(ali) >= 2 && s0.indexOf(bd) >= 2, true);
+    assert.equal(s0[s0.length - 1], mcdn);
+
+    // 3. Mid-download tarpit on cos: slow abort demotes cos into 25s cooldown, traffic shifts cleanly to hw
+    tracker.recordSlowAbort(cos, 0, 2600, t0 + 3000);
+    assert.equal(tracker.isCooled(cos, t0 + 4000), true);
+    const afterTarpit = tracker.selectOrderedCandidates(primary, fallback, 2, true, noBad, noSlow, t0 + 4000);
+    assert.equal(afterTarpit[0], hw, 'Traffic must pivot immediately from tarpitted cos to healthy hw');
+    assert.equal(afterTarpit.indexOf(cos) > afterTarpit.indexOf(bd), true);
+
+    // 4. After 25s cooldown expires, cos is eligible for recovery again
+    assert.equal(tracker.isCooled(cos, t0 + 3000 + MEDIA_DL_HOST_COOLDOWN_MS + 100), false);
+
+    // 5. Single transient partial-transfer failure must NOT immediately escalate to 3-minute global blacklist
+    assert.equal(tracker.recordFailure(hw, false, t0 + 5000), false);
+    assert.equal(tracker.recordFailure(hw, false, t0 + 5200), true);
+    assert.equal(tracker.recordFailure(ali, true, t0 + 5300), true);
+  });
+
+  it('scales chunk size adaptively, downshifts on mid-chunk UPOS burst throttle, aborts relative stalls & hedges slow tails', () => {
+    // 1. Mid-chunk burst-then-throttle detection
+    assert.equal(detectMidChunkThrottle(512 * 1024, 300, 512 * 1024, 2200), true);
+    assert.equal(detectMidChunkThrottle(512 * 1024, 200, 1024 * 1024, 420), false);
+
+    // 2. Adaptive chunk scaling on Wi-Fi & Cellular + downshift + EOF tail balancing
+    const wifiUp1 = resolveAdaptiveChunkBytes({
+      baseChunkBytes: MEDIA_DL_WIFI_CHUNK_BYTES,
+      currentChunkBytes: MEDIA_DL_WIFI_CHUNK_BYTES,
+      isCellular: false,
+      remainingBytes: 40 * 1024 * 1024,
+      workers: MEDIA_DL_WIFI_WORKERS,
+      bestHostKbps: 6000,
+      midChunkThrottled: false
+    });
+    assert.ok(wifiUp1 > MEDIA_DL_WIFI_CHUNK_BYTES && wifiUp1 <= MEDIA_DL_WIFI_MAX_CHUNK_BYTES);
+
+    const cellUp1 = resolveAdaptiveChunkBytes({
+      baseChunkBytes: MEDIA_DL_CELL_CHUNK_BYTES,
+      currentChunkBytes: MEDIA_DL_CELL_CHUNK_BYTES,
+      isCellular: true,
+      remainingBytes: 30 * 1024 * 1024,
+      workers: MEDIA_DL_CELL_WORKERS,
+      bestHostKbps: 2500,
+      midChunkThrottled: false
+    });
+    assert.ok(cellUp1 > MEDIA_DL_CELL_CHUNK_BYTES && cellUp1 <= MEDIA_DL_CELL_MAX_CHUNK_BYTES);
+
+    const downshifted = resolveAdaptiveChunkBytes({
+      baseChunkBytes: MEDIA_DL_WIFI_CHUNK_BYTES,
+      currentChunkBytes: MEDIA_DL_WIFI_MAX_CHUNK_BYTES,
+      isCellular: false,
+      remainingBytes: 40 * 1024 * 1024,
+      workers: MEDIA_DL_WIFI_WORKERS,
+      bestHostKbps: 6000,
+      midChunkThrottled: true
+    });
+    assert.equal(downshifted, MEDIA_DL_WIFI_CHUNK_BYTES, 'Mid-chunk throttle must immediately clamp slice back to base burst window');
+
+    const tailBalanced = resolveAdaptiveChunkBytes({
+      baseChunkBytes: MEDIA_DL_WIFI_CHUNK_BYTES,
+      currentChunkBytes: MEDIA_DL_WIFI_MAX_CHUNK_BYTES,
+      isCellular: false,
+      remainingBytes: 2 * 1024 * 1024,
+      workers: 6,
+      bestHostKbps: 8000,
+      midChunkThrottled: false
+    });
+    assert.ok(tailBalanced <= 512 * 1024, 'Tail remaining bytes must be split evenly across workers');
+
+    // 3. Concurrency-aware speed verdict avoids poisoning all mirrors on a moderate 1.8MB/s link with 6 workers
+    assert.equal(evaluateDownloadChunkSpeed(640 * 1024, 2100, false, 1), 'slow');
+    assert.equal(evaluateDownloadChunkSpeed(640 * 1024, 2100, false, 6), 'normal');
+
+    // 4. Relative fast stall abort rescues slow 200KB/s cellular/Wi-Fi chunk when fast peer is 3000KB/s
+    assert.equal(shouldAbortSlowDownloadAttempt({
+      elapsedMs: 2600,
+      receivedBytes: 0,
+      isCellular: true,
+      alternativeHealthyCount: 2,
+      isHeadOfLine: false,
+      referenceFastKbps: 3000
+    }), true);
+    assert.equal(shouldAbortSlowDownloadAttempt({
+      elapsedMs: 2300,
+      receivedBytes: 400 * 1024,
+      isCellular: true,
+      alternativeHealthyCount: 2,
+      isHeadOfLine: false,
+      referenceFastKbps: 3000
+    }), true);
+
+    // 5. Speculative tail hedging triggers for slow tail straggler with faster peer available
+    assert.equal(shouldHedgeTailChunk({
+      elapsedMs: 1500,
+      receivedBytes: 120 * 1024,
+      totalLen: 1024 * 1024,
+      alreadyHedged: false,
+      hasFasterAlternative: true,
+      referenceFastKbps: 3000
+    }), true);
+    assert.equal(shouldHedgeTailChunk({
+      elapsedMs: 1500,
+      receivedBytes: 980 * 1024,
+      totalLen: 1024 * 1024,
+      alreadyHedged: false,
+      hasFasterAlternative: true,
+      referenceFastKbps: 3000
+    }), false);
+
+    // 6. Cellular plan upgrades concurrency for modern 4G+/5G/5A links and respects maxWorkersOverride for concurrent audio
+    assert.ok(MEDIA_DL_CELL_WORKERS >= 4, 'Cellular worker count must support modern 5G/5A links');
+    const audioCapped = resolveMediaDownloadPlan({
+      remainingBytes: 4 * 1024 * 1024,
+      isCellular: false,
+      directTraffic: false,
+      cdnNode: 'auto',
+      candidateCount: 4,
+      maxWorkersOverride: 2
+    });
+    assert.equal(audioCapped.workers, 2);
+
+    // 7. Combined DASH progress climbs smoothly across 0..94% without 84% serial audio stall
+    assert.equal(computeCombinedDashDownloadPercent(0, 60000, 0, 3000, true), 0);
+    assert.equal(computeCombinedDashDownloadPercent(30000, 60000, 3000, 3000, true), 49);
+    assert.equal(computeCombinedDashDownloadPercent(60000, 60000, 3000, 3000, true), 94);
+  });
+
+  it('wires /v1/resource/ rewrite guard, direct-offset zero-HoL engine, parallel DASH download & queue tick dedupe with zero Emoji (#797)', () => {
+    const netSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/NetUtil.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/MediaDownloadRules.ets'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/MediaDownloadEngine.ets'), 'utf8');
+    const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+    const mgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/OfflineCacheManager.ets'), 'utf8');
+    const qualSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/OfflineCacheQualityRules.ets'), 'utf8');
+    const hubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/PersonalHubPage.ets'), 'utf8');
+
+    assert.equal(netSrc.includes("low.indexOf('/v1/resource/') < 0"), true, 'NetUtil.pickRewritableUpgcxSource must reject /v1/resource/ MCDN paths');
+    assert.equal(engineSrc.includes('partitionDownloadPool('), true);
+    assert.equal(engineSrc.includes('new DownloadHostSpeedTracker()'), true);
+    assert.equal(engineSrc.includes('resolveAdaptiveChunkBytes('), true);
+    assert.equal(engineSrc.includes('detectMidChunkThrottle('), true);
+    assert.equal(engineSrc.includes('runTailHedgeWorker'), true);
+    assert.equal(engineSrc.includes('allowOutOfOrderWrite'), true);
+    assert.equal(httpSrc.includes('allowOutOfOrderWrite: boolean = false'), true);
+    assert.equal(mgrSrc.includes('Promise.all([videoTask, audioTask])'), true, 'OfflineCacheManager must download DASH video and audio in parallel');
+    assert.equal(mgrSrc.includes('computeCombinedDashDownloadPercent('), true);
+    assert.equal(hubSrc.includes('sameQueueTaskList('), true, 'PersonalHubPage must skip full-tree queueTasks replacement when membership is unchanged');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['NetUtil.ets', netSrc],
+      ['MediaDownloadRules.ets', rulesSrc],
+      ['MediaDownloadEngine.ets', engineSrc],
+      ['BiliHttp.ets', httpSrc],
+      ['OfflineCacheManager.ets', mgrSrc],
+      ['OfflineCacheQualityRules.ets', qualSrc],
+      ['PersonalHubPage.ets', hubSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 376: Full [0.0, 1.0] (0%-100%) Video Brightness Range SSOT (#802)
+// ============================================================================
+describe('Suite 376: Full [0.0, 1.0] (0%-100%) Video Brightness Range SSOT (#802)', () => {
+  it('unifies brightness minimum to 0.0 / 0% matching HarmonyOS setWindowBrightness [0.0, 1.0] contract (#802)', () => {
+    assert.equal(SCREEN_BRIGHTNESS_MIN, 0.0);
+    assert.equal(SCREEN_BRIGHTNESS_MAX, 1.0);
+    assert.equal(SCREEN_BRIGHTNESS_MIN_PCT, 0);
+    assert.equal(SCREEN_BRIGHTNESS_MAX_PCT, 100);
+    assert.equal(BRIGHTNESS_HAPTIC_MIN, SCREEN_BRIGHTNESS_MIN);
+    assert.equal(BRIGHTNESS_HAPTIC_MAX, SCREEN_BRIGHTNESS_MAX);
+    assert.equal(BRIGHTNESS_HAPTIC_EDGE_LOW, 0.004);
+
+    // -0 normalizes to +0, 0.0 and 0.01 are preserved, negative values remain -1 (follow system)
+    assert.equal(Object.is(clampWindowBrightnessLevel(-0), 0), true);
+    assert.equal(clampWindowBrightnessLevel(0.0), 0.0);
+    assert.equal(clampWindowBrightnessLevel(0.01), 0.01);
+    assert.equal(clampWindowBrightnessLevel(0.02), 0.02);
+    assert.equal(clampWindowBrightnessLevel(-0.001), -1);
+    assert.equal(clampWindowBrightnessLevel(-1), -1);
+
+    // WindowBrightnessTracker and resolver treat 0.0 as valid custom minimum brightness (distinct from -1 system reset)
+    const tracker = new WindowBrightnessTracker();
+    const seq = tracker.beginSet(0.0);
+    assert.equal(tracker.getPendingCustom(), 0.0);
+    assert.equal(tracker.isPendingResetToSystem(), false);
+    assert.deepEqual(resolveScreenBrightnessDetail({
+      windowBrightness: -1,
+      pendingCustomBrightness: tracker.getPendingCustom(),
+      pendingResetToSystem: tracker.isPendingResetToSystem(),
+      displayBrightnessPosition: 0.055,
+      displaySdrNits: 12.59,
+      settingsBrightnessRaw: '',
+      fallback: 0.5
+    }), { brightness: 0.0, source: 'pending_custom' });
+    tracker.finishSet(seq);
+    assert.deepEqual(resolveScreenBrightnessDetail({
+      windowBrightness: 0.0,
+      pendingCustomBrightness: null,
+      pendingResetToSystem: false,
+      displayBrightnessPosition: 0.055,
+      displaySdrNits: 12.59,
+      settingsBrightnessRaw: '',
+      fallback: 0.5
+    }), { brightness: 0.0, source: 'window' });
+
+    // Vertical drag from dark-room 5.5% smoothly steps through 1% down to 0% without 2% floor clamp
+    const stepZero = playerComputeBrightnessStep(0.055, 80, 0, 300, true);
+    assert.equal(stepZero.brightness, 0.0);
+    assert.equal(stepZero.pct, 0);
+    assert.equal(stepZero.hudText, '亮度 0%');
+
+    const stepOne = playerComputeBrightnessStep(0.055, 10, 0, 300, true);
+    assert.ok(stepOne.brightness > 0.0 && stepOne.brightness < 0.02,
+      `Expected sub-2% brightness step, got ${stepOne.brightness}`);
+    assert.equal(stepOne.pct, 1);
+    assert.equal(stepOne.hudText, '亮度 1%');
+
+    // Center HUD renders 0% and 1% cleanly without 0.02 clamp or NaN poisoning
+    const hud = new PlayerGestureHudModel();
+    hud.setBrightnessHud(0.0);
+    assert.equal(hud.gestureHudKind, 'brightness');
+    assert.equal(hud.gestureHudPct, 0);
+    assert.equal(hud.gestureHudRatio, 0);
+    assert.equal(hud.gestureHudText, '亮度 0%');
+    hud.setBrightnessHud(0.01);
+    assert.equal(hud.gestureHudPct, 1);
+    assert.equal(hud.gestureHudText, '亮度 1%');
+    hud.setBrightnessHud(Number.NaN);
+    assert.equal(hud.gestureHudPct, 50);
+    hud.disposeTimers();
+  });
+
+  it('eliminates residual 2% / 0.02 brightness floors across Player, Story, Live and SafeArea with zero Emoji (#802)', () => {
+    const files: Array<[string, string]> = [
+      ['ScreenBrightnessRules.ets', 'entry/src/main/ets/common/ScreenBrightnessRules.ets'],
+      ['SafeArea.ets', 'entry/src/main/ets/common/SafeArea.ets'],
+      ['PlayerGestureEngine.ets', 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'],
+      ['StoryMediaControlController.ets', 'entry/src/main/ets/feature/story/StoryMediaControlController.ets'],
+      ['StoryMoreSheet.ets', 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const byName = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      byName.set(name, src);
+    }
+
+    const rulesSrc = byName.get('ScreenBrightnessRules.ets')!;
+    const engineSrc = byName.get('PlayerGestureEngine.ets')!;
+    const storyCtrlSrc = byName.get('StoryMediaControlController.ets')!;
+    const storyMoreSrc = byName.get('StoryMoreSheet.ets')!;
+
+    assert.equal(rulesSrc.includes('export const SCREEN_BRIGHTNESS_MIN: number = 0.0;'), true);
+    assert.equal(rulesSrc.includes('export const SCREEN_BRIGHTNESS_MIN_PCT: number = 0;'), true);
+    assert.equal(engineSrc.includes('export const BRIGHTNESS_HAPTIC_MIN: number = SCREEN_BRIGHTNESS_MIN;'), true);
+    assert.equal(engineSrc.includes('Math.max(0.02,'), false, 'PlayerGestureHudModel must not hardcode 0.02 floor');
+    assert.equal(storyCtrlSrc.includes('Math.max(2,'), false, 'StoryMediaQuickModel must not hardcode 2% floor');
+    assert.equal(storyCtrlSrc.includes('SCREEN_BRIGHTNESS_MIN_PCT'), true);
+    assert.equal(storyMoreSrc.includes('min: SCREEN_BRIGHTNESS_MIN_PCT,'), true);
+    assert.equal(storyMoreSrc.includes('max: SCREEN_BRIGHTNESS_MAX_PCT,'), true);
+    assert.equal(
+      /story_more_brightness_slider[\s\S]{0,120}min:\s*2\b|min:\s*2\b[\s\S]{0,180}story_more_brightness_slider/.test(storyMoreSrc),
+      false,
+      'StoryMoreSheet brightness slider must not hardcode min: 2'
+    );
+  });
+});
+
+// ============================================================================
+// Suite 377: Tablet / Large-Screen Floating Window Ratio Preservation Across Fullscreen (#807)
+// ============================================================================
+describe('Suite 377: Tablet / Large-Screen Floating Window Ratio Preservation Across Fullscreen (#807)', () => {
+  it('tracks granular FLOATING / SPLIT_SCREEN / MAXIMIZE and freeWindowMode flags in WindowStatusCache', () => {
+    const cache = new WindowStatusCache();
+    assert.equal(cache.isFloating(), false);
+    assert.equal(cache.isSplitScreen(), false);
+    assert.equal(cache.isMaximized(), false);
+    assert.equal(cache.isFreeWindowMode(), false);
+    assert.equal(cache.isFreeWindowReady(), false);
+    assert.equal(cache.needsFreeWindowFallbackRefresh(), true);
+
+    // Seed FLOATING (4)
+    cache.seedStatus(4, 4, 5, 2);
+    assert.equal(cache.isReady(), true);
+    assert.equal(cache.isMultiWindow(), true);
+    assert.equal(cache.isFloating(), true);
+    assert.equal(cache.isSplitScreen(), false);
+    assert.equal(cache.isMaximized(), false);
+
+    // Event transition to SPLIT_SCREEN (5)
+    cache.updateStatusFromEvent(5, 4, 5, 2);
+    assert.equal(cache.isMultiWindow(), true);
+    assert.equal(cache.isFloating(), false);
+    assert.equal(cache.isSplitScreen(), true);
+    assert.equal(cache.isMaximized(), false);
+
+    // Event transition to MAXIMIZE (2)
+    cache.updateStatusFromEvent(2, 4, 5, 2);
+    assert.equal(cache.isMultiWindow(), true);
+    assert.equal(cache.isFloating(), false);
+    assert.equal(cache.isSplitScreen(), false);
+    assert.equal(cache.isMaximized(), true);
+
+    // Event transition to FULL_SCREEN (1)
+    cache.updateStatusFromEvent(1, 4, 5, 2);
+    assert.equal(cache.isMultiWindow(), false);
+    assert.equal(cache.isFloating(), false);
+    assert.equal(cache.isSplitScreen(), false);
+    assert.equal(cache.isMaximized(), false);
+
+    // Freeform window mode caching
+    cache.seedFreeWindowMode(true);
+    assert.equal(cache.isFreeWindowReady(), true);
+    assert.equal(cache.isFreeWindowMode(), true);
+    assert.equal(cache.canUseCachedFreeWindow(true), true);
+    assert.equal(cache.canUseCachedFreeWindow(false), false);
+    assert.equal(cache.needsFreeWindowFallbackRefresh(), true);
+    cache.markFreeWindowEventBound(true);
+    assert.equal(cache.needsFreeWindowFallbackRefresh(), false);
+    cache.updateFreeWindowModeFromEvent(false);
+    assert.equal(cache.isFreeWindowMode(), false);
+
+    cache.reset();
+    assert.equal(cache.isFloating(), false);
+    assert.equal(cache.isSplitScreen(), false);
+    assert.equal(cache.isMaximized(), false);
+    assert.equal(cache.isFreeWindowMode(), false);
+    assert.equal(cache.isFreeWindowReady(), false);
+    assert.equal(cache.isFreeWindowEventBound(), false);
+  });
+
+  it('preserves tablet & large-screen floating/split/freeform ratios while retaining phone & fullscreen swipe-to-mini-window (#546 x #807)', () => {
+    const base = {
+      fullscreen: true,
+      portraitFullscreen: false,
+      isFloatingWindow: false,
+      isSplitScreenWindow: false,
+      isMaximizedWindow: false,
+      isFreeWindowMode: false,
+      isLargeScreen: true,
+      currentlyEnabledOrPending: false
+    };
+
+    // 1. Tablet / unfolded foldable already in FLOATING (e.g. 3:2 / 3:4 / scaled 9:16): MUST NOT toggle landscape multi-window
+    assert.equal(
+      resolveLandscapeMultiWindowTarget({ ...base, isFloatingWindow: true, isLargeScreen: true }),
+      false,
+      'Tablet/large-screen floating window entering fullscreen must not call enableLandscapeMultiWindow()'
+    );
+    // 2. Tablet / unfolded foldable already in SPLIT_SCREEN: MUST NOT toggle landscape multi-window
+    assert.equal(
+      resolveLandscapeMultiWindowTarget({ ...base, isSplitScreenWindow: true, isLargeScreen: true }),
+      false,
+      'Tablet/large-screen split-screen entering fullscreen must not mutate split orientation'
+    );
+    // 3. Freeform window mode (PC / tablet computer mode) & desktop MAXIMIZE: MUST NOT toggle Smart Multi-Window API
+    assert.equal(
+      resolveLandscapeMultiWindowTarget({ ...base, isFloatingWindow: true, isFreeWindowMode: true, isLargeScreen: false }),
+      false,
+      'Freeform window mode must never call enableLandscapeMultiWindow()'
+    );
+    assert.equal(
+      resolveLandscapeMultiWindowTarget({ ...base, isMaximizedWindow: true, isLargeScreen: true }),
+      false,
+      'Desktop maximized window must never call enableLandscapeMultiWindow()'
+    );
+    // 4. Tablet / unfolded foldable in FULL_SCREEN entering horizontal fullscreen: KEEP #546 enabled so swipe-to-floating yields 16:9
+    assert.equal(
+      resolveLandscapeMultiWindowTarget({ ...base, isFloatingWindow: false, isLargeScreen: true }),
+      true,
+      'Full-screen tablet playback must still enable landscape multi-window for swipe-to-mini-window'
+    );
+    // 5. After entering fullscreen from FULL_SCREEN (currentlyEnabledOrPending=true) and swiping into 16:9 FLOATING: keep enabled until exit fullscreen
+    assert.equal(
+      resolveLandscapeMultiWindowTarget({
+        ...base,
+        isFloatingWindow: true,
+        isLargeScreen: true,
+        currentlyEnabledOrPending: true
+      }),
+      true,
+      'Resync while still fullscreen inside an already-enabled 16:9 floating window must not disable mid-playback'
+    );
+    // 6. Exiting fullscreen from that 16:9 FLOATING window disables cleanly
+    assert.equal(
+      resolveLandscapeMultiWindowTarget({
+        ...base,
+        fullscreen: false,
+        isFloatingWindow: true,
+        isLargeScreen: true,
+        currentlyEnabledOrPending: true
+      }),
+      false
+    );
+    // 7. Straight phone / folded outer screen in narrow 3:4.575 FLOATING: preserve #546 auto-switch to 16:9
+    assert.equal(
+      resolveLandscapeMultiWindowTarget({
+        ...base,
+        isFloatingWindow: true,
+        isLargeScreen: false,
+        isFreeWindowMode: false
+      }),
+      true,
+      'Non-freeform straight phone narrow floating window keeps #546 auto-switch to 16:9'
+    );
+    // 8. Portrait video fullscreen never enables landscape multi-window
+    assert.equal(
+      resolveLandscapeMultiWindowTarget({
+        ...base,
+        portraitFullscreen: true,
+        isLargeScreen: false
+      }),
+      false
+    );
+  });
+
+  it('prevents spurious force-disable IPC when landscape multi-window was never enabled and tracks draining-enable state', async () => {
+    assert.equal(shouldForceLandscapeMultiWindowSync(false, true, false), false);
+    assert.equal(shouldForceLandscapeMultiWindowSync(false, true, true), true);
+    assert.equal(shouldForceLandscapeMultiWindowSync(true, true, false), true);
+    assert.equal(shouldForceLandscapeMultiWindowSync(true, false, false), false);
+
+    const coord = new LandscapeMultiWindowCoordinator();
+    const ipcCalls: boolean[] = [];
+    assert.equal(coord.isEnabledOrDrainingEnable(), false);
+
+    // Simulating Tablet floating window enter -> resync -> exit -> fold-reconcile: ZERO IPC calls!
+    const enterTarget = resolveLandscapeMultiWindowTarget({
+      fullscreen: true,
+      portraitFullscreen: false,
+      isFloatingWindow: true,
+      isSplitScreenWindow: false,
+      isMaximizedWindow: false,
+      isFreeWindowMode: false,
+      isLargeScreen: true,
+      currentlyEnabledOrPending: coord.isEnabledOrDrainingEnable()
+    });
+    assert.equal(enterTarget, false);
+    coord.setDesired(enterTarget);
+    await coord.sync(async (want) => { ipcCalls.push(want); return true; }, shouldForceLandscapeMultiWindowSync(enterTarget, false, coord.isEnabledOrDrainingEnable()));
+
+    // Fold reconcile with requested force=true while exiting fullscreen still sends ZERO IPC
+    const exitTarget = resolveLandscapeMultiWindowTarget({
+      fullscreen: false,
+      portraitFullscreen: false,
+      isFloatingWindow: true,
+      isSplitScreenWindow: false,
+      isMaximizedWindow: false,
+      isFreeWindowMode: false,
+      isLargeScreen: true,
+      currentlyEnabledOrPending: coord.isEnabledOrDrainingEnable()
+    });
+    coord.setDesired(exitTarget);
+    await coord.sync(async (want) => { ipcCalls.push(want); return true; }, shouldForceLandscapeMultiWindowSync(exitTarget, true, coord.isEnabledOrDrainingEnable()));
+    assert.deepEqual(ipcCalls, [], 'Tablet floating window fullscreen enter+exit must issue zero enable/disableLandscapeMultiWindow IPC');
+
+    // Verify in-flight enable reports isEnabledOrDrainingEnable() === true
+    let releaseEnable: (() => void) | null = null;
+    const enableGate = new Promise<void>((resolve) => { releaseEnable = resolve; });
+    coord.setDesired(true);
+    const pendingEnable = coord.sync(async (want) => {
+      ipcCalls.push(want);
+      await enableGate;
+      return true;
+    });
+    assert.equal(coord.isApplied(), false);
+    assert.equal(coord.isEnabledOrDrainingEnable(), true, 'In-flight enable must report active/pending to avoid mid-flight flip-flop');
+    releaseEnable!();
+    await pendingEnable;
+    assert.equal(coord.isApplied(), true);
+    assert.equal(coord.isEnabledOrDrainingEnable(), true);
+  });
+
+  it('wires SafeArea granular windowStatus/freeWindowMode listeners symmetrically and guards multi-window orientation/rotation (#807)', () => {
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    const guardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/LandscapeMultiWindowGuard.ets'), 'utf8');
+    const cacheSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/WindowStatusCache.ets'), 'utf8');
+
+    assert.equal(safeSrc.includes('resolveLandscapeMultiWindowTarget({'), true);
+    assert.equal(safeSrc.includes('shouldForceLandscapeMultiWindowSync('), true);
+    assert.equal(safeSrc.includes("win.on('freeWindowModeChange', SafeArea.onFreeWindowModeChange)"), true);
+    assert.ok(
+      safeSrc.split("SafeArea.mainWin.off('freeWindowModeChange', SafeArea.onFreeWindowModeChange)").length - 1 >= 2,
+      'SafeArea must detach freeWindowModeChange symmetrically in both re-attach and detach()'
+    );
+    assert.equal(safeSrc.includes('SafeArea.windowStatusCache.updateStatusFromEvent('), true);
+    assert.equal(safeSrc.includes('SafeArea.windowStatusCache.seedStatus('), true);
+    assert.equal(safeSrc.includes('const expectsRotation: boolean = !isMultiWin && targetOrient !== null'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SafeArea.ets', safeSrc],
+      ['LandscapeMultiWindowGuard.ets', guardSrc],
+      ['WindowStatusCache.ets', cacheSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 378: PlayUrl Resilience, WBI -412 & Classic Fallback, Preload Negative Eviction & Missing-CID Recovery (#808)
+// ============================================================================
+describe('Suite 378: PlayUrl Resilience, WBI -412 & Classic Fallback, Preload Negative Eviction & Missing-CID Recovery (#808)', () => {
+  it('classifies definitive business errors vs risk-control vs transient retryable playurl failures accurately', () => {
+    // Definitive business errors must fast-fail without sleeping or classic fallback (preserving stale-cid recovery)
+    for (const code of [-404, -10403, -62002, -62004, 62002, 62004, -101]) {
+      assert.equal(isDefinitivePlayUrlBusinessError(code), true, 'code ' + String(code) + ' must be definitive');
+      assert.equal(isPlayUrlTransientRetryableError(code, 200), false);
+      assert.equal(shouldRetryPlayUrlOnWbi({ ok: false, statusCode: 200, code, hasData: false }, true), false);
+      assert.equal(shouldFallbackToClassicPlayUrl({ ok: false, statusCode: 200, code, hasData: false }, true), false);
+    }
+
+    // Risk-control & WBI refreshable errors (including previously missed JSON code -412)
+    assert.equal(isPlayUrlRiskControlError(-352, 200), true);
+    assert.equal(isPlayUrlRiskControlError(-412, 200), true);
+    assert.equal(isPlayUrlRiskControlError(-1, 412), true);
+    assert.equal(isPlayUrlRiskControlError(-509, 200), false);
+
+    assert.equal(isWbiRefreshableError(-352, 200), true);
+    assert.equal(isWbiRefreshableError(-412, 200), true);
+    assert.equal(isWbiRefreshableError(-403, 200), true);
+    assert.equal(isWbiRefreshableError(-400, 200), true);
+    assert.equal(isWbiRefreshableError(-1, 412), true);
+    assert.equal(isWbiRefreshableError(-404, 200), false);
+    assert.equal(isWbiRefreshableError(-509, 200), false);
+
+    // Transient errors (rate-limit -509/-799/429, 5xx/-500/-504, rcp transport EOF statusCode=0) retry WBI & fallback classic
+    for (const [code, status] of [[-509, 200], [-799, 200], [-500, 200], [-504, 200], [-1, 429], [-1, 502], [-1, 504], [-1, 0]] as Array<[number, number]>) {
+      assert.equal(isPlayUrlTransientRetryableError(code, status), true);
+      assert.equal(shouldRetryPlayUrlOnWbi({ ok: false, statusCode: status, code, hasData: false }, true), true);
+      assert.equal(shouldFallbackToClassicPlayUrl({ ok: false, statusCode: status, code, hasData: false }, true), true);
+      // Offline device must skip retries immediately so offline cache fallback stays instant
+      assert.equal(shouldRetryPlayUrlOnWbi({ ok: false, statusCode: status, code, hasData: false }, false), false);
+      assert.equal(shouldFallbackToClassicPlayUrl({ ok: false, statusCode: status, code, hasData: false }, false), false);
+    }
+
+    // Risk-control skips WBI transient retry (getWbiJson already refreshed WBI) and falls back to classic & guest
+    assert.equal(shouldRetryPlayUrlOnWbi({ ok: false, statusCode: 200, code: -412, hasData: false }, true), false);
+    assert.equal(shouldFallbackToClassicPlayUrl({ ok: false, statusCode: 200, code: -412, hasData: false }, true), true);
+    assert.equal(shouldFallbackToGuestClassicPlayUrl(true, -412, 200, true), true);
+    assert.equal(shouldFallbackToGuestClassicPlayUrl(true, -352, 200, true), true);
+    assert.equal(shouldFallbackToGuestClassicPlayUrl(true, -1, 412, true), true);
+    assert.equal(shouldFallbackToGuestClassicPlayUrl(false, -412, 200, true), false);
+    assert.equal(shouldFallbackToGuestClassicPlayUrl(true, -404, 200, true), false);
+    assert.equal(shouldFallbackToGuestClassicPlayUrl(true, -412, 200, false), false);
+  });
+
+  it('decides simplified DASH downgrade, backoff delays, playable bundle media & late missing-CID recovery (#808)', () => {
+    // High-tier HDR/4K or empty 200 shell or -400 qualifies for simplified fnval=16 downgrade, but NOT risk-control or -404
+    assert.equal(shouldFallbackToSimplifiedClassicDash(125, false, 0, 200, true), true);
+    assert.equal(shouldFallbackToSimplifiedClassicDash(80, false, -400, 200, true), true);
+    assert.equal(shouldFallbackToSimplifiedClassicDash(80, false, 0, 200, true), true);
+    assert.equal(shouldFallbackToSimplifiedClassicDash(125, true, 0, 200, true), false);
+    assert.equal(shouldFallbackToSimplifiedClassicDash(125, false, -404, 200, true), false);
+    assert.equal(shouldFallbackToSimplifiedClassicDash(125, false, -412, 200, true), false);
+    assert.equal(shouldFallbackToSimplifiedClassicDash(125, false, -352, 200, true), false);
+    assert.equal(shouldFallbackToSimplifiedClassicDash(125, false, -1, 412, true), false);
+    assert.equal(shouldFallbackToSimplifiedClassicDash(125, false, 0, 200, false), false);
+
+    // Backoff delays are strictly bounded and differentiated by failure class
+    assert.equal(resolvePlayUrlRetryDelayMs(-509, 200), 360);
+    assert.equal(resolvePlayUrlRetryDelayMs(-1, 429), 360);
+    assert.equal(resolvePlayUrlRetryDelayMs(-412, 200), 240);
+    assert.equal(resolvePlayUrlRetryDelayMs(-1, 0), 280);
+    assert.equal(resolvePlayUrlRetryDelayMs(-1, 502), 280);
+    assert.equal(resolvePlayUrlRetryDelayMs(0, 200), 180);
+
+    // Empty playurl shell (no video, no audio, no durl) is rejected as non-playable
+    assert.equal(hasPlayableStreamBundleMedia(0, 0, ''), false);
+    assert.equal(hasPlayableStreamBundleMedia(0, 0, '   '), false);
+    assert.equal(hasPlayableStreamBundleMedia(2, 0, ''), true);
+    assert.equal(hasPlayableStreamBundleMedia(0, 1, ''), true);
+    assert.equal(hasPlayableStreamBundleMedia(0, 0, 'https://example.com/a.mp4'), true);
+
+    // Late missing-CID resolution (prevCid=0 -> nextCid=44564482695 for live replay series) auto-recovers playError
+    assert.equal(
+      shouldAutoRecoverPlayErrorOnDetailCid('未能解析到可播放地址', false, 'BV1LeUiziEbh', 'BV1LeUiziEbh', 0, 44564482695, false),
+      true
+    );
+    // Stale CID replacement continues to auto-recover
+    assert.equal(
+      shouldAutoRecoverPlayErrorOnDetailCid('未能解析到可播放地址', false, 'BV1LeUiziEbh', 'BV1LeUiziEbh', 1001, 44564482695, true),
+      true
+    );
+    // Valid multi-part CID without stale replacement does not spuriously reload
+    assert.equal(
+      shouldAutoRecoverPlayErrorOnDetailCid('未能解析到可播放地址', false, 'BV1LeUiziEbh', 'BV1LeUiziEbh', 44564482695, 44564483140, false),
+      false
+    );
+    // No playError / Bangumi / bvid mismatch / identical cid never trigger reload
+    assert.equal(shouldAutoRecoverPlayErrorOnDetailCid('', false, 'BV1LeUiziEbh', 'BV1LeUiziEbh', 0, 44564482695, false), false);
+    assert.equal(shouldAutoRecoverPlayErrorOnDetailCid('未能解析到可播放地址', true, 'BV1LeUiziEbh', 'BV1LeUiziEbh', 0, 44564482695, false), false);
+    assert.equal(shouldAutoRecoverPlayErrorOnDetailCid('未能解析到可播放地址', false, 'BV1Other', 'BV1LeUiziEbh', 0, 44564482695, false), false);
+    assert.equal(shouldAutoRecoverPlayErrorOnDetailCid('未能解析到可播放地址', false, 'BV1LeUiziEbh', 'BV1LeUiziEbh', 44564482695, 44564482695, true), false);
+  });
+
+  it('wires #808 resilient playurl pipeline, WBI -412 refresh, preload negative-cache eviction & manual retry invalidation with zero Emoji', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/PlayUrlResilienceRules.ets'), 'utf8');
+    const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlayPreloadCache.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(httpSrc.includes('isWbiRefreshableError(res.code, res.statusCode)'), true);
+    assert.equal(videoApiSrc.includes("BILI_API_BASE + '/x/player/playurl'"), true);
+    assert.equal(videoApiSrc.includes('shouldRetryPlayUrlOnWbi('), true);
+    assert.equal(videoApiSrc.includes('shouldFallbackToClassicPlayUrl('), true);
+    assert.equal(videoApiSrc.includes('shouldFallbackToSimplifiedClassicDash('), true);
+    assert.equal(videoApiSrc.includes('shouldFallbackToGuestClassicPlayUrl('), true);
+    assert.equal(videoApiSrc.includes('hasPlayableStreamBundleMedia('), true);
+    assert.equal(preloadSrc.includes('streamFailed?: boolean;'), true);
+    assert.equal(preloadSrc.includes('static invalidateVideo('), true);
+    assert.equal(preloadSrc.includes('evictVideoEntryIfSame('), true);
+    assert.equal(preloadSrc.includes('hit.streamFailed === true'), true);
+    assert.equal(playerSrc.includes('shouldAutoRecoverPlayErrorOnDetailCid('), true);
+    assert.equal(playerSrc.includes('PlayPreloadCache.invalidateVideo(this.currentBvid, this.currentCid);'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayUrlResilienceRules.ets', rulesSrc],
+      ['BiliHttp.ets', httpSrc],
+      ['BiliVideoApi.ets', videoApiSrc],
+      ['PlayPreloadCache.ets', preloadSrc],
+      ['PlayerPage.ets', playerSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 379: Cross-Issue Synthesis & Sibling Elevation Regression (#797 / #802 / #807 / #808)
+// ============================================================================
+describe('Suite 379: Cross-Issue Synthesis & Sibling Elevation Regression (#797 / #802 / #807 / #808)', () => {
+  it('prevents PCDN/MCDN/estg/Akamai round-robin pollution in DashMpdBuilder RollingCache & BTR multi-CDN streaming (#797 elevation)', () => {
+    const cos = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/10/v.m4s';
+    const hw = 'https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/10/v.m4s';
+    const bd = 'https://upos-sz-mirrorbd.bilivideo.com/upgcxcode/10/v.m4s';
+    const mcdn = 'https://xy116x196x156x35xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/10/v.m4s';
+    const estg = 'https://upos-sz-estgoss.bilivideo.com/upgcxcode/10/v.m4s';
+    const akam = 'https://upos-hz-mirrorakam.akamaized.net/upgcxcode/10/v.m4s';
+
+    // Simulate DashMpdBuilder.buildRollingCandidateUrls / buildBtrChunkCandidates partitioning
+    const part = partitionDownloadPool([cos, hw, bd, mcdn, estg, akam]);
+    assert.deepEqual(part.primary, [cos, hw, bd]);
+    assert.deepEqual(part.fallback, [mcdn, estg, akam]);
+
+    for (let blockSeq = 0; blockSeq < 12; blockSeq++) {
+      const ordered = pickRoundRobinCandidates(part.primary, part.fallback, [], blockSeq, true);
+      assert.equal(
+        isFallbackOnlyCdnUrl(ordered[0]),
+        false,
+        `Block ${blockSeq} first-choice streaming host must never rotate onto PCDN/MCDN/estg/Akamai: ${ordered[0]}`
+      );
+      assert.deepEqual(ordered.slice(3), [mcdn, estg, akam]);
+    }
+
+    const dashSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/DashMpdBuilder.ets'), 'utf8');
+    assert.equal(dashSrc.includes("import { DownloadPoolPartition, partitionDownloadPool } from '../net/MediaDownloadRules';"), true);
+    assert.equal((dashSrc.match(/partitionDownloadPool\(pool\)/g) || []).length >= 2, true);
+  });
+
+  it('elevates #808 playurl resilience & preload retry invalidation across Bangumi PGC and StoryPage siblings', () => {
+    const bgmSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliBangumiApi.ets'), 'utf8');
+    const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlayPreloadCache.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    // BiliBangumiApi.fetchBangumiPlayUrl checks media tracks, retries transient failures & downgrades simplified DASH
+    assert.equal(bgmSrc.includes('hasPlayableStreamBundleMedia('), true);
+    assert.equal(bgmSrc.includes('shouldRetryPlayUrlOnWbi('), true);
+    assert.equal(bgmSrc.includes('shouldFallbackToSimplifiedClassicDash('), true);
+    assert.equal(bgmSrc.includes('resolvePlayUrlRetryDelayMs('), true);
+
+    // VIP / region-locked PGC (-10403) remains 0ms fast-fail with zero retry or simplified DASH fallback
+    assert.equal(shouldRetryPlayUrlOnWbi({ ok: false, statusCode: 200, code: -10403, hasData: false }, true), false);
+    assert.equal(shouldFallbackToSimplifiedClassicDash(120, false, -10403, 200, true), false);
+
+    // PlayPreloadCache.invalidateBangumi + cold-entry Bangumi retry guard in PlayerPage + StoryPage forceFresh invalidation
+    assert.equal(preloadSrc.includes('static invalidateBangumi(seasonId: number, epId: number): void'), true);
+    assert.equal(playerSrc.includes('PlayPreloadCache.invalidateBangumi(retrySid, retryEid);'), true);
+    assert.equal(playerSrc.includes('this.detail === null && this.param.isBangumi === true'), true);
+    assert.equal((storySrc.match(/PlayPreloadCache\.invalidateVideo\(/g) || []).length >= 2, true);
+  });
+
+  it('verifies SafeArea (#802 + #807) & BiliHttp (#797 + #808) multi-issue coexistence and zero literal Emoji across all 21 batch files', () => {
+    const batchFiles: string[] = [
+      'entry/src/main/ets/common/LandscapeMultiWindowGuard.ets',
+      'entry/src/main/ets/common/SafeArea.ets',
+      'entry/src/main/ets/common/ScreenBrightnessRules.ets',
+      'entry/src/main/ets/common/WindowStatusCache.ets',
+      'entry/src/main/ets/core/api/BiliBangumiApi.ets',
+      'entry/src/main/ets/core/api/BiliVideoApi.ets',
+      'entry/src/main/ets/core/api/PlayUrlResilienceRules.ets',
+      'entry/src/main/ets/core/net/BiliHttp.ets',
+      'entry/src/main/ets/core/net/MediaDownloadEngine.ets',
+      'entry/src/main/ets/core/net/MediaDownloadRules.ets',
+      'entry/src/main/ets/core/net/NetUtil.ets',
+      'entry/src/main/ets/core/player/DashMpdBuilder.ets',
+      'entry/src/main/ets/core/player/PlayPreloadCache.ets',
+      'entry/src/main/ets/core/storage/OfflineCacheManager.ets',
+      'entry/src/main/ets/core/storage/OfflineCacheQualityRules.ets',
+      'entry/src/main/ets/feature/mine/PersonalHubPage.ets',
+      'entry/src/main/ets/feature/player/PlayerGestureEngine.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/story/StoryMediaControlController.ets',
+      'entry/src/main/ets/feature/story/StoryMoreSheet.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of batchFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    assert.equal(safeSrc.includes('setWindowBrightness(%{public}s) failed:'), true, 'SafeArea must retain #802 diagnostic log');
+    assert.equal(safeSrc.includes('resolveLandscapeMultiWindowTarget({'), true, 'SafeArea must retain #807 floating-window ratio guard');
+
+    const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+    assert.equal(httpSrc.includes('allowOutOfOrderWrite: boolean = false'), true, 'BiliHttp must retain #797 direct-offset write option');
+    assert.equal(httpSrc.includes('isWbiRefreshableError(res.code, res.statusCode)'), true, 'BiliHttp must retain #808 WBI -412 refresh');
   });
 });

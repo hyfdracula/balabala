@@ -1,4 +1,8 @@
 import {
+  SCREEN_BRIGHTNESS_MAX,
+  SCREEN_BRIGHTNESS_MIN
+} from '../../common/ScreenBrightnessRules';
+import {
   formatVideoScale,
   LONG_SLIDE_SPEEDS,
   VIDEO_SCALE_MAX,
@@ -98,9 +102,9 @@ export interface BrightnessStepResult {
   nextAnchorOffsetY: number;
 }
 
-export const BRIGHTNESS_HAPTIC_MIN: number = 0.02;
-export const BRIGHTNESS_HAPTIC_MAX: number = 1.0;
-export const BRIGHTNESS_HAPTIC_EDGE_LOW: number = 0.024;
+export const BRIGHTNESS_HAPTIC_MIN: number = SCREEN_BRIGHTNESS_MIN;
+export const BRIGHTNESS_HAPTIC_MAX: number = SCREEN_BRIGHTNESS_MAX;
+export const BRIGHTNESS_HAPTIC_EDGE_LOW: number = 0.004;
 export const BRIGHTNESS_HAPTIC_EDGE_HIGH: number = 0.996;
 export const BRIGHTNESS_HAPTIC_HYSTERESIS: number = 0.018;
 
@@ -111,7 +115,7 @@ export interface BrightnessHapticEvalResult {
 }
 
 /**
- * 将 [0.02, 1.0] 连续亮度映射到 17 个触感刻度（0 最低端点 / 1..15 均匀刻度 / 16 最高端点），
+ * 将 [0.0, 1.0] 连续亮度映射到 17 个触感刻度（0 最低端点 / 1..15 均匀刻度 / 16 最高端点），
  * 对齐系统 15 级媒体音量手感且端点可独立确认。
  */
 export function playerResolveBrightnessHapticStep(bright: number): number {
@@ -1275,7 +1279,8 @@ export class PlayerGestureHudModel {
   private vrFovHudTimer: number = -1;
 
   setBrightnessHud(brightness: number): void {
-    const clamped: number = Math.max(0.02, Math.min(1.0, brightness));
+    const safe: number = Number.isFinite(brightness) ? brightness : 0.5;
+    const clamped: number = Math.max(BRIGHTNESS_HAPTIC_MIN, Math.min(BRIGHTNESS_HAPTIC_MAX, safe));
     const pct: number = Math.round(clamped * 100);
     const nextText: string = '亮度 ' + pct + '%';
     if (this.gestureHudKind !== 'brightness') {

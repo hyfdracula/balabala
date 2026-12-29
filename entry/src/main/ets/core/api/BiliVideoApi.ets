@@ -51,6 +51,16 @@ import { BangumiUserStatus, BiliBangumiApi } from './BiliBangumiApi';
 import { BiliCommentApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult } from './BiliCommentApi';
 import { BiliLiveApi } from './BiliLiveApi';
 import { parseBgmTrackFromPlayerV2 } from './BiliMusicHelpers';
+import {
+  hasPlayableStreamBundleMedia,
+  isPlayUrlRiskControlError,
+  PlayUrlFailureSignal,
+  resolvePlayUrlRetryDelayMs,
+  shouldFallbackToClassicPlayUrl,
+  shouldFallbackToGuestClassicPlayUrl,
+  shouldFallbackToSimplifiedClassicDash,
+  shouldRetryPlayUrlOnWbi
+} from './PlayUrlResilienceRules';
 import { extractStaffMids, parseVideoStaffList } from './BiliStaffHelper';
 import {
   BiliVideoActionApi,
@@ -386,30 +396,17 @@ export class BiliVideoApi {
     };
   }
 
-  static async fetchPlayUrl(bvid: string, cid: number, qn: number = 80): Promise<PlayStreamBundle | null> {
-    const reqParams: Record<string, string> = {
-      'bvid': bvid,
-      'cid': String(cid),
-      'qn': String(qn),
-      'fnval': '4048',
-      'fnver': '0',
-      'fourk': '1',
-      'web_location': '1315873'
-    };
-    if (!BiliHttp.hasLoginCookie() && PrefsStore.settings().guest1080p) {
-      reqParams['try_look'] = '1';
+  private static sleepMs(ms: number): Promise<void> {
+    const safeMs: number = Number.isFinite(ms) && ms > 0 ? Math.min(1000, Math.floor(ms)) : 0;
+    if (safeMs <= 0) {
+      return Promise.resolve();
     }
-    const res: HttpJsonResult = await BiliHttp.getWbiJson(
-      BILI_API_BASE + '/x/player/wbi/playurl',
-      reqParams
-    );
-    if (!res.ok || res.raw === null) {
-      return null;
-    }
-    const d: Record<string, Object> | null = asObj(res.raw['data']);
-    if (d === null) {
-      return null;
-    }
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(() => resolve(), safeMs);
+    });
+  }
+
+  private static parsePlayUrlBundleFromData(d: Record<string, Object>, qn: number): PlayStreamBundle {
     const acceptQ: number[] = [];
     const rawAq = d['accept_quality'];
     if (Array.isArray(rawAq)) {
@@ -521,15 +518,9 @@ export class BiliVideoApi {
       }
     }
 
-    // 若 DASH 与 durl 同时为空，回退请求一次 MP4 (fnval=1) 兜底确保一定能播
-    if (dashVideos.length === 0 && durlUrl === '') {
-      durlUrl = await BiliVideoApi.fetchDirectMp4Url(bvid, cid, qn);
-    }
-
     const rawTimelength: number = asNum(d['timelength']);
     const dashDurSec: number = dash !== null ? asNum(dash['duration']) : 0;
     const resolvedDurationMs: number = rawTimelength > 0 ? rawTimelength : (dashDurSec > 0 ? dashDurSec * 1000 : 0);
-
     const formatCodecs: Record<number, string[]> | undefined = parseSupportFormatCodecs(d['support_formats']);
 
     return {
@@ -542,6 +533,173 @@ export class BiliVideoApi {
       durlFallbackUrl: durlUrl,
       formatCodecs: formatCodecs
     };
+  }
+
+  static async fetchPlayUrl(bvid: string, cid: number, qn: number = 80): Promise<PlayStreamBundle | null> {
+    const cleanBv: string = bvid.trim();
+    const safeCid: number = Number.isFinite(cid) && cid > 0 ? Math.floor(cid) : 0;
+    if (cleanBv === '' || safeCid <= 0) {
+      return null;
+    }
+    const reqParams: Record<string, string> = {
+      'bvid': cleanBv,
+      'cid': String(safeCid),
+      'qn': String(qn),
+      'fnval': '4048',
+      'fnver': '0',
+      'fourk': '1',
+      'web_location': '1315873'
+    };
+    const isGuest: boolean = !BiliHttp.hasLoginCookie();
+    if (isGuest && PrefsStore.settings().guest1080p) {
+      reqParams['try_look'] = '1';
+    }
+
+    let firstOkEmptyData: Record<string, Object> | null = null;
+    const extractPlayable = (res: HttpJsonResult): PlayStreamBundle | null => {
+      if (!res.ok || res.raw === null) {
+        return null;
+      }
+      const dObj: Record<string, Object> | null = asObj(res.raw['data']);
+      if (dObj === null) {
+        return null;
+      }
+      const parsed: PlayStreamBundle = BiliVideoApi.parsePlayUrlBundleFromData(dObj, qn);
+      if (hasPlayableStreamBundleMedia(parsed.dashVideos.length, parsed.dashAudios.length, parsed.durlFallbackUrl)) {
+        return parsed;
+      }
+      if (firstOkEmptyData === null) {
+        firstOkEmptyData = dObj;
+      }
+      return null;
+    };
+
+    const buildFailSignal = (res: HttpJsonResult): PlayUrlFailureSignal => {
+      return {
+        ok: res.ok,
+        statusCode: res.statusCode,
+        code: res.code,
+        hasData: false
+      };
+    };
+
+    // 1. 首选 WBI 签名 DASH 接口（含 BiliHttp.getWbiJson 内部 -352/-412/-403/-400/HTTP 412 密钥刷新重试）
+    let lastRes: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/player/wbi/playurl',
+      reqParams
+    );
+    const primaryBundle: PlayStreamBundle | null = extractPlayable(lastRes);
+    if (primaryBundle !== null) {
+      return primaryBundle;
+    }
+
+    const netConnected: boolean = NetUtil.getCompactNetworkStatus().connected;
+    let lastSignal: PlayUrlFailureSignal = buildFailSignal(lastRes);
+
+    // 2. 命中瞬时限频 (-509/-799/429)、回源 5xx/-504 或传输层抖动 (statusCode=0) 时短退避重试一次 WBI
+    if (shouldRetryPlayUrlOnWbi(lastSignal, netConnected)) {
+      await BiliVideoApi.sleepMs(resolvePlayUrlRetryDelayMs(lastRes.code, lastRes.statusCode));
+      const retryRes: HttpJsonResult = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/player/wbi/playurl',
+        reqParams
+      );
+      lastRes = retryRes;
+      const retryBundle: PlayStreamBundle | null = extractPlayable(retryRes);
+      if (retryBundle !== null) {
+        DiagLog.record('PLAYER', 'playurl_wbi_retry_ok bv=' + cleanBv + ' cid=' + String(safeCid));
+        return retryBundle;
+      }
+      lastSignal = buildFailSignal(retryRes);
+    }
+
+    // 3. WBI 仍失败且非明确业务终态 (-404/-10403 等) 时，回退经典非 WBI /x/player/playurl（保留登录态与高画质）
+    if (shouldFallbackToClassicPlayUrl(lastSignal, netConnected)) {
+      if (isPlayUrlRiskControlError(lastRes.code, lastRes.statusCode)) {
+        await BiliVideoApi.sleepMs(resolvePlayUrlRetryDelayMs(lastRes.code, lastRes.statusCode));
+      }
+      const classicParams: Record<string, string> = {
+        'bvid': cleanBv,
+        'cid': String(safeCid),
+        'qn': String(qn),
+        'fnval': '4048',
+        'fnver': '0',
+        'fourk': '1'
+      };
+      if (isGuest && PrefsStore.settings().guest1080p) {
+        classicParams['try_look'] = '1';
+      }
+      const classicRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/player/playurl',
+        classicParams
+      );
+      lastRes = classicRes;
+      const classicBundle: PlayStreamBundle | null = extractPlayable(classicRes);
+      if (classicBundle !== null) {
+        DiagLog.record('PLAYER', 'playurl_classic_fallback_ok bv=' + cleanBv + ' cid=' + String(safeCid));
+        return classicBundle;
+      }
+      lastSignal = buildFailSignal(classicRes);
+    }
+
+    // 4. 针对高阶 qn (HDR/4K/8K) 或 fnval=4048 偶发空流壳 / -400，降级标准 DASH (fnval=16, qn<=80) 再试一次
+    if (shouldFallbackToSimplifiedClassicDash(qn, false, lastRes.code, lastRes.statusCode, netConnected)) {
+      const simpleParams: Record<string, string> = {
+        'bvid': cleanBv,
+        'cid': String(safeCid),
+        'qn': String(Math.min(Math.max(16, qn), 80)),
+        'fnval': '16',
+        'fnver': '0'
+      };
+      if (isGuest && PrefsStore.settings().guest1080p) {
+        simpleParams['try_look'] = '1';
+      }
+      const simpleRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/player/playurl',
+        simpleParams
+      );
+      lastRes = simpleRes;
+      const simpleBundle: PlayStreamBundle | null = extractPlayable(simpleRes);
+      if (simpleBundle !== null) {
+        DiagLog.record('PLAYER', 'playurl_simple_dash_ok bv=' + cleanBv + ' cid=' + String(safeCid));
+        return simpleBundle;
+      }
+    }
+
+    // 5. 登录态遭遇账号级风控 (-352/-412/HTTP 412) 时，剥离登录 Cookie 以 buvid 游客态经典接口保底起播
+    if (shouldFallbackToGuestClassicPlayUrl(!isGuest, lastRes.code, lastRes.statusCode, netConnected)) {
+      const guestClassicParams: Record<string, string> = {
+        'bvid': cleanBv,
+        'cid': String(safeCid),
+        'qn': String(Math.min(Math.max(16, qn), 80)),
+        'fnval': '4048',
+        'fnver': '0',
+        'try_look': '1'
+      };
+      const guestRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/player/playurl',
+        guestClassicParams,
+        { '__guest__': '1' }
+      );
+      const guestBundle: PlayStreamBundle | null = extractPlayable(guestRes);
+      if (guestBundle !== null) {
+        DiagLog.record('PLAYER', 'playurl_guest_fallback_ok bv=' + cleanBv + ' cid=' + String(safeCid));
+        return guestBundle;
+      }
+    }
+
+    // 6. 若曾拿到合法 200 data 但 DASH 与 durl 均为空，尝试 MP4 (fnval=1) 兜底；仍无有效媒体轨则返回 null 以便上层执行权威 cid 纠偏或离线兜底
+    if (firstOkEmptyData !== null) {
+      const emptyBundle: PlayStreamBundle = BiliVideoApi.parsePlayUrlBundleFromData(firstOkEmptyData, qn);
+      const fallbackMp4: string = await BiliVideoApi.fetchDirectMp4Url(cleanBv, safeCid, qn);
+      if (fallbackMp4 !== '') {
+        emptyBundle.durlFallbackUrl = fallbackMp4;
+        return emptyBundle;
+      }
+    }
+
+    DiagLog.record('PLAYER', 'playurl_miss bv=' + cleanBv + ' cid=' + String(safeCid) +
+      ' http=' + String(lastRes.statusCode) + ' code=' + String(lastRes.code));
+    return null;
   }
 
   /** 拉取纯 MP4 可直播流（作为 AVPlayer 双重兜底与离线缓存源） */
@@ -660,6 +818,24 @@ export class BiliVideoApi {
         return html5Meta;
       }
     }
+    const netConnectedCast: boolean = NetUtil.getCompactNetworkStatus().connected;
+    if (shouldFallbackToClassicPlayUrl({
+      ok: html5Res.ok,
+      statusCode: html5Res.statusCode,
+      code: html5Res.code,
+      hasData: false
+    }, netConnectedCast)) {
+      const classicHtml5Res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/player/playurl',
+        html5Params
+      );
+      if (classicHtml5Res.ok && classicHtml5Res.raw !== null) {
+        const classicHtml5Meta: CastStreamMeta = parseDurlMeta(asObj(classicHtml5Res.raw['data']));
+        if (classicHtml5Meta.urls.length > 0) {
+          return classicHtml5Meta;
+        }
+      }
+    }
 
     // 3. 兜底：部分稿件在 platform=html5 下无 durl，回退标准 Web fnval=1 单流
     const stdMeta: CastStreamMeta = await BiliVideoApi.fetchStandardDurlStream(bvid, cid, Math.min(cappedQn, 64));
@@ -690,10 +866,21 @@ export class BiliVideoApi {
     if (!BiliHttp.hasLoginCookie() && cfgCdn.guest1080p) {
       stdParams['try_look'] = '1';
     }
-    const stdRes: HttpJsonResult = await BiliHttp.getWbiJson(
+    let stdRes: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/player/wbi/playurl',
       stdParams
     );
+    if ((!stdRes.ok || stdRes.raw === null) && shouldFallbackToClassicPlayUrl({
+      ok: stdRes.ok,
+      statusCode: stdRes.statusCode,
+      code: stdRes.code,
+      hasData: false
+    }, NetUtil.getCompactNetworkStatus().connected)) {
+      stdRes = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/player/playurl',
+        stdParams
+      );
+    }
     if (!stdRes.ok || stdRes.raw === null) {
       return { urls: [], sizeBytes: 0 };
     }

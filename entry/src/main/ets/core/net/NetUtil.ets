@@ -315,35 +315,38 @@ export class NetUtil {
     return '';
   }
 
-  /** 从原始候选中挑选最安全的可改写 /upgcxcode/ 模板链接（严格排除 Akamai 独立签名，优先标准 os=upos，其次带 upsig 的链接） */
+  /** 从原始候选中挑选最安全的可改写 /upgcxcode/ 模板链接（严格排除 Akamai 独立签名与 MCDN /v1/resource/ 路径，优先标准 os=upos，其次带 upsig 的链接） */
   private static pickRewritableUpgcxSource(candidates: string[]): string {
     const isAkamaiSigned = (u: string): boolean => {
       const low: string = u.toLowerCase();
       return low.indexOf('akamaized.net') >= 0 || low.indexOf('hdnts=') >= 0;
     };
+    const isRewritableUpgcxPath = (low: string): boolean => {
+      return low.indexOf('/upgcxcode/') >= 0 && low.indexOf('/v1/resource/') < 0;
+    };
     for (let i = 0; i < candidates.length; i++) {
       const lowC: string = candidates[i].toLowerCase();
-      if (!isAkamaiSigned(candidates[i]) && lowC.indexOf('/upgcxcode/') >= 0 &&
+      if (!isAkamaiSigned(candidates[i]) && isRewritableUpgcxPath(lowC) &&
         (lowC.indexOf('os=upos') >= 0 || NetUtil.isOfficialUposHost(candidates[i]))) {
         return candidates[i];
       }
     }
     for (let i = 0; i < candidates.length; i++) {
       const lowC: string = candidates[i].toLowerCase();
-      if (!isAkamaiSigned(candidates[i]) && lowC.indexOf('/upgcxcode/') >= 0 && lowC.indexOf('upsig=') >= 0 &&
+      if (!isAkamaiSigned(candidates[i]) && isRewritableUpgcxPath(lowC) && lowC.indexOf('upsig=') >= 0 &&
         !NetUtil.isPcdnOrSlowHost(candidates[i])) {
         return candidates[i];
       }
     }
     for (let i = 0; i < candidates.length; i++) {
       const lowC: string = candidates[i].toLowerCase();
-      if (!isAkamaiSigned(candidates[i]) && lowC.indexOf('/upgcxcode/') >= 0 && lowC.indexOf('upsig=') >= 0) {
+      if (!isAkamaiSigned(candidates[i]) && isRewritableUpgcxPath(lowC) && lowC.indexOf('upsig=') >= 0) {
         return candidates[i];
       }
     }
     for (let i = 0; i < candidates.length; i++) {
       const lowC: string = candidates[i].toLowerCase();
-      if (!isAkamaiSigned(candidates[i]) && lowC.indexOf('/upgcxcode/') >= 0) {
+      if (!isAkamaiSigned(candidates[i]) && isRewritableUpgcxPath(lowC)) {
         return candidates[i];
       }
     }

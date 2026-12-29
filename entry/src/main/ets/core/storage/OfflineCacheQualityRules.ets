@@ -392,3 +392,32 @@ export function computeDashDownloadPercent(
   }
   return Math.max(84, Math.min(94, 84 + Math.floor(ratio * 10)));
 }
+
+/**
+ * 并行下载 DASH 音视频双轨时的合并总进度映射（0..94%，随后进入 96% 无损封装）：
+ * - 按实际已收总字节 (videoWritten + audioWritten) / (videoTotal + audioTotal) 平滑推进，消除 84% 串行音频断崖；
+ * - 总字节尚未完全探测完成时自动按单轨权重平滑过渡，绝不出现进度回跳。
+ */
+export function computeCombinedDashDownloadPercent(
+  videoWritten: number,
+  videoTotal: number,
+  audioWritten: number,
+  audioTotal: number,
+  hasAudio: boolean
+): number {
+  const safeVW: number = Number.isFinite(videoWritten) && videoWritten > 0 ? videoWritten : 0;
+  const safeVT: number = Number.isFinite(videoTotal) && videoTotal > 0 ? videoTotal : 0;
+  if (!hasAudio) {
+    return computeDashDownloadPercent('video', safeVW, safeVT, false);
+  }
+  const safeAW: number = Number.isFinite(audioWritten) && audioWritten > 0 ? audioWritten : 0;
+  const safeAT: number = Number.isFinite(audioTotal) && audioTotal > 0 ? audioTotal : 0;
+  const effVT: number = Math.max(safeVT, safeVW);
+  const effAT: number = Math.max(safeAT, safeAW);
+  const combinedTotal: number = effVT + effAT;
+  if (combinedTotal <= 0) {
+    return 0;
+  }
+  const ratio: number = Math.max(0, Math.min(1, (safeVW + safeAW) / combinedTotal));
+  return Math.max(0, Math.min(94, Math.floor(ratio * 94)));
+}

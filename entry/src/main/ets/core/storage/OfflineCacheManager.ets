@@ -28,6 +28,7 @@ import {
   VideoCidResolution
 } from '../player/VideoCidRules';
 import {
+  computeCombinedDashDownloadPercent,
   computeDashDownloadPercent,
   OfflineDashTrackSelection,
   selectOfflineDashTracks
@@ -560,7 +561,8 @@ export class OfflineCacheManager {
     expectedSizeBytes: number,
     onProgress?: (written: number, total: number) => void,
     shouldCancel?: () => boolean,
-    onRegisterCancel?: (cancelFn: (() => void) | null) => void
+    onRegisterCancel?: (cancelFn: (() => void) | null) => void,
+    maxWorkersOverride?: number
   ): Promise<StreamDownloadResult> {
     let opened: fileIo.File | null = null;
     try {
@@ -571,7 +573,9 @@ export class OfflineCacheManager {
         expectedSizeBytes,
         onProgress,
         shouldCancel,
-        onRegisterCancel
+        onRegisterCancel,
+        true,
+        maxWorkersOverride
       );
       OfflineCacheManager.closeFdSafe(opened.fd);
       opened = null;
@@ -719,21 +723,135 @@ export class OfflineCacheManager {
           if (onStageChange !== undefined) {
             onStageChange('downloading');
           }
-          const vRes: StreamDownloadResult = await OfflineCacheManager.downloadSingleTrackToPath(
+          let videoWrittenLive: number = 0;
+          let videoTotalLive: number = selection.estimatedVideoBytes;
+          let audioWrittenLive: number = 0;
+          let audioTotalLive: number = estAudio;
+          let peerAborted: boolean = false;
+          let cancelVideoFn: (() => void) | null = null;
+          let cancelAudioFn: (() => void) | null = null;
+
+          const triggerCancelBoth = (): void => {
+            const fv: (() => void) | null = cancelVideoFn;
+            const fa: (() => void) | null = cancelAudioFn;
+            if (fv !== null) {
+              try {
+                fv();
+              } catch (_cv) {
+              }
+            }
+            if (fa !== null) {
+              try {
+                fa();
+              } catch (_ca) {
+              }
+            }
+          };
+
+          const shouldStopTrack = (): boolean => {
+            if (peerAborted) {
+              return true;
+            }
+            return shouldCancel !== undefined && shouldCancel();
+          };
+
+          const emitCombinedProgress = (): void => {
+            if (onProgress === undefined) {
+              return;
+            }
+            const effVT: number = Math.max(videoTotalLive, videoWrittenLive);
+            const effAT: number = hasAudio ? Math.max(audioTotalLive, audioWrittenLive) : 0;
+            const pct: number = computeCombinedDashDownloadPercent(
+              videoWrittenLive,
+              effVT,
+              audioWrittenLive,
+              effAT,
+              hasAudio
+            );
+            onProgress(videoWrittenLive + audioWrittenLive, effVT + effAT, pct);
+          };
+
+          if (onRegisterCancel !== undefined) {
+            onRegisterCancel(triggerCancelBoth);
+          }
+
+          // 并行拉取 DASH 视频轨与音频轨（音频限 2 路轻量并发），彻底消除视频收尾后再冷启音频的 84% 断崖降速
+          const videoTask: Promise<StreamDownloadResult> = OfflineCacheManager.downloadSingleTrackToPath(
             videoUrls,
             videoTmpPath,
             selection.estimatedVideoBytes,
             (written: number, total: number) => {
-              const effTotal: number = total > 0 ? total : selection.estimatedVideoBytes;
-              const pct: number = computeDashDownloadPercent('video', written, effTotal, hasAudio);
-              if (onProgress !== undefined) {
-                onProgress(written, effTotal + estAudio, pct);
+              videoWrittenLive = written;
+              if (total > 0) {
+                videoTotalLive = total;
               }
+              emitCombinedProgress();
             },
-            shouldCancel,
-            onRegisterCancel
-          );
-          if (vRes.statusCode === -2 || (shouldCancel !== undefined && shouldCancel())) {
+            shouldStopTrack,
+            (fn: (() => void) | null) => {
+              cancelVideoFn = fn;
+            }
+          ).then((res: StreamDownloadResult) => {
+            if (!res.ok || res.bytesWritten <= 0) {
+              peerAborted = true;
+              triggerCancelBoth();
+            } else {
+              videoWrittenLive = res.bytesWritten;
+              videoTotalLive = res.bytesWritten;
+              emitCombinedProgress();
+            }
+            return res;
+          });
+
+          const emptyAudioRes: StreamDownloadResult = {
+            ok: true,
+            bytesWritten: 0,
+            totalBytes: 0,
+            statusCode: 200,
+            errorMsg: '',
+            usedUrl: ''
+          };
+          const audioTask: Promise<StreamDownloadResult> = hasAudio
+            ? OfflineCacheManager.downloadSingleTrackToPath(
+                audioUrls,
+                audioTmpPath,
+                selection.estimatedAudioBytes,
+                (written: number, total: number) => {
+                  audioWrittenLive = written;
+                  if (total > 0) {
+                    audioTotalLive = total;
+                  }
+                  emitCombinedProgress();
+                },
+                shouldStopTrack,
+                (fn: (() => void) | null) => {
+                  cancelAudioFn = fn;
+                },
+                2
+              ).then((res: StreamDownloadResult) => {
+                if (!res.ok || res.bytesWritten <= 0) {
+                  peerAborted = true;
+                  triggerCancelBoth();
+                } else {
+                  audioWrittenLive = res.bytesWritten;
+                  audioTotalLive = res.bytesWritten;
+                  emitCombinedProgress();
+                }
+                return res;
+              })
+            : Promise.resolve<StreamDownloadResult>(emptyAudioRes);
+
+          const pair: StreamDownloadResult[] = await Promise.all([videoTask, audioTask]);
+          const vRes: StreamDownloadResult = pair[0];
+          const aRes: StreamDownloadResult = pair[1];
+          cancelVideoFn = null;
+          cancelAudioFn = null;
+          if (onRegisterCancel !== undefined) {
+            onRegisterCancel(null);
+          }
+
+          const userCancelled: boolean = shouldCancel !== undefined && shouldCancel();
+          if (userCancelled || (!peerAborted && (vRes.statusCode === -2 || (hasAudio && aRes.statusCode === -2)))) {
             return cancelledRes;
           }
           if (!vRes.ok || vRes.bytesWritten <= 0) {
@@ -746,23 +864,6 @@ export class OfflineCacheManager {
           videoBytesFinal = vRes.bytesWritten;
 
           if (hasAudio) {
-            const aRes: StreamDownloadResult = await OfflineCacheManager.downloadSingleTrackToPath(
-              audioUrls,
-              audioTmpPath,
-              selection.estimatedAudioBytes,
-              (written: number, total: number) => {
-                const effAudTotal: number = total > 0 ? total : selection.estimatedAudioBytes;
-                const pct: number = computeDashDownloadPercent('audio', written, effAudTotal, true);
-                if (onProgress !== undefined) {
-                  onProgress(videoBytesFinal + written, videoBytesFinal + effAudTotal, pct);
-                }
-              },
-              shouldCancel,
-              onRegisterCancel
-            );
-            if (aRes.statusCode === -2 || (shouldCancel !== undefined && shouldCancel())) {
-              return cancelledRes;
-            }
             if (!aRes.ok || aRes.bytesWritten <= 0) {
               DiagLog.record(
                 'CACHE',
@@ -868,7 +969,8 @@ export class OfflineCacheManager {
           }
         },
         shouldCancel,
-        onRegisterCancel
+        onRegisterCancel,
+        true
       );
       OfflineCacheManager.closeFdSafe(openedFd.fd);
       openedFd = null;
@@ -1032,7 +1134,8 @@ export class OfflineCacheManager {
     fallbackDurlUrl: string = '',
     onProgress?: (written: number, total: number) => void,
     shouldCancel?: () => boolean,
-    onRegisterCancel?: (cancelFn: (() => void) | null) => void
+    onRegisterCancel?: (cancelFn: (() => void) | null) => void,
+    allowOutOfOrderWrite: boolean = false
   ): Promise<StreamDownloadResult> {
     if (shouldCancel !== undefined && shouldCancel()) {
       return {
@@ -1066,7 +1169,8 @@ export class OfflineCacheManager {
         primaryMeta.sizeBytes,
         onProgress,
         shouldCancel,
-        onRegisterCancel
+        onRegisterCancel,
+        allowOutOfOrderWrite
       );
       if (firstRes.ok || firstRes.statusCode === -2) {
         return firstRes;
@@ -1090,7 +1194,8 @@ export class OfflineCacheManager {
             stdMeta.sizeBytes,
             onProgress,
             shouldCancel,
-            onRegisterCancel
+            onRegisterCancel,
+            allowOutOfOrderWrite
           );
         }
       }
@@ -1106,7 +1211,8 @@ export class OfflineCacheManager {
           stdMeta.sizeBytes,
           onProgress,
           shouldCancel,
-          onRegisterCancel
+          onRegisterCancel,
+          allowOutOfOrderWrite
         );
       }
     }
