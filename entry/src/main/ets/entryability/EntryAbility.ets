@@ -62,6 +62,7 @@ import { EmoteImageCache } from '../core/storage/EmoteImageCache';
 import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
 import { OfflineCacheManager } from '../core/storage/OfflineCacheManager';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+import { PrefsTelemetryClient } from '../core/api/PrefsTelemetryClient';
 import { DanmakuFontManager } from '../core/danmaku/DanmakuFontManager';
 import { parseWidgetRouterParamsFromWant, WidgetRouterAction } from '../widget/WidgetProtocol';
 import { WidgetSyncBridge } from '../widget/WidgetSyncBridge';
@@ -181,6 +182,10 @@ export default class EntryAbility extends UIAbility {
       SleepTimerManager.shared().registerStopHandler('core_cast_manager', () => {
         void CastManager.shared().pauseIfPlaying();
       });
+      PrefsStore.setSettingsMutatedHook(() => {
+        PrefsTelemetryClient.scheduleAfterSettingsMutated();
+      });
+      PrefsTelemetryClient.scheduleBootCheck();
     });
     const cfg: AppSettings = PrefsStore.settings();
     this.runInitStep('display_scale', () => {
@@ -341,6 +346,7 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     DiagLog.record('APP', 'onBackground');
     PrefsStore.flushRecentSeenImmediate();
+    PrefsTelemetryClient.flushIfDirtyOnBackground();
     AudioPlayerManager.shared().flushSnapshotImmediate();
     AvPlayerController.notifyAppBackground(true);
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);

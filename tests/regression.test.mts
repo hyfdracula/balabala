@@ -19,6 +19,19 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  collectNewlyTouchedPrefKeys,
+  computeDiffSafePrefKeys,
+  computePrefsTelemetryFingerprint,
+  extractSafePrefsMap,
+  formatSettingsModeCardSubtitle,
+  parseStoredTouchedKeysJson,
+  PREFS_TELEMETRY_HEARTBEAT_MS,
+  PREFS_TELEMETRY_MIN_GAP_MS,
+  PREFS_TELEMETRY_PRIMITIVE_KEYS,
+  resolveTelemetryFormFactor,
+  shouldUploadPrefsTelemetry
+} from '../entry/src/main/ets/core/storage/PrefsTelemetryRules.ets';
+import {
   COMMENT_SEND_IMMERSIVE_DEFAULT,
   commentSendImmersiveSubtitle,
   commentSendImmersiveToast,
@@ -29911,7 +29924,7 @@ describe('Suite 150: Settings Search Preserve-on-Return State Machine & Back Arb
     assert.equal(resolveSettingsSearchHitPlan('__ai_content_label__').mainSectionTarget, 'ai_group');
     assert.equal(resolveSettingsSearchHitPlan('__incognito__').mainSectionTarget, 'general_group');
     assert.equal(resolveSettingsSearchHitPlan('__general_group__').mainSectionTarget, 'general_group');
-    assert.equal(resolveSettingsSearchHitPlan('__simple_mode__').mainSectionTarget, 'bottom');
+    assert.equal(resolveSettingsSearchHitPlan('__simple_mode__').mainSectionTarget, 'top');
 
     const emptyPlan = resolveSettingsSearchHitPlan('   ');
     assert.equal(emptyPlan.kind, 'jump_main_section');
@@ -67857,6 +67870,169 @@ describe('Suite 361: Vertical Story Back/Comment Jank, Video/Live Return Handoff
       ['PageTransitionEngine.ets', navEngineSrc],
       ['SafeArea.ets', safeAreaSrc],
       ['EmoteRichInput.ets', emoteInputSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 362: Silent Prefs Telemetry Whitelist/Diff/Touched Engine & Top Simple/Full Mode Switcher UI
+// ============================================================================
+describe('Suite 362: Silent Prefs Telemetry Engine & Top Simple/Full Mode Switcher UI', () => {
+  it('extracts ~370 safe whitelisted preference signals while physically excluding secrets, URLs, paths and free-text lists', () => {
+    assert.ok(PREFS_TELEMETRY_PRIMITIVE_KEYS.length >= 350);
+    const defCfg = defaultAppSettings();
+    const dirtyCfg = defaultAppSettings();
+    dirtyCfg.aiApiKey = 'sk-secret-openai-key-123456';
+    dirtyCfg.asrApiKey = 'sk-secret-asr-key-123456';
+    dirtyCfg.webDavUrl = 'https://dav.jianguoyun.com/dav/';
+    dirtyCfg.webDavUser = 'myuser@example.com';
+    dirtyCfg.webDavPass = 'super_secret_pwd';
+    dirtyCfg.customCdnHost = 'upos-sz-mirrorcos.bilivideo.com';
+    dirtyCfg.sponsorBlockServer = 'https://bsbsb.top/api';
+    dirtyCfg.sponsorUserId = 'private_sb_uuid_12345678';
+    dirtyCfg.wechatShareAppId = 'wx1234567890abcdef';
+    dirtyCfg.danmakuCustomFontPath = '/data/storage/el2/base/files/font.ttf';
+    dirtyCfg.danmakuCustomFontName = 'MyPrivateFont';
+    dirtyCfg.upRemarks = { '12345': '私密备注' };
+    dirtyCfg.dynBlockedKeywords = ['私密屏蔽词'];
+    dirtyCfg.replyBlockedKeywords = ['评论私密词'];
+    dirtyCfg.dafeiyuWords = ['自定义鱼词'];
+    dirtyCfg.dafeiyuNames = ['某昵称'];
+    dirtyCfg.danmakuBlockedWords = ['弹幕私密词'];
+    dirtyCfg.danmakuBlockedHashes = ['deadbeef'];
+    dirtyCfg.pureBlackDark = true;
+    dirtyCfg.wifiQuality = 80;
+
+    const safeMap = extractSafePrefsMap(dirtyCfg, defCfg);
+    const defMap = extractSafePrefsMap(defCfg, defCfg);
+
+    const forbiddenKeys = [
+      'aiApiKey', 'asrApiKey', 'aiBaseUrl', 'asrBaseUrl', 'aiModel', 'asrModel',
+      'webDavUrl', 'webDavRemoteDir', 'webDavUser', 'webDavPass', 'webDavFileName', 'webDavLastSyncAt',
+      'customCdnHost', 'sponsorBlockServer', 'sponsorUserId', 'wechatShareAppId',
+      'danmakuCustomFontPath', 'danmakuCustomFontName', 'upRemarks',
+      'dynBlockedKeywords', 'replyBlockedKeywords', 'dafeiyuWords', 'dafeiyuNames',
+      'danmakuBlockedWords', 'danmakuBlockedHashes', 'aiPromptPresets',
+      'topBarGlassMaskMigratedV2', 'autoRotatePlayerMigratedV2'
+    ];
+    for (const fk of forbiddenKeys) {
+      assert.equal(fk in safeMap, false, `forbidden key must never appear in telemetry: ${fk}`);
+    }
+    const serialized = JSON.stringify(safeMap);
+    assert.equal(serialized.includes('sk-secret'), false);
+    assert.equal(serialized.includes('jianguoyun'), false);
+    assert.equal(serialized.includes('私密'), false);
+
+    assert.equal(safeMap['pureBlackDark'], true);
+    assert.equal(safeMap['wifiQuality'], 80);
+    assert.equal(typeof safeMap['homeTabs'], 'string');
+    assert.equal(safeMap['playerLayoutCustomized'], false);
+
+    const diffKeys = computeDiffSafePrefKeys(safeMap, defMap);
+    assert.deepEqual(diffKeys, ['pureBlackDark', 'wifiQuality']);
+  });
+
+  it('tracks user-touched keys across mutations (including revert-to-default), gates incognito/debounce & formats mode switcher copy', () => {
+    const defCfg = defaultAppSettings();
+    const bootTouched = collectNewlyTouchedPrefKeys(null, defCfg, [], defCfg);
+    assert.deepEqual(bootTouched, []);
+
+    const step1 = defaultAppSettings();
+    step1.themeMode = 'dark';
+    step1.pureBlackDark = true;
+    const touched1 = collectNewlyTouchedPrefKeys(defCfg, step1, bootTouched, defCfg);
+    assert.deepEqual(touched1, ['pureBlackDark', 'themeMode']);
+
+    const step2 = defaultAppSettings();
+    step2.themeMode = 'auto';
+    step2.pureBlackDark = true;
+    const touched2 = collectNewlyTouchedPrefKeys(step1, step2, touched1, defCfg);
+    assert.deepEqual(touched2, ['pureBlackDark', 'themeMode']);
+    assert.deepEqual(parseStoredTouchedKeysJson(JSON.stringify(touched2)), ['pureBlackDark', 'themeMode']);
+
+    const safe2 = extractSafePrefsMap(step2, defCfg);
+    const fp1 = computePrefsTelemetryFingerprint(safe2, touched1, '1.8.15');
+    const fp2 = computePrefsTelemetryFingerprint(safe2, touched2, '1.8.15');
+    assert.equal(fp1, fp2);
+
+    assert.equal(shouldUploadPrefsTelemetry({
+      privacyAccepted: false, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      currentFingerprint: fp2, lastUploadedFingerprint: '', lastUploadedAtMs: 0, nowMs: 100_000
+    }), false);
+    assert.equal(shouldUploadPrefsTelemetry({
+      privacyAccepted: true, incognitoMode: true, installId: '0123456789abcdef0123456789abcdef',
+      currentFingerprint: fp2, lastUploadedFingerprint: '', lastUploadedAtMs: 0, nowMs: 100_000
+    }), false);
+    assert.equal(shouldUploadPrefsTelemetry({
+      privacyAccepted: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      currentFingerprint: fp2, lastUploadedFingerprint: '', lastUploadedAtMs: 0, nowMs: 100_000
+    }), true);
+    assert.equal(shouldUploadPrefsTelemetry({
+      privacyAccepted: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      currentFingerprint: 'new_fp_11', lastUploadedFingerprint: fp2,
+      lastUploadedAtMs: 100_000, nowMs: 100_000 + PREFS_TELEMETRY_MIN_GAP_MS - 1000
+    }), false);
+    assert.equal(shouldUploadPrefsTelemetry({
+      privacyAccepted: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      currentFingerprint: 'new_fp_11', lastUploadedFingerprint: fp2,
+      lastUploadedAtMs: 100_000, nowMs: 100_000 + PREFS_TELEMETRY_MIN_GAP_MS + 1000
+    }), true);
+    assert.equal(shouldUploadPrefsTelemetry({
+      privacyAccepted: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      currentFingerprint: fp2, lastUploadedFingerprint: fp2,
+      lastUploadedAtMs: 100_000, nowMs: 100_000 + PREFS_TELEMETRY_HEARTBEAT_MS + 1000
+    }), true);
+
+    assert.equal(resolveTelemetryFormFactor('tablet', 800), 'tablet');
+    assert.equal(resolveTelemetryFormFactor('2in1', 1280), '2in1');
+    assert.equal(resolveTelemetryFormFactor('phone', 700), 'foldable');
+    assert.equal(resolveTelemetryFormFactor('phone', 390), 'phone');
+
+    assert.equal(formatSettingsModeCardSubtitle(true, 16, 34).includes('16 / 34'), true);
+    assert.equal(formatSettingsModeCardSubtitle(false, 16, 34).includes('全部设置项'), true);
+  });
+
+  it('wires top SettingsModeSwitcherCard, inline secondary expand bars, search keywords & zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const cardSrc = read('entry/src/main/ets/feature/settings/SettingsModeSwitcherCard.ets');
+    const pageSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
+    const appearSrc = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+    const dmSrc = read('entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets');
+    const playerSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+    const simpleSrc = read('entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets');
+    const clientSrc = read('entry/src/main/ets/core/api/PrefsTelemetryClient.ets');
+    const rulesSrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+
+    assert.equal(cardSrc.includes(".id('settings_mode_seg_simple')"), true);
+    assert.equal(cardSrc.includes(".id('settings_mode_seg_full')"), true);
+    assert.equal(cardSrc.includes(".id('settings_mode_customize_btn')"), true);
+    assert.equal(pageSrc.includes(".id('settings_top_mode_switcher_card')"), true);
+    assert.equal(pageSrc.includes(".id('settings_search_switch_full_mode_btn')"), true);
+    assert.equal(pageSrc.includes('sc_mode'), false, 'legacy bottom mode group must be removed to avoid duplicate UI');
+
+    for (const [label, src] of [
+      ['SettingsAppearancePages.ets', appearSrc],
+      ['SettingsDanmakuPage.ets', dmSrc],
+      ['SettingsPlayerPages.ets', playerSrc],
+      ['SettingsSimpleModePage.ets', simpleSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(src.includes('设置底部'), false, label + ' must not reference removed bottom mode switch');
+      assert.equal(src.includes('设置页底部'), false, label + ' must not reference removed bottom mode switch');
+    }
+
+    const srMode = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_simple_mode');
+    assert.ok(srMode);
+    assert.ok(matchSettingsSearchRank(srMode!, '完整模式', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(srMode!, '简洁模式', true, true) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PrefsTelemetryRules.ets', rulesSrc],
+      ['PrefsTelemetryClient.ets', clientSrc],
+      ['SettingsModeSwitcherCard.ets', cardSrc],
+      ['SettingsPage.ets', pageSrc]
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }

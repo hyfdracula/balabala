@@ -10,6 +10,7 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AiClientApi } from '../../core/api/AiClientApi';
+import { SettingsSimpleModeExpandBar } from './SettingsModeSwitcherCard';
 import {
   CustomFontImportResult,
   DANMAKU_FONT_CUSTOM,
@@ -2110,12 +2111,20 @@ export struct SettingsDanmakuPage {
             })
 
             if (this.simpleSettingsMode) {
-              Text('当前处于简洁模式，已隐藏直播弹幕、Pakku 与双语字幕进阶项；可在设置底部关闭「简洁模式」查看全部。')
-                .fontSize(11.5)
-                .fontColor(Tokens.dim2)
-                .lineHeight(17)
-                .width('100%')
-                .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+              SettingsSimpleModeExpandBar({
+                hintText: '当前处于简洁模式，已隐藏直播弹幕、Pakku 与双语字幕进阶项',
+                playerInfoBoxStyle: this.playerInfoBoxStyle,
+                winWidthVp: this.winWidthVp,
+                pal: currentThemePalette(),
+                onSwitchFullMode: () => {
+                  this.simpleSettingsMode = false;
+                  this.save((c: AppSettings) => {
+                    c.simpleSettingsMode = false;
+                  });
+                  Toast.ok('已切换至完整模式，展开全部弹幕与字幕设置');
+                }
+              })
+                .id('danmaku_expand_full_mode_bar')
             }
 
             SettingsBottomSpacer()

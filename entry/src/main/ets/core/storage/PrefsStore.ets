@@ -58,6 +58,10 @@ import {
   normalizeLiveAudioBoostMode
 } from '../player/LiveAudioLoudnessRules';
 import { AUDIO_LOOP_MODE_LIST, AudioLoopMode, normalizeAudioLoopMode } from '../player/AudioLoopModeRules';
+import {
+  collectNewlyTouchedPrefKeys,
+  parseStoredTouchedKeysJson
+} from './PrefsTelemetryRules';
 import { normalizePlayLoopMode } from '../../feature/player/PlayerAutoNextRules';
 import {
   PLAYER_LANDSCAPE_STORY_BTN_DEFAULT,
@@ -414,6 +418,9 @@ const AUTH_STORE_NAME: string = 'balabala_auth';
 const AUTH_BACKUP_FILE: string = 'bili_auth_v1.json';
 const SETTINGS_JSON_KEY: string = 'app_settings_v2';
 const PRIVACY_ACCEPTED_KEY: string = 'privacy_policy_accepted_v1';
+const PREFS_TOUCHED_KEYS_KEY: string = 'prefs_touched_keys_v1';
+const PREFS_TEL_LAST_FP_KEY: string = 'prefs_tel_last_fp_v1';
+const PREFS_TEL_LAST_AT_KEY: string = 'prefs_tel_last_at_v1';
 
 export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'appearance',
@@ -1536,6 +1543,7 @@ export class PrefsStore {
   private static ready: boolean = false;
   private static cachedSettings: AppSettings = defaultAppSettings();
   private static lastSyncedSettingsSnap: AppSettings | null = null;
+  private static settingsMutatedHook: (() => void) | null = null;
   private static lastSettingsRev: number = 0;
   private static cachedDislikedKeys: string[] | null = null;
   private static cachedDislikedSet: Set<string> | null = null;
@@ -1572,6 +1580,30 @@ export class PrefsStore {
 
   static setPrivacyAccepted(accepted: boolean): void {
     PrefsStore.putBool(PRIVACY_ACCEPTED_KEY, accepted);
+  }
+
+  static setSettingsMutatedHook(hook: (() => void) | null): void {
+    PrefsStore.settingsMutatedHook = hook;
+  }
+
+  static getTouchedSettingKeys(): string[] {
+    return parseStoredTouchedKeysJson(PrefsStore.getStr(PREFS_TOUCHED_KEYS_KEY, ''));
+  }
+
+  static getTelemetryLastFingerprint(): string {
+    return PrefsStore.getStr(PREFS_TEL_LAST_FP_KEY, '');
+  }
+
+  static getTelemetryLastUploadAt(): number {
+    const raw: string = PrefsStore.getStr(PREFS_TEL_LAST_AT_KEY, '0');
+    const n: number = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  static markTelemetryUploaded(fp: string, atMs: number): void {
+    PrefsStore.putStr(PREFS_TEL_LAST_FP_KEY, fp);
+    PrefsStore.putStr(PREFS_TEL_LAST_AT_KEY, String(Math.floor(atMs)));
+    PrefsStore.flushPrefSync();
   }
 
   static init(ctx: common.UIAbilityContext): void {
@@ -3608,6 +3640,25 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_AUTO_HIDE_MODE, normalizeLongPressHudAutoHideMode(cfg.longPressHudAutoHideMode));
     AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_AUTO_HIDE_MS, normalizeLongPressHudAutoHideMs(cfg.longPressHudAutoHideMs));
     const domainChanges: PrefsDomainChanges = computeChangedPrefsDomains(PrefsStore.lastSyncedSettingsSnap, cfg);
+    if (PrefsStore.lastSyncedSettingsSnap !== null && domainChanges.any) {
+      try {
+        const prevTouched: string[] = PrefsStore.getTouchedSettingKeys();
+        const nextTouched: string[] = collectNewlyTouchedPrefKeys(
+          PrefsStore.lastSyncedSettingsSnap,
+          cfg,
+          prevTouched,
+          defaultAppSettings()
+        );
+        if (nextTouched.length !== prevTouched.length || nextTouched.join(',') !== prevTouched.join(',')) {
+          PrefsStore.putStr(PREFS_TOUCHED_KEYS_KEY, JSON.stringify(nextTouched));
+          PrefsStore.flushPrefSync();
+        }
+        if (PrefsStore.settingsMutatedHook !== null) {
+          PrefsStore.settingsMutatedHook();
+        }
+      } catch (_telErr) {
+      }
+    }
     try {
       PrefsStore.lastSyncedSettingsSnap = JSON.parse(JSON.stringify(cfg)) as AppSettings;
     } catch (_snapErr) {

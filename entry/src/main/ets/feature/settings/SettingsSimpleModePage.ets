@@ -344,11 +344,11 @@ export struct SettingsSimpleModePage {
 
             Text(this.simpleSettingsMode
               ? (this.activeTab === 'settings'
-                ? ('已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项 · 取消勾选仅隐藏设置入口，原有参数继续生效；「显示模式」始终保留。')
+                ? ('已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项 · 取消勾选仅隐藏设置入口，原有参数继续生效；设置页顶部可随时切回「完整模式」。')
                 : ('已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项 · 仅在简洁模式下按勾选精简「我的」页元素，不影响已有数据。'))
               : (this.activeTab === 'settings'
-                ? ('简洁模式未开启（返回设置页底部开启后生效）· 已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项。')
-                : ('简洁模式未开启（返回设置页底部开启后生效）· 已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项。')))
+                ? ('当前处于完整模式（可在设置页顶部一键切至「简洁模式」生效）· 已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项。')
+                : ('当前处于完整模式（可在设置页顶部一键切至「简洁模式」生效）· 已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项。')))
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
               .lineHeight(17)

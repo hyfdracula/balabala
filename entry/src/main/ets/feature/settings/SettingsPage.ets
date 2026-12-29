@@ -46,6 +46,7 @@ import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
 import {
+  ALL_SIMPLE_SETTINGS_ITEMS,
   AppSettings,
   formatResetModifiedBadge,
   gesturePresetDisplayName,
@@ -65,6 +66,7 @@ import {
   formatOfflinePlayExpandListToast
 } from '../player/PlayerOfflineListPolicy';
 import { summarizeAdvancedVisual } from './SettingsAppearancePages';
+import { SettingsModeSwitcherCard } from './SettingsModeSwitcherCard';
 import {
   summarizeHomeFeed,
   summarizeMineDisplay,
@@ -583,7 +585,7 @@ export struct SettingsPage {
       c.simpleSettingsMode = v;
     });
     if (showToast) {
-      Toast.ok(v ? '已开启简洁模式（已配置参数保持生效）' : '已关闭简洁模式，恢复完整设置');
+      Toast.ok(v ? '已切换至简洁模式（已配参数继续生效）' : '已切换至完整模式，展开全部设置项');
     }
   }
 
@@ -676,7 +678,15 @@ export struct SettingsPage {
       }
       return;
     }
-    if (plan.mainSectionTarget === 'ai_group') {
+    if (plan.mainSectionTarget === 'top') {
+      if (this.scrollTimer >= 0) {
+        clearTimeout(this.scrollTimer);
+      }
+      this.scrollTimer = setTimeout(() => {
+        this.scrollTimer = -1;
+        this.scroller.scrollEdge(Edge.Top);
+      }, 60);
+    } else if (plan.mainSectionTarget === 'ai_group') {
       this.scrollToSelfY(this.aiGroupY, 640);
     } else if (plan.mainSectionTarget === 'general_group') {
       this.scrollToSelfY(this.generalGroupY, 960);
@@ -1276,13 +1286,13 @@ export struct SettingsPage {
                 .clip(true)
               } else if (this.hasHiddenAdvancedSearchMatches()) {
                 Column({ space: 10 }) {
-                  Text('「' + this.searchQuery.trim() + '」属于进阶设置项，当前简洁模式已隐藏')
+                  Text('「' + this.searchQuery.trim() + '」位于完整模式，当前简洁模式已隐藏')
                     .fontSize(Tokens.fsFoot)
                     .fontColor(this.pal.dim)
                     .lineHeight(20)
                     .textAlign(TextAlign.Center)
                     .width('100%')
-                  Text('关闭简洁模式并查看')
+                  Text('切换至完整模式并查看')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.pal.accentInk)
@@ -1290,6 +1300,7 @@ export struct SettingsPage {
                     .borderRadius(Tokens.rPill)
                     .backgroundColor(this.pal.accent)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                    .id('settings_search_switch_full_mode_btn')
                     .onClick(() => {
                       Haptics.tap();
                       this.setSimpleSettingsMode(false, true);
@@ -1623,6 +1634,39 @@ export struct SettingsPage {
                 Haptics.tap();
                 this.stack.pushPathByName('xiaoxing_assistant', null);
               })
+
+              // 0.1 首屏显眼双态分段切换：简洁模式 | 完整模式（附自定义显示项入口）
+              SettingsModeSwitcherCard({
+                simpleMode: this.simpleSettingsMode,
+                visibleSettingsCount: this.cfg.simpleSettingsVisibleIds.length,
+                totalSettingsCount: ALL_SIMPLE_SETTINGS_ITEMS.length,
+                hdsOn: this.hdsOn,
+                themeDark: this.themeDark,
+                pureBlackDark: this.pureBlackDark,
+                playerInfoBoxStyle: this.playerInfoBoxStyle,
+                winWidthVp: this.winWidthVp,
+                pal: this.pal,
+                onSelectMode: (simple: boolean) => {
+                  this.setSimpleSettingsMode(simple, true);
+                },
+                onOpenCustomize: () => {
+                  this.stack.pushPathByName('settings_simple_mode', null);
+                }
+              })
+                .id('settings_top_mode_switcher_card')
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_mode_top', 16), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('sg_mode_top')
+                })
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sg_mode_top', 16), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
+                  : null)
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_mode_top', n); })
 
               // 1. 外观与显示
               if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon', 'desktop_widget'])) {
@@ -2414,53 +2458,7 @@ export struct SettingsPage {
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_about', n); })
               }
 
-              // 8. 显示模式（底部固定入口：一级菜单直接开关简洁模式，点击左侧自定义显示项）
-              SettingsGroupTitle({
-                label: '显示模式',
-                entered: this.entered,
-                distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_mode', 1520)
-              })
-                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_mode', n); })
-
-              Column() {
-                SettingsSplitToggleRow({
-                  icon: $r('sys.symbol.slider_horizontal_2'),
-                  title: '简洁模式',
-                  subtitle: this.simpleSettingsMode
-                    ? ('设置 ' + this.cfg.simpleSettingsVisibleIds.length + ' 项 · 我的 ' + this.cfg.simpleMineVisibleIds.length + ' 项 · 点击自定义')
-                    : '精简设置与「我的」页入口，不影响已配置参数 · 点击自定义',
-                  isOn: this.simpleSettingsMode,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('sc_mode', 1560),
-                  onTap: () => {
-                    this.stack.pushPathByName('settings_simple_mode', null);
-                  },
-                  onChanged: (v: boolean) => {
-                    this.setSimpleSettingsMode(v, true);
-                  }
-                })
-              }
-              .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
-              .clip(true)
-              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-              .animation(this.bloomAnimActive()
-                ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
-                : null)
-              .scale({
-                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                centerY: this.wave.scaleCenterY('sc_mode')
-              })
-              .animation(this.bloomAnimActive()
-                ? Motion.bloomTransformAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
-                : null)
-              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_mode', n); })
-
-              Text('设置仅保存在本机。纯血鸿蒙应用信息页无「默认应用」链接开关，从 QQ / 微信打开请点「用 BalaBala 打开哔哩哔哩链接」查看分享与粘贴直达引导。')
+              Text('纯血鸿蒙应用信息页无「默认应用」链接开关，从 QQ / 微信打开请点「用 BalaBala 打开哔哩哔哩链接」查看分享与粘贴直达引导。')
                 .fontSize(11.5)
                 .fontColor(this.pal.dim2)
                 .lineHeight(17)

@@ -23,6 +23,7 @@ export type SettingsSearchSheetTarget =
 
 export type SettingsMainSectionTarget =
   | 'none'
+  | 'top'
   | 'ai_group'
   | 'general_group'
   | 'bottom';
@@ -274,7 +275,7 @@ export function resolveSettingsSearchHitPlan(route: string): SettingsSearchHitPl
       shouldDismissKeyboard: true,
       nextAutoFocus: false,
       sheetTarget: 'none',
-      mainSectionTarget: 'bottom',
+      mainSectionTarget: 'top',
       pushRoute: ''
     };
   }

@@ -1,5 +1,6 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
+import { SettingsSimpleModeExpandBar } from './SettingsModeSwitcherCard';
 import {
   LAUNCH_SPLASH_ICON_NONE,
   LAUNCH_SPLASH_MODE_OPTIONS,
@@ -2690,12 +2691,20 @@ export struct SettingsAppearancePage {
               })
 
               if (this.simpleSettingsMode) {
-                Text('当前处于简洁模式，已隐藏进阶外观与顶栏/底栏自定义项；可在设置底部关闭「简洁模式」查看全部。')
-                  .fontSize(11.5)
-                  .fontColor(this.pal.dim2)
-                  .lineHeight(17)
-                  .width('100%')
-                  .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+                SettingsSimpleModeExpandBar({
+                  hintText: '当前处于简洁模式，已隐藏进阶外观与顶栏/底栏自定义项',
+                  playerInfoBoxStyle: this.playerInfoBoxStyle,
+                  winWidthVp: this.winWidthVp,
+                  pal: this.pal,
+                  onSwitchFullMode: () => {
+                    this.simpleSettingsMode = false;
+                    this.save((c: AppSettings) => {
+                      c.simpleSettingsMode = false;
+                    });
+                    Toast.ok('已切换至完整模式，展开全部外观设置');
+                  }
+                })
+                  .id('appearance_expand_full_mode_bar')
               }
 
               SettingsBottomSpacer()
