@@ -39,6 +39,7 @@ export interface KeepScreenOnInput {
   cellularConfirmHold: boolean;
   isPlaying: boolean;
   isBuffering: boolean;
+  /** 保留字段兼容调用方；全屏仅是显示形态，不参与常亮判定，暂停后（含定时停止）须释放常亮以便系统息屏。 */
   isFullscreen: boolean;
 }
 
@@ -50,6 +51,7 @@ export interface LiveKeepScreenOnInput {
   audioOnlyMode: boolean;
   isPlaying: boolean;
   isBuffering: boolean;
+  /** 保留字段兼容调用方；全屏仅是显示形态，不参与常亮判定。 */
   isFullscreen: boolean;
 }
 
@@ -223,6 +225,7 @@ export function playerTabIndexOf(tabs: SegmentOption[], id: string): number {
 /**
  * 屏幕常亮：仅在用户开启常亮、页面前台可见且真正在看视频时保持；
  * 关闭常亮开关、听视频、出错、省流/流量确认拦截、退后台、进画中画、正在退出页面时一律释放，避免息屏失效耗电。
+ * 全屏只是显示形态：全屏下暂停（手动暂停或定时停止）不再保持常亮，释放窗口常亮后由系统按息屏超时熄屏。
  */
 export function playerShouldKeepScreenOn(input: KeepScreenOnInput): boolean {
   if (input.keepScreenOnEnabled === false) {
@@ -235,18 +238,19 @@ export function playerShouldKeepScreenOn(input: KeepScreenOnInput): boolean {
   if (input.audioOnlyMode || input.playError !== '' || input.dataSaverHold || input.cellularConfirmHold) {
     return false;
   }
-  return input.isPlaying || input.isBuffering || input.isFullscreen;
+  return input.isPlaying || input.isBuffering;
 }
 
 /**
  * 直播间屏幕常亮：与点播共用同一设置开关，并在切至「听直播」纯音频或退后台时自动释放常亮省电。
+ * 与点播一致：全屏下暂停或缓冲结束后释放常亮。
  */
 export function liveShouldKeepScreenOn(input: LiveKeepScreenOnInput): boolean {
   if (input.keepScreenOnEnabled === false || input.pageDisposed || !input.pageActive ||
     input.appBackgrounded || input.audioOnlyMode) {
     return false;
   }
-  return input.isPlaying || input.isBuffering || input.isFullscreen;
+  return input.isPlaying || input.isBuffering;
 }
 
 /**
