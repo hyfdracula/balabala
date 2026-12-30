@@ -32,6 +32,7 @@ export class WebDavClient {
       WebDavClient.session = rcp.createSession({
         requestConfiguration: {
           transfer: {
+            autoRedirect: false,
             timeout: {
               connectMs: 12000,
               transferMs: 25000

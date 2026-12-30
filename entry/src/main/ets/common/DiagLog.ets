@@ -52,8 +52,9 @@ export class DiagLog {
       return '';
     }
     let clean: string = raw
-      .replace(/([?&;\s,](?:SESSDATA|bili_jct|DedeUserID|DedeUserID__ckMd5|sid|buvid3|buvid4|access_key|refresh_token|csrf|w_rid|token|sig|sign|key|secret|password|pass|auth)=)[^&\s;,#'"]+/gi, '$1***')
-      .replace(/(^|\b)(SESSDATA|bili_jct|DedeUserID|DedeUserID__ckMd5|access_key|refresh_token)=[^&\s;,#'"]+/gi, '$1$2=***')
+      .replace(/([?&;\s,](?:SESSDATA|bili_jct|DedeUserID|DedeUserID__ckMd5|sid|buvid3|buvid4|access_key|refresh_token|csrf|w_rid|token|sig|sign|key|secret|password|pass|auth|mid|cookieMid|uid|aiApiKey|asrApiKey|webDavPass)=)[^&\s;,#'"]+/gi, '$1***')
+      .replace(/(^|\b)(SESSDATA|bili_jct|DedeUserID|DedeUserID__ckMd5|access_key|refresh_token|mid|cookieMid|uid|aiApiKey|asrApiKey|webDavPass)=[^&\s;,#'"]+/gi, '$1$2=***')
+      .replace(/("(?:SESSDATA|bili_jct|DedeUserID|DedeUserID__ckMd5|sid|buvid3|buvid4|access_key|refresh_token|csrf|w_rid|token|sig|sign|key|secret|password|pass|auth|mid|cookieMid|uid|aiApiKey|asrApiKey|webDavPass)"\s*:\s*)(?:"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?)/gi, '$1"***"')
       .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer ***')
       .replace(/Basic\s+[A-Za-z0-9._~+/=-]+/gi, 'Basic ***')
       .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-***');

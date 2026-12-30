@@ -78,6 +78,20 @@ export function extractDynamicIdFromJumpUrl(rawUrl: string): string {
   return '';
 }
 
+function hasStrictBiliHost(rawUrl: string): boolean {
+  const m: RegExpExecArray | null = /^https?:\/\/([^\/?#]+)/i.exec(rawUrl.trim());
+  if (m === null || m[1] === undefined) {
+    return false;
+  }
+  const auth: string = m[1];
+  if (auth.indexOf('@') >= 0 || auth.indexOf('\\') >= 0) {
+    return false;
+  }
+  const colon: number = auth.indexOf(':');
+  const host: string = (colon >= 0 ? auth.substring(0, colon) : auth).toLowerCase();
+  return host === 'bilibili.com' || host.endsWith('.bilibili.com');
+}
+
 /** 判断 URL 是否为 B 站互动抽奖 / 预约抽奖 / 充电抽奖 H5 或原生 Scheme 链接 */
 export function isBiliLotteryH5Url(rawUrl: string): boolean {
   const clean: string = rawUrl.trim();
@@ -97,7 +111,8 @@ export function isBiliLotteryH5Url(rawUrl: string): boolean {
   if (/^bilibili:\/\/(?:upower_)?lottery(?:\/|$)/i.test(low)) {
     return true;
   }
-  if (low.indexOf('bilibili.com') < 0) {
+  const withScheme: string = /^https?:\/\//i.test(clean) ? clean : ('https://' + clean);
+  if (!hasStrictBiliHost(withScheme)) {
     return false;
   }
   return low.indexOf('/h5/lottery') >= 0 ||

@@ -157,7 +157,33 @@ export struct BiliWebPage {
     return 0;
   }
 
-  private syncBiliCookiesToWeb(): void {
+  private isTrustedBiliWebHost(rawUrl: string): boolean {
+    const clean: string = rawUrl.trim();
+    const m: RegExpExecArray | null = /^https?:\/\/([^\/?#]+)/i.exec(clean);
+    if (m === null || m[1] === undefined) {
+      return false;
+    }
+    const auth: string = m[1];
+    if (auth.indexOf('@') >= 0 || auth.indexOf('\\') >= 0) {
+      return false;
+    }
+    const colon: number = auth.indexOf(':');
+    const host: string = (colon >= 0 ? auth.substring(0, colon) : auth).toLowerCase();
+    return host === 'bilibili.com' || host.endsWith('.bilibili.com');
+  }
+
+  private clearWebCookiesOnly(): void {
+    try {
+      webview.WebCookieManager.clearAllCookiesSync(false);
+    } catch (_e) {
+    }
+  }
+
+  private syncBiliCookiesToWeb(targetUrl: string): void {
+    if (!this.isTrustedBiliWebHost(targetUrl)) {
+      this.clearWebCookiesOnly();
+      return;
+    }
     const hosts: string[] = [
       'https://www.bilibili.com',
       'https://api.bilibili.com',
@@ -170,17 +196,19 @@ export struct BiliWebPage {
       'https://pay.bilibili.com',
       'https://link.bilibili.com'
     ];
-    try {
-      webview.WebCookieManager.clearAllCookiesSync(false);
-    } catch (_e) {
-    }
+    this.clearWebCookiesOnly();
     const entries: HttpCookieEntry[] = BiliHttp.cookieEntries();
     for (let i = 0; i < entries.length; i++) {
       const entry: HttpCookieEntry = entries[i];
       if (entry.name === '' || entry.value === '') {
         continue;
       }
-      const cookieStr: string = entry.name + '=' + entry.value + '; Domain=.bilibili.com; Path=/; Secure';
+      // 会话凭证保留 HttpOnly 与 SameSite=Lax；bili_jct 等 CSRF 令牌需供 B 站官方 H5 脚本读取，保留 SameSite=Lax
+      const isHttpOnlySecret: boolean = entry.name === 'SESSDATA' || entry.name === 'DedeUserID__ckMd5';
+      const attrSuffix: string = isHttpOnlySecret
+        ? '; Domain=.bilibili.com; Path=/; Secure; HttpOnly; SameSite=Lax'
+        : '; Domain=.bilibili.com; Path=/; Secure; SameSite=Lax';
+      const cookieStr: string = entry.name + '=' + entry.value + attrSuffix;
       for (let j = 0; j < hosts.length; j++) {
         try {
           webview.WebCookieManager.configCookieSync(hosts[j], cookieStr, false, true);
@@ -233,9 +261,9 @@ export struct BiliWebPage {
     this.loadError = '';
     this.isLoading = true;
     this.loadProgress = 12;
-    this.syncBiliCookiesToWeb();
+    const target: string = this.currentUrl !== '' ? this.currentUrl : this.normalizeInitialUrl(this.param.url);
+    this.syncBiliCookiesToWeb(target);
     try {
-      const target: string = this.currentUrl !== '' ? this.currentUrl : this.normalizeInitialUrl(this.param.url);
       if (target !== '') {
         this.webCtrl.loadUrl(target);
       } else {
@@ -519,7 +547,8 @@ export struct BiliWebPage {
               .javaScriptAccess(true)
               .domStorageAccess(true)
               .onlineImageAccess(true)
-              .mixedMode(MixedMode.Compatible)
+              .fileAccess(false)
+              .mixedMode(MixedMode.None)
               .darkMode(this.themeDark ? WebDarkMode.On : WebDarkMode.Off)
               .forceDarkAccess(this.themeDark)
               .javaScriptProxy({
@@ -534,8 +563,8 @@ export struct BiliWebPage {
                   this.webCtrl.setCustomUserAgent(MOBILE_BILI_WEB_UA);
                 } catch (_uaErr) {
                 }
-                this.syncBiliCookiesToWeb();
                 const target: string = this.currentUrl !== '' ? this.currentUrl : this.normalizeInitialUrl(this.param.url);
+                this.syncBiliCookiesToWeb(target);
                 if (target !== '') {
                   try {
                     this.webCtrl.loadUrl(target);

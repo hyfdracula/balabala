@@ -107,6 +107,30 @@ function isMountRootSegment(seg: string): boolean {
   return lower === 'dav' || lower === 'webdav';
 }
 
+function isLocalWebDavHttpHost(hostRaw: string): boolean {
+  const host: string = hostRaw.trim().toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    return true;
+  }
+  return /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+function extractWebDavCandidateHost(rest: string): string {
+  const endIdx: number = rest.indexOf('/');
+  const authority: string = endIdx >= 0 ? rest.substring(0, endIdx) : rest;
+  if (authority.indexOf('@') >= 0 || authority.indexOf('\\') >= 0) {
+    return '';
+  }
+  if (authority.startsWith('[')) {
+    const closeIdx: number = authority.indexOf(']');
+    return closeIdx > 1 ? authority.substring(0, closeIdx + 1).toLowerCase() : '';
+  }
+  const colonIdx: number = authority.indexOf(':');
+  return (colonIdx >= 0 ? authority.substring(0, colonIdx) : authority).toLowerCase();
+}
+
 function parseBaseUrl(rawUrl: string): ParsedBaseUrl {
   const clean: string = rawUrl.trim();
   if (clean === '') {
@@ -129,6 +153,18 @@ function parseBaseUrl(rawUrl: string): ParsedBaseUrl {
   } else if (lower.startsWith('http://')) {
     scheme = 'http://';
     rest = clean.substring(7);
+    const httpHost: string = extractWebDavCandidateHost(rest);
+    if (!isLocalWebDavHttpHost(httpHost)) {
+      return {
+        ok: false,
+        isEmpty: false,
+        error: '公网 WebDAV 服务需使用 https:// 加密连接（仅本机/局域网地址允许 http://）',
+        scheme: '',
+        authority: '',
+        hostLower: '',
+        segments: []
+      };
+    }
   } else {
     return {
       ok: false,

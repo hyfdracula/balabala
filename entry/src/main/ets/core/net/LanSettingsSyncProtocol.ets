@@ -520,10 +520,8 @@ export function evaluateLanSyncHttpRequest(
       };
     }
 
-    const providedRaw: string = req.codeHeader !== ''
-      ? req.codeHeader
-      : extractQueryValue(req.query, 'code');
-    const provided: string = normalizeLanSyncCode(providedRaw);
+    // 配对码仅从 X-Sync-Code 请求头读取，拒绝明文出现在 URL 查询串中（#25 M1）
+    const provided: string = normalizeLanSyncCode(req.codeHeader);
     const expected: string = normalizeLanSyncCode(state.code);
 
     if (provided === '' || expected === '' || !constantTimeEquals(provided, expected)) {

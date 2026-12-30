@@ -285,6 +285,18 @@ function extractUrlHostLower(raw: string): string {
   return (colonIdx > 0 ? authority.substring(0, colonIdx) : authority).toLowerCase();
 }
 
+function isExactBiliHost(raw: string, requiredHost?: string): boolean {
+  const clean: string = raw.trim();
+  const host: string = extractUrlHostLower(/^https?:\/\//i.test(clean) ? clean : ('https://' + clean));
+  if (host === '') {
+    return false;
+  }
+  if (requiredHost !== undefined && requiredHost !== '') {
+    return host === requiredHost;
+  }
+  return host === 'bilibili.com' || host.endsWith('.bilibili.com');
+}
+
 function isBiliScopedTargetUrl(raw: string): boolean {
   const clean: string = raw.trim();
   if (/^(?:bilibili|bili|balabala):\/\//i.test(clean)) {
@@ -557,7 +569,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
       return out;
     }
   }
-  if (lowerBase.indexOf('bilibili://live') === 0 || lowerBase.indexOf('live.bilibili.com') >= 0) {
+  if (lowerBase.indexOf('bilibili://live') === 0 || isExactBiliHost(basePath, 'live.bilibili.com')) {
     const qRoom: number = parsePositiveInt(
       params['room_id'] !== undefined ? safeDecode(params['room_id'])
         : (params['roomid'] !== undefined ? safeDecode(params['roomid']) : undefined)
@@ -602,7 +614,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
       return out;
     }
   }
-  if (lowerBase.indexOf('bilibili.com/medialist/play') >= 0 && params['oid'] !== undefined) {
+  if (isExactBiliHost(basePath) && lowerBase.indexOf('/medialist/play') >= 0 && params['oid'] !== undefined) {
     const otypeRaw: string = params['otype'] !== undefined ? safeDecode(params['otype']).trim() : '';
     if (otypeRaw === '' || otypeRaw === '2') {
       const oidAid: number = parsePositiveInt(safeDecode(params['oid']));
@@ -642,7 +654,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
     out.articleId = cvMatch[1];
     return out;
   }
-  if (lowerBase.indexOf('bilibili.com/read/mobile') >= 0) {
+  if (isExactBiliHost(basePath) && lowerBase.indexOf('/read/mobile') >= 0) {
     const mobileCvId: number = parsePositiveInt(params['id'] !== undefined ? safeDecode(params['id']) : undefined);
     if (mobileCvId > 0) {
       const out: ParsedBiliLink = makeEmptyLink('article', clean);
@@ -690,7 +702,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   const upowerQaMatch: RegExpMatchArray | null =
     basePath.match(/(?:^|\/)(?:h5\/upower|charge\/h5)\/(qa-list|qa-detail|qa-publish|qa-set)(?:\/|$)/i) ??
     basePath.match(/member\.bilibili\.com\/mall\/upower-manage\/qa\/(list|detail)(?:\/|$)/i);
-  if (upowerQaMatch !== null && lowerBase.indexOf('bilibili.com') >= 0) {
+  if (upowerQaMatch !== null && isExactBiliHost(basePath)) {
     const qaMid: number = parsePositiveInt(
       params['mid'] !== undefined ? safeDecode(params['mid'])
         : (params['up_mid'] !== undefined ? safeDecode(params['up_mid']) : undefined)
@@ -705,7 +717,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
       normalizedUrl = 'https://' + normalizedUrl;
     }
     const qaKindPath: string = upowerQaMatch.length > 1 ? upowerQaMatch[1].toLowerCase() : '';
-    if (lowerBase.indexOf('member.bilibili.com/mall/upower-manage/qa') >= 0) {
+    if (isExactBiliHost(basePath, 'member.bilibili.com') && lowerBase.indexOf('/mall/upower-manage/qa') >= 0) {
       if (qaKindPath === 'detail' && safeQaId !== '') {
         normalizedUrl = 'https://www.bilibili.com/h5/upower/qa-detail?qa_id=' + safeQaId + '&navhide=1';
       } else if (qaMid > 0) {
@@ -720,7 +732,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   }
   const upowerPageMatch: RegExpMatchArray | null =
     basePath.match(/(?:^|\/)(?:h5\/upower|charge\/h5)\/(?:index|rights|detail)(?:\/|$)/i);
-  if (upowerPageMatch !== null && lowerBase.indexOf('bilibili.com') >= 0) {
+  if (upowerPageMatch !== null && isExactBiliHost(basePath)) {
     const upMid: number = parsePositiveInt(
       params['mid'] !== undefined ? safeDecode(params['mid'])
         : (params['up_mid'] !== undefined ? safeDecode(params['up_mid']) : undefined)
@@ -738,7 +750,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   }
 
   // 6.6 发现视频音乐详情页（music.bilibili.com/h5/music-detail?music_id=MA...）
-  if (lowerBase.indexOf('music.bilibili.com/h5/music-detail') >= 0) {
+  if (isExactBiliHost(basePath, 'music.bilibili.com') && lowerBase.indexOf('/h5/music-detail') >= 0) {
     let normalizedUrl: string = clean;
     if (/^http:\/\//i.test(normalizedUrl)) {
       normalizedUrl = 'https://' + normalizedUrl.substring(7);

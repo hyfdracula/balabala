@@ -76550,3 +76550,79 @@ describe('Suite 404: Privacy Consent Gate & Opt-in Telemetry (#25 H2) + SecretVa
   });
 });
 
+describe('Suite 405: Medium Security Hardening (#25 M1-M6)', () => {
+  it('enforces M1 header-only pairing code & fail-closed CSPRNG, M2 HTTPS-only public AI/WebDAV + no redirect', () => {
+    const now = 1_700_000_000_000;
+    const state = { code: '654321', expiresAt: now + 60_000, failedAttempts: 0, pullCount: 0, locked: false };
+    const meta = {
+      sessionId: 'sid1', deviceName: 'Dev', ip: '192.168.1.10', port: 51234,
+      code: '654321', hasEncryptedSecrets: false, settingCount: 1, createdAt: now, expiresAt: now + 60_000
+    };
+    const queryCodeReq = parseLanSyncHttpHead('GET /sync/pull?code=654321 HTTP/1.1\r\nHost: 192.168.1.10:51234');
+    const queryRes = evaluateLanSyncHttpRequest(queryCodeReq, state, meta, '{"ok":true}', now + 100);
+    assert.equal(queryRes.statusCode, 403, 'pairing code passed in URL query must be rejected');
+    assert.equal(queryRes.accepted, false);
+
+    const hdrReq = parseLanSyncHttpHead('GET /sync/pull HTTP/1.1\r\nHost: 192.168.1.10:51234\r\nX-Sync-Code: 654321');
+    const okRes = evaluateLanSyncHttpRequest(hdrReq, state, meta, '{"ok":true}', now + 200);
+    assert.equal(okRes.statusCode, 200);
+    assert.equal(okRes.accepted, true);
+
+    assert.equal(resolveWebDavPath('http://dav.example.com/dav/', 'Bala', 'a.json').ok, false, 'public plaintext WebDAV must be rejected');
+    assert.equal(resolveWebDavPath('http://192.168.1.50:5244/dav/', 'Bala', 'a.json').ok, true, 'LAN WebDAV http:// remains allowed');
+    assert.equal(resolveWebDavPath('http://127.0.0.1:8080/dav/', 'Bala', 'a.json').ok, true, 'loopback WebDAV http:// remains allowed');
+    assert.equal(resolveWebDavPath('https://dav.jianguoyun.com/dav/', 'Bala', 'a.json').ok, true);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const lanSrc = read('entry/src/main/ets/core/net/LanSettingsSyncService.ets');
+    const aiSrc = read('entry/src/main/ets/core/api/AiClientApi.ets');
+    const webDavSrc = read('entry/src/main/ets/core/net/WebDavClient.ets');
+    assert.equal(lanSrc.includes('Math.random()'), false, 'LanSettingsSyncService must not use Math.random fallback');
+    assert.equal(lanSrc.includes('/sync/pull?code='), false, 'LanSettingsSyncService must not send pairing code in URL');
+    assert.equal(aiSrc.includes('isAllowedAiEndpointUrl('), true);
+    assert.equal(webDavSrc.includes('autoRedirect: false'), true);
+  });
+
+  it('enforces M3 WebView Strict/HttpOnly, M4 strict Bilibili host parsing, M5 log redaction & opt-in, M6 LegalDocs accuracy', () => {
+    assert.equal(isBiliLotteryH5Url('https://t.bilibili.com/h5/lottery/result?business_id=123'), true);
+    assert.equal(isBiliLotteryH5Url('https://evil.example/bilibili.com/h5/lottery/result'), false, 'spoofed substring must be rejected');
+    assert.equal(isBiliLotteryH5Url('https://evil.example/x?u=t.bilibili.com/h5/lottery/result'), false);
+    assert.equal(parseBiliLink('https://evil.example/bilibili.com/h5/upower/qa-list?mid=1'), null, 'spoofed upower_qa must be rejected');
+    assert.equal(parseBiliLink('https://evil.example/bilibili.com/h5/upower/index?mid=1'), null, 'spoofed upower must be rejected');
+    assert.equal(parseBiliLink('https://evil.example/music.bilibili.com/h5/music-detail?music_id=MA1'), null, 'spoofed music_detail must be rejected');
+    assert.equal(parseBiliLink('https://www.bilibili.com/h5/upower/qa-list?mid=1234')?.kind, 'upower_qa');
+    assert.equal(parseBiliLink('https://music.bilibili.com/h5/music-detail?music_id=MA1234')?.kind, 'music_detail');
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const webSrc = read('entry/src/main/ets/feature/web/BiliWebPage.ets');
+    const diagSrc = read('entry/src/main/ets/common/DiagLog.ets');
+    const fbPageSrc = read('entry/src/main/ets/feature/settings/SettingsFeedbackPage.ets');
+    const fbClientSrc = read('entry/src/main/ets/core/api/FeedbackClient.ets');
+    const legalSrc = read('entry/src/main/ets/common/LegalDocs.ets');
+
+    assert.equal(webSrc.includes('mixedMode(MixedMode.None)'), true);
+    assert.equal(webSrc.includes('fileAccess(false)'), true);
+    assert.equal(webSrc.includes('HttpOnly; SameSite=Lax'), true);
+    assert.equal(webSrc.includes('isTrustedBiliWebHost('), true);
+
+    assert.equal(diagSrc.includes('cookieMid|uid|aiApiKey|asrApiKey|webDavPass'), true);
+    assert.equal(fbPageSrc.includes('autoAttachLog: boolean = false'), true);
+    assert.equal(fbClientSrc.includes('p.getSync(KEY_AUTO_LOG, false)'), true);
+
+    assert.equal(legalSrc.includes('com.balabala.harmony'), false, 'LegalDocs must use real bundle name com.balabala.app');
+    assert.equal(legalSrc.includes('com.balabala.app'), true);
+    assert.equal(legalSrc.includes('ACCESS_CAR_DISTRIBUTED_ENGINE'), true);
+    assert.equal(legalSrc.includes('dataTransfer'), true);
+    assert.equal(legalSrc.includes('Asset Store Kit'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['BiliWebPage.ets', webSrc],
+      ['DiagLog.ets', diagSrc],
+      ['LegalDocs.ets', legalSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+

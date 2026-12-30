@@ -326,9 +326,9 @@ export class FeedbackClient {
   static autoLogPref(): boolean {
     try {
       const p: preferences.Preferences | null = fbStore();
-      return p !== null ? (p.getSync(KEY_AUTO_LOG, true) as boolean) : true;
+      return p !== null ? (p.getSync(KEY_AUTO_LOG, false) as boolean) : false;
     } catch (_e) {
-      return true;
+      return false;
     }
   }
 

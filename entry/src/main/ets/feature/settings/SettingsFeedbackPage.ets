@@ -74,7 +74,7 @@ export struct SettingsFeedbackPage {
   @State private kind: string = 'bug';
   @State private bodyText: string = '';
   @State private contact: string = '';
-  @State private autoAttachLog: boolean = true;
+  @State private autoAttachLog: boolean = false;
   @State private envPreview: string = '';
   @State private logCount: number = 0;
   @State private hasLastCrash: boolean = false;

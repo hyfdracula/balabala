@@ -57,7 +57,7 @@ const SEND_CHUNK_BYTES: number = 65536;
 const CONN_IDLE_TIMEOUT_MS: number = 6000;
 const BEACON_INTERVAL_MS: number = 2500;
 
-function randomBytesOrFallback(len: number): Uint8Array {
+function generateSecureRandomBytes(len: number): Uint8Array | null {
   try {
     const rand: cryptoFramework.Random = cryptoFramework.createRandom();
     const blob: cryptoFramework.DataBlob = rand.generateRandomSync(len);
@@ -66,12 +66,7 @@ function randomBytesOrFallback(len: number): Uint8Array {
     }
   } catch (_e) {
   }
-  const out: Uint8Array = new Uint8Array(len);
-  const seed: number = Date.now() ^ Math.floor(Math.random() * 0x7fffffff);
-  for (let i = 0; i < len; i++) {
-    out[i] = ((seed >>> ((i % 4) * 8)) ^ Math.floor(Math.random() * 256)) & 0xff;
-  }
-  return out;
+  return null;
 }
 
 function resolveCurrentDeviceName(): string {
@@ -322,9 +317,18 @@ export class LanSettingsSyncService {
       return { ok: false, meta: null, syncUri: '', errorMsg: '获取本地监听端口失败，请重试' };
     }
 
+    const codeRand: Uint8Array | null = generateSecureRandomBytes(4);
+    const sidRand: Uint8Array | null = generateSecureRandomBytes(10);
+    if (codeRand === null || sidRand === null) {
+      try {
+        await srv.close();
+      } catch (_ceRand) {
+      }
+      return { ok: false, meta: null, syncUri: '', errorMsg: '系统安全随机源不可用，无法启动局域网同步' };
+    }
     const nowMs: number = Date.now();
-    const code: string = generateSixDigitCodeFromRandomBytes(randomBytesOrFallback(4));
-    const sessionId: string = generateSessionIdFromRandomBytes(randomBytesOrFallback(10));
+    const code: string = generateSixDigitCodeFromRandomBytes(codeRand);
+    const sessionId: string = generateSessionIdFromRandomBytes(sidRand);
     const devName: string = resolveCurrentDeviceName();
     const meta: LanSyncSessionMeta = {
       sessionId: sessionId,
@@ -493,9 +497,13 @@ export class LanSettingsSyncService {
     if (meta === null || state === null || LanSettingsSyncService.hostServer === null) {
       return { ok: false, meta: null, syncUri: '', errorMsg: '当前未开启局域网分享' };
     }
+    const codeRand: Uint8Array | null = generateSecureRandomBytes(4);
+    if (codeRand === null) {
+      return { ok: false, meta: null, syncUri: '', errorMsg: '系统安全随机源不可用，无法刷新配对码' };
+    }
     const gen: number = LanSettingsSyncService.hostGeneration;
     const nowMs: number = Date.now();
-    const newCode: string = generateSixDigitCodeFromRandomBytes(randomBytesOrFallback(4));
+    const newCode: string = generateSixDigitCodeFromRandomBytes(codeRand);
     meta.code = newCode;
     meta.expiresAt = nowMs + LAN_SYNC_SESSION_TTL_MS;
     state.code = newCode;
@@ -697,7 +705,7 @@ export class LanSettingsSyncService {
       return { ok: false, statusCode: 0, payloadJson: '', errorMsg: '请输入 6 位数字配对码' };
     }
 
-    const url: string = 'http://' + cleanHost + ':' + String(port) + '/sync/pull?code=' + cleanCode;
+    const url: string = 'http://' + cleanHost + ':' + String(port) + '/sync/pull';
     const headers: rcp.RequestHeaders = {
       'accept': 'application/json',
       'x-sync-code': cleanCode,

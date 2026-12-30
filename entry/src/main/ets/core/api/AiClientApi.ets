@@ -567,9 +567,33 @@ function isLegacyOrFallbackPlaceholder(m: AiChatMessage): boolean {
   return c === '' || c === '（模型仅输出了思考过程，未返回正文）';
 }
 
+function isLocalPlaintextHttpHost(hostRaw: string): boolean {
+  const host: string = hostRaw.trim().toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    return true;
+  }
+  return /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+function isAllowedAiEndpointUrl(url: string): boolean {
+  const lower: string = url.trim().toLowerCase();
+  if (lower.startsWith('https://')) {
+    return true;
+  }
+  if (lower.startsWith('http://')) {
+    const m: RegExpExecArray | null = /^http:\/\/([^\/:?#]+)/i.exec(url.trim());
+    if (m !== null && m[1] !== undefined) {
+      return isLocalPlaintextHttpHost(m[1]);
+    }
+  }
+  return false;
+}
+
 function normalizeEndpoint(base: string, suffix: string): string {
   const clean: string = base.trim().replace(/\/+$/, '');
-  if (clean === '') {
+  if (clean === '' || !isAllowedAiEndpointUrl(clean)) {
     return '';
   }
   if (clean.endsWith(suffix)) {
