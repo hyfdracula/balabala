@@ -2852,6 +2852,7 @@ export struct PlayerPage {
         this.avCtrl.pause();
       }
       this.isPlaying = false;
+      this.isBuffering = false;
       this.pipDmCtrl.setPlaying(false);
       this.playStartPending = false;
       this.controlsVisible = true;

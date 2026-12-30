@@ -4976,7 +4976,9 @@ describe('11. PlayerWatchRules @Watch-driven decision invariants', () => {
     };
     assert.equal(playerShouldKeepScreenOn(ks), true);
     assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: false }), false);
-    assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: false, isFullscreen: true }), true);
+    assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: false, isFullscreen: true }), false,
+      'fullscreen paused (manual or sleep timer) must release screen-on so the display can turn off');
+    assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: false, isBuffering: true, isFullscreen: true }), true);
     assert.equal(playerShouldKeepScreenOn({ ...ks, audioOnlyMode: true }), false);
     assert.equal(playerShouldKeepScreenOn({ ...ks, playError: 'network' }), false);
     assert.equal(playerShouldKeepScreenOn({ ...ks, appBackgrounded: true }), false);
@@ -21003,6 +21005,7 @@ describe('Suite 98: Keep-Screen-On Hardening, Coalescing Race Fix & Cross-Player
     assert.equal(playerShouldKeepScreenOn(baseVod), true);
     assert.equal(playerShouldKeepScreenOn({ ...baseVod, keepScreenOnEnabled: false }), false);
     assert.equal(playerShouldKeepScreenOn({ ...baseVod, keepScreenOnEnabled: false, isFullscreen: true }), false);
+    assert.equal(playerShouldKeepScreenOn({ ...baseVod, isPlaying: false, isFullscreen: true }), false);
 
     const baseLive = {
       keepScreenOnEnabled: true,
@@ -21018,7 +21021,8 @@ describe('Suite 98: Keep-Screen-On Hardening, Coalescing Race Fix & Cross-Player
     assert.equal(liveShouldKeepScreenOn({ ...baseLive, keepScreenOnEnabled: false }), false);
     assert.equal(liveShouldKeepScreenOn({ ...baseLive, audioOnlyMode: true }), false, 'audio-only live must release screen-on');
     assert.equal(liveShouldKeepScreenOn({ ...baseLive, appBackgrounded: true }), false);
-    assert.equal(liveShouldKeepScreenOn({ ...baseLive, isPlaying: false, isFullscreen: true }), true);
+    assert.equal(liveShouldKeepScreenOn({ ...baseLive, isPlaying: false, isFullscreen: true }), false);
+    assert.equal(liveShouldKeepScreenOn({ ...baseLive, isPlaying: false, isBuffering: true, isFullscreen: true }), true);
 
     const baseStory = {
       keepScreenOnEnabled: true,
