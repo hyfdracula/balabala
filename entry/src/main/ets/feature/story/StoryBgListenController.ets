@@ -10,6 +10,7 @@ import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { AudioHandoffOptions, AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
+import { NetUtil } from '../../core/net/NetUtil';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
@@ -108,7 +109,8 @@ export class StoryBgListenController {
       holdOrError: this.host.getPlayError() !== '',
       hasMediaSource: hasMedia,
       hasSeparateAudioStream: hasDashAudio,
-      wasPlaying: wasPlaying
+      wasPlaying: wasPlaying,
+      cellularBackgroundAudioSwitch: NetUtil.isCellular()
     });
     if (action === 'none') {
       return;

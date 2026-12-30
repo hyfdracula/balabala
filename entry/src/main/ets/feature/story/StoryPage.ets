@@ -2091,7 +2091,7 @@ export struct StoryPage {
   private scheduleNextPreload(idx: number, seq: number): void {
     this.clearPendingNextPrefetch();
     this.preloadWindowOpen = false;
-    if (!this.pageActive || this.shouldSkipNextPreload()) {
+    if (!this.pageActive || this.appBackgrounded || AvPlayerController.isAppInBackground() || this.shouldSkipNextPreload()) {
       return;
     }
     const runPreload = (): void => {
@@ -2122,7 +2122,7 @@ export struct StoryPage {
 
   /** 一级预加载：为 idx+1 预热 playurl + 首段 RAM，并驱动其独立 AVPlayer 提前进入 prepared 状态 */
   private preloadNextSlide(idx: number): void {
-    if (!this.pageActive || this.shouldSkipNextPreload()) {
+    if (!this.pageActive || this.appBackgrounded || AvPlayerController.isAppInBackground() || this.shouldSkipNextPreload()) {
       return;
     }
     const nextIdx: number = idx + 1;
@@ -2398,7 +2398,7 @@ export struct StoryPage {
           cfg.autoPlayNext,
           cfg.portraitFsNoAutoNextRelated
         );
-        const action: StoryOnCompletedDecision = storyDecideOnCompleted(
+        const rawAction: StoryOnCompletedDecision = storyDecideOnCompleted(
           this.currentIndex,
           this.items.length,
           cfg.storyCompleteMode,
@@ -2407,6 +2407,9 @@ export struct StoryPage {
           commentReadingBlocked,
           cfg.portraitFsNoAutoNextRelated
         );
+        const backgroundNoAudioListen: boolean = (this.appBackgrounded || AvPlayerController.isAppInBackground()) &&
+          NetUtil.isCellular() && !this.bgListenCtrl.isSystemBgActive();
+        const action: StoryOnCompletedDecision = backgroundNoAudioListen ? 'pause' : rawAction;
         if (action === 'pause') {
           this.pendingAutoAdvanceOnAppend = false;
           if (slot !== undefined) {
@@ -2421,7 +2424,7 @@ export struct StoryPage {
           }
           this.isPlaying = false;
           this.isBuffering = false;
-          if (commentReadingBlocked && effWithoutComments === 'next') {
+          if (!backgroundNoAudioListen && commentReadingBlocked && effWithoutComments === 'next') {
             Toast.playerInfo('阅读评论中，已暂缓自动连播');
           }
           return;
@@ -3623,9 +3626,12 @@ export struct StoryPage {
     slot: StoryPlayerSlot,
     autoPlay: boolean,
     forceFresh: boolean,
-    resumeMs: number = 0
+    resumeMs: number = 0,
+    audioOnly: boolean = false
   ): Promise<void> {
-    if (!this.pageActive || this.effectiveSlotSurfaceId(slot) === '' || this.slots.get(slot.itemId) !== slot) {
+    const slotSurfaceId: string = this.effectiveSlotSurfaceId(slot);
+    if (!this.pageActive || (slotSurfaceId === '' && (!audioOnly || !slot.ctrl.hasNativePlayer())) ||
+      this.slots.get(slot.itemId) !== slot) {
       return;
     }
     const item: VideoCardItem | null = (slot.idx >= 0 && slot.idx < this.items.length && this.items[slot.idx].id === slot.itemId)
@@ -3643,7 +3649,9 @@ export struct StoryPage {
     slot.errorMsg = '';
     slot.currentMs = resumeMs;
     slot.ctrl.abortCurrentLoad();
-    void slot.ctrl.init(this.effectiveSlotSurfaceId(slot));
+    if (slotSurfaceId !== '') {
+      void slot.ctrl.init(slotSurfaceId);
+    }
 
     const cfg: AppSettings = PrefsStore.settings();
     const storyQn: number = this.resolveStoryQuality();
@@ -3885,7 +3893,7 @@ export struct StoryPage {
         directMp4,
         resumeMs,
         shouldPlayNow,
-        false,
+        audioOnly,
         false,
         storyQn > 32,
         mp4FallbackResolver,
@@ -3909,7 +3917,7 @@ export struct StoryPage {
         if (this.activeSlotId === slot.itemId) {
           this.activeQuality = slot.currentQuality;
         }
-        await slot.ctrl.loadDirectUrl(fbMp4, resumeMs, playAfterFb, forceFresh);
+        await slot.ctrl.loadDirectUrl(fbMp4, resumeMs, playAfterFb, forceFresh, audioOnly);
       } else {
         slot.loadState = 'error';
         slot.errorMsg = '未能解析到可播放地址';
@@ -4231,6 +4239,7 @@ export struct StoryPage {
       void this.loadMoreFeed(this.storyEntrySeedAid, this.storyEntrySeedBvid, false);
     }
 
+    const forceAudioOnly: boolean = this.bgListenCtrl.isSystemBgActive();
     if (existingSlot === undefined || this.effectiveSlotSurfaceId(existingSlot) === '') {
       this.syncActiveVrUiFromSlot(existingSlot ?? null);
       this.firstFrameReady = false;
@@ -4250,9 +4259,10 @@ export struct StoryPage {
       this.activeQuality = 0;
       this.activeAcceptQualities = [];
       const bv: string = this.resolveItemBvid(targetItem);
-      if (forceFresh && bv !== '') {
+      if (forceFresh && bv !== '' && !forceAudioOnly) {
         PlayPreloadCache.invalidateVideo(bv, targetItem.cid);
-      } else if (!forceFresh && bv !== '') {
+      } else if (!forceFresh && bv !== '' && !forceAudioOnly &&
+        !this.appBackgrounded && !AvPlayerController.isAppInBackground()) {
         PlayPreloadCache.warmVideo(bv, targetItem.cid, this.resolveStoryQuality(), false, true);
       }
       return;
@@ -4286,7 +4296,8 @@ export struct StoryPage {
     const storyQn: number = this.resolveStoryQuality();
 
     // 路径 1：命中后台已 prepared 或刚划过的 paused 槽位 -> 0ms 直接 play() 秒播
-    if (!forceFresh &&
+    if (!forceAudioOnly &&
+      !forceFresh &&
       existingSlot.loadState !== 'error' &&
       (nativeSt === 'prepared' || nativeSt === 'paused' || nativeSt === 'completed' || nativeSt === 'playing')) {
       existingSlot.wantPlay = true;
@@ -4318,7 +4329,7 @@ export struct StoryPage {
     }
 
     // 路径 2：命中正在后台预加载中的槽位 -> 原地晋升自动起播，不打断已在途的 playurl/prepare
-    if (!forceFresh && existingSlot.loadState === 'loading') {
+    if (!forceAudioOnly && !forceFresh && existingSlot.loadState === 'loading') {
       existingSlot.wantPlay = true;
       this.currentMs = 0;
       this.firstFrameReady = false;
@@ -4345,7 +4356,7 @@ export struct StoryPage {
       this.pendingInitialResumeItemId = '';
     }
     this.currentMs = initResumeMs;
-    void this.loadSlotMedia(existingSlot, true, forceFresh, initResumeMs);
+    void this.loadSlotMedia(existingSlot, true, forceFresh, initResumeMs, forceAudioOnly);
     this.scheduleNextPreload(idx, seq);
   }
 

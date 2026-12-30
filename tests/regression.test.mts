@@ -1147,7 +1147,8 @@ import {
   shouldExtendMidStallGraceForProxy,
   shouldPenalizeCdnOnProxyError,
   shouldProactivelyPumpVideoReadAheadOnSpeedChange,
-  shouldPromoteRollingForegroundSession
+  shouldPromoteRollingForegroundSession,
+  shouldSkipSpeculativePreload
 } from '../entry/src/main/ets/core/player/DashStreamCachePolicy.ets';
 import {
   clampSearchHotLimit,
@@ -2652,10 +2653,13 @@ import {
   resolvePlayerHeroPopChoreography,
   resolvePlayerHeroPopSnapFit,
   resolvePlayerHeroPushChoreography,
+  resolvePlayerInfoPanelRevealFadeMs,
+  resolvePlayerStageCoverFadeMs,
   resolvePlayerStageCoverSrc,
   shouldDeferAvPlayerCreateOnHeroPush,
   shouldDeferPlayerPopSideEffects,
   shouldDeferPlayerScopeEntryDuringHeroPush,
+  shouldCrossfadePlayerStageCover,
   shouldHeroFlyerForceContain,
   shouldHoldDefaultStageForManualCover,
   shouldRenderStagePopSnapOverlay,
@@ -3316,6 +3320,7 @@ import {
   isActiveDanmakuPinned,
   PICKED_DANMAKU_ANCHOR_GAP,
   PICKED_DANMAKU_CARET_HEIGHT,
+  shouldFreezeDanmakuDuringBuffering,
   shouldRunDanmakuDisplaySync,
   stepDanmakuMotion
 } from '../entry/src/main/ets/core/danmaku/DanmakuPinRules.ets';
@@ -82423,6 +82428,460 @@ describe('Suite 434: Cross-Issue Synthesis & Sibling Reconciliation (#824 / #826
       'entry/src/main/ets/feature/story/StoryMoreSheet.ets',
       'entry/src/main/ets/feature/story/StoryPage.ets',
       'entry/src/main/ets/pages/Index.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+
+
+
+
+// ============================================================================
+// Suite 437: Playback Entry/Exit Fade Continuity & Anti-Flash Governance (#847)
+// ============================================================================
+describe('Suite 437: Playback Entry/Exit Fade Continuity & Anti-Flash Governance (#847)', () => {
+  it('gates first-frame stage cover crossfade and derives monotonic fade timings across motion speeds', () => {
+    assert.equal(shouldCrossfadePlayerStageCover(true, false, false, false, false, true), true);
+    assert.equal(shouldCrossfadePlayerStageCover(false, false, false, false, false, true), false);
+    assert.equal(shouldCrossfadePlayerStageCover(true, true, false, false, false, true), false);
+    assert.equal(shouldCrossfadePlayerStageCover(true, false, true, false, false, true), false);
+    assert.equal(shouldCrossfadePlayerStageCover(true, false, false, true, false, true), false);
+    assert.equal(shouldCrossfadePlayerStageCover(true, false, false, false, true, true), false);
+    assert.equal(shouldCrossfadePlayerStageCover(true, false, false, false, false, false), false);
+
+    const coverFast = resolvePlayerStageCoverFadeMs(PAGE_SPEED_FAST, false);
+    const coverBalanced = resolvePlayerStageCoverFadeMs(PAGE_SPEED_BALANCED, false);
+    const coverElegant = resolvePlayerStageCoverFadeMs(PAGE_SPEED_ELEGANT, false);
+    assert.ok(coverFast >= 100 && coverFast < coverBalanced && coverBalanced < coverElegant && coverElegant <= 280);
+    assert.equal(resolvePlayerStageCoverFadeMs(PAGE_SPEED_BALANCED, true), 0);
+    assert.equal(resolvePlayerStageCoverFadeMs(PAGE_SPEED_FAST, true), 0);
+
+    const infoFast = resolvePlayerInfoPanelRevealFadeMs(PAGE_SPEED_FAST, false);
+    const infoBalanced = resolvePlayerInfoPanelRevealFadeMs(PAGE_SPEED_BALANCED, false);
+    const infoElegant = resolvePlayerInfoPanelRevealFadeMs(PAGE_SPEED_ELEGANT, false);
+    assert.ok(infoFast >= 110 && infoFast < infoBalanced && infoBalanced < infoElegant && infoElegant <= 300);
+    assert.equal(resolvePlayerInfoPanelRevealFadeMs(PAGE_SPEED_BALANCED, true), 0);
+    assert.equal(resolvePlayerInfoPanelRevealFadeMs(PAGE_SPEED_FAST, true), 0);
+  });
+
+  it('wires #847 first-frame cover crossfade, staged info reveal and overlay choreography with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = read('entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+
+    assert.equal(policySrc.includes('export function shouldCrossfadePlayerStageCover('), true);
+    assert.equal(policySrc.includes('export function resolvePlayerStageCoverFadeMs('), true);
+    assert.equal(policySrc.includes('export function resolvePlayerInfoPanelRevealFadeMs('), true);
+
+    assert.equal(playerSrc.includes("@State @Watch('onFirstFrameReadyChange') private firstFrameReady: boolean = false;"), true);
+    assert.equal(playerSrc.includes('private stageFirstFrameFadeActive: boolean = false;'), true);
+    assert.equal(playerSrc.includes('private stageFirstFrameFadeOpacity: number = 1;'), true);
+    assert.equal(playerSrc.includes('private infoPanelRevealOpacity: number = 1;'), true);
+    assert.equal(playerSrc.includes('private startStageFirstFrameFade(): void {'), true);
+    assert.equal(playerSrc.includes('private resetStageFirstFrameFade(): void {'), true);
+    assert.equal(playerSrc.includes('private beginInfoPanelReveal(): void {'), true);
+    assert.equal(playerSrc.includes('shouldCrossfadePlayerStageCover('), true);
+    assert.equal(playerSrc.includes('resolvePlayerStageCoverFadeMs(this.animationSpeed, reduceMotion)'), true);
+    assert.equal(playerSrc.includes('resolvePlayerInfoPanelRevealFadeMs('), true);
+    assert.equal(playerSrc.includes("this.sessionScope.schedulePage('stage.coverFade'"), true);
+    assert.equal(playerSrc.includes("this.sessionScope.schedulePage('infoPanel.reveal'"), true);
+    assert.equal(/this\.detail = detail;\r?\n\s+this\.beginInfoPanelReveal\(\);/.test(playerSrc), true);
+    assert.equal(playerSrc.includes('this.infoPanelRevealOpacity = 0;'), true);
+    assert.equal(playerSrc.includes('this.stageFirstFrameFadeActive && !this.audioOnlyMode && !this.heroPopFrozen'), true);
+    assert.equal(
+      playerSrc.split('.opacity(this.switchPanelOpacity * this.panelFsOpacity * this.infoPanelRevealOpacity)').length - 1,
+      2,
+      'both panel render branches must consume infoPanelRevealOpacity'
+    );
+    assert.equal(playerSrc.includes('duration: choreo.overlayRevealDurMs,'), true);
+    assert.equal(playerSrc.includes('delay: choreo.overlayRevealDelayMs,'), true);
+    assert.equal(playerSrc.includes('duration: choreo.overlayExitDurMs,'), true);
+    assert.equal(/this\.heroOverlayOpacity = 1;\r?\n\s+\}\);/.test(playerSrc), true);
+    assert.equal(/this\.heroOverlayOpacity = 0;\r?\n\s+\}\);/.test(playerSrc), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false, 'PlayerHeroTransitionPolicy.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(playerSrc), false, 'PlayerPage.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 435: VOD buffering freezes DanmakuOverlay timeline (#837)
+// ============================================================================
+describe('Suite 435: VOD buffering freezes DanmakuOverlay timeline (#837)', () => {
+  it('freezes only VOD danmaku while buffering and keeps live danmaku streaming', () => {
+    assert.equal(shouldFreezeDanmakuDuringBuffering(false, true), true);
+    assert.equal(shouldFreezeDanmakuDuringBuffering(false, false), false);
+    assert.equal(shouldFreezeDanmakuDuringBuffering(true, true), false);
+    assert.equal(shouldFreezeDanmakuDuringBuffering(true, false), false);
+    // The overlay pause gate halts DisplaySync and retains the last canvas frame during buffering.
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, true, false, 120, 0, 5, true), false);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, false, 120, 0, 5, true), true);
+  });
+
+  it('wires buffering freeze into PlayerPage, InAppPip and System PiP DanmakuOverlay hosts', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+    const sysPipSrc = read('entry/src/main/ets/core/danmaku/SystemPipDanmakuController.ets');
+    const dmSrc = read('entry/src/main/ets/core/danmaku/DanmakuOverlay.ets');
+
+    const playerOverlayIdx = playerSrc.indexOf('DanmakuOverlay({');
+    assert.ok(playerOverlayIdx > 0, 'PlayerPage must mount DanmakuOverlay');
+    const playerOverlayBlock = playerSrc.slice(playerOverlayIdx, playerOverlayIdx + 1200);
+    assert.equal(playerOverlayBlock.includes('pausedForTransition:') && playerOverlayBlock.includes('|| this.isBuffering'), true,
+      'PlayerPage DanmakuOverlay must freeze during AVPlayer buffering');
+    assert.equal(playerSrc.includes('this.pipDmCtrl.setBuffering(this.isBuffering)'), true,
+      'PlayerPage must sync buffering state to System PiP danmaku');
+    const playerPipCfgIdx = playerSrc.indexOf('this.pipDmCtrl.configure(');
+    assert.ok(playerPipCfgIdx > 0, 'PlayerPage must configure System PiP danmaku');
+    const playerPipCfgBlock = playerSrc.slice(playerPipCfgIdx, playerPipCfgIdx + 260);
+    assert.equal(playerPipCfgBlock.includes('this.isBuffering'), true,
+      'PlayerPage System PiP danmaku configure must receive isBuffering');
+
+    const pipOverlayIdx = pipSrc.indexOf('DanmakuOverlay({');
+    assert.ok(pipOverlayIdx > 0, 'InAppPip must mount DanmakuOverlay');
+    const pipOverlayBlock = pipSrc.slice(pipOverlayIdx, pipOverlayIdx + 900);
+    assert.equal(pipOverlayBlock.includes('shouldFreezeDanmakuDuringBuffering(this.payload.isLive === true, this.isBuffering)'), true,
+      'InAppPip DanmakuOverlay must freeze VOD buffering');
+    assert.equal(pipSrc.includes('this.pipDmCtrl.configure(isLive, enabled, this.isPlaying, this.dmPrefs, this.isBuffering)'), true,
+      'InAppPip System PiP danmaku configure must receive isBuffering');
+    assert.equal(pipSrc.includes('this.pipDmCtrl.setBuffering(this.isBuffering)'), true,
+      'InAppPip must sync buffering state to System PiP danmaku');
+
+    assert.equal(sysPipSrc.includes('pausedForTransition: shouldFreezeDanmakuDuringBuffering(params.isLive, params.buffering)'), true,
+      'System PiP DanmakuOverlay must freeze VOD buffering');
+    assert.equal(sysPipSrc.includes('setBuffering(buffering: boolean)'), true,
+      'SystemPipDanmakuController must expose setBuffering');
+    assert.equal(sysPipSrc.includes('this.isBuffering = buffering;'), true);
+    assert.equal(dmSrc.includes('if (this.pausedForTransition)') && dmSrc.includes('this.lastFrameNs = 0;'), true,
+      'DanmakuOverlay must halt frame loop on pause and clear frame timestamp for clean resume');
+  });
+});
+
+
+// ============================================================================
+// Suite 436: Cellular Background Data Guard & Auto-Next/Preload Cut-off (#846)
+// ============================================================================
+describe('Suite 436: Cellular Background Data Guard & Auto-Next/Preload Cut-off (#846)', () => {
+  it('switches VOD playback to pure audio on cellular background even without autoBgListenOnLeave while preserving all old guards', () => {
+    const base = {
+      autoBgListenOnLeave: false,
+      bgPlayEnabled: true,
+      isLive: false,
+      alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false,
+      pipActiveOrArmed: false,
+      remoteCastActive: false,
+      pageDisposedOrPopped: false,
+      holdOrError: false,
+      hasMediaSource: true,
+      hasSeparateAudioStream: true,
+      wasPlaying: true,
+      cellularBackgroundAudioSwitch: true
+    };
+    assert.equal(playerResolveAutoBgListenOnSystemBg(base), 'switch_audio_playing');
+    // Explicit background-listen mode off + WiFi/no cellular guard => old behavior untouched
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, cellularBackgroundAudioSwitch: false }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, cellularBackgroundAudioSwitch: undefined }), 'none');
+    // Paused, no separate audio, live, PiP, cast, manual audio-only and active bg-listen all untouched
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, wasPlaying: false }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, hasSeparateAudioStream: false }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, isLive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, pipActiveOrArmed: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, remoteCastActive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, alreadyAudioOnly: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, autoBgListenSystemBgActive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, holdOrError: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, hasMediaSource: false }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false }), 'none');
+    // Explicit background-listen feature continues to work as before (including durl keep_audio)
+    const legacy = { ...base, cellularBackgroundAudioSwitch: false, autoBgListenOnLeave: true };
+    assert.equal(playerResolveAutoBgListenOnSystemBg(legacy), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...legacy, hasSeparateAudioStream: false }), 'keep_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...legacy, bgPlayEnabled: false }), 'suspend_audio_paused');
+  });
+
+  it('blocks background video-only auto-next but keeps PiP and explicit background audio listening auto-next', () => {
+    const base = {
+      playLoopMode: 'list',
+      autoPlayNext: true,
+      pauseAutoNextOnComments: true,
+      inBackgroundOrPip: true,
+      isReadingComments: false,
+      hasCandidate: true,
+      candidateKind: 'related' as const,
+      isRandomRelated: false
+    };
+    assert.equal(resolvePlayerCompleteAutoNext(base).action, 'immediate');
+    assert.equal(resolvePlayerCompleteAutoNext({ ...base, backgroundVideoNoAudioListen: true }).action, 'none');
+    assert.equal(resolvePlayerCompleteAutoNext({ ...base, backgroundVideoNoAudioListen: false }).action, 'immediate');
+    // PiP with visible video passes false and still auto-continues
+    assert.equal(resolvePlayerCompleteAutoNext({
+      ...base,
+      candidateKind: 'season',
+      backgroundVideoNoAudioListen: false
+    }).action, 'immediate');
+    // Foreground restore while background audio-only switch is still starting still resumes playback
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      streamWasSwitchedToAudio: true,
+      bgPlayEnabled: true,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: false,
+      userPausedInBg: false,
+      completedInBg: false,
+      hasMediaSource: true
+    }), {
+      shouldRestoreVideo: true,
+      rebuildVideoStream: true,
+      wantAutoPlay: true
+    });
+  });
+
+  it('skips speculative touch/story preload by default on cellular and under data-saver, while keeping WiFi default preload', () => {
+    assert.equal(shouldSkipSpeculativePreload({
+      isCellular: true, dataSaverReadMode: false, cellularWarn: false
+    }), true);
+    assert.equal(shouldSkipSpeculativePreload({
+      isCellular: false, dataSaverReadMode: false, cellularWarn: false
+    }), false);
+    assert.equal(shouldSkipSpeculativePreload({
+      isCellular: false, dataSaverReadMode: true, cellularWarn: false
+    }), true);
+    assert.equal(shouldSkipSpeculativePreload({
+      isCellular: false, dataSaverReadMode: false, cellularWarn: true
+    }), true);
+  });
+
+  it('wires cellular background audio switch, background auto-next cutoff and Story audio-only background slide loading', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const storyBgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryBgListenController.ets'), 'utf8');
+    const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlayPreloadCache.ets'), 'utf8');
+    const storyHelperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySlideAndHelpers.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('cellularBackgroundAudioSwitch: NetUtil.isCellular()'), true);
+    assert.equal(playerSrc.includes('backgroundVideoNoAudioListen: backgroundVideoNoAudioListen'), true);
+    assert.equal(storyBgSrc.includes('cellularBackgroundAudioSwitch: NetUtil.isCellular()'), true);
+    assert.equal(storySrc.includes('audioOnly: boolean = false'), true);
+    assert.equal(storySrc.includes('this.loadSlotMedia(existingSlot, true, forceFresh, initResumeMs, forceAudioOnly)'), true);
+    assert.equal(storySrc.includes('const backgroundNoAudioListen: boolean = (this.appBackgrounded || AvPlayerController.isAppInBackground())'), true);
+    assert.equal(preloadSrc.includes('shouldSkipSpeculativePreload('), true);
+    assert.equal(storyHelperSrc.includes('shouldSkipSpeculativePreload('), true);
+  });
+});
+
+// ============================================================================
+// Suite 438: Cross-Issue Synthesis & Sibling Reconciliation (#837 / #846 / #847)
+// ============================================================================
+describe('Suite 438: Cross-Issue Synthesis & Sibling Reconciliation (#837 / #846 / #847)', () => {
+  it('coalesces buffering freeze, cellular data guard and anti-flash transitions in PlayerPage without regressing prior contracts', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+
+    // #837 buffering freeze shares the existing keep-screen watcher and does not drop #824/#826/#832 behavior.
+    const keepIdx = playerSrc.indexOf('private onKeepScreenOnDepChange(): void {');
+    assert.ok(keepIdx > 0);
+    const keepBlock = playerSrc.slice(keepIdx, keepIdx + 220);
+    assert.equal(keepBlock.includes('this.syncKeepScreenOnState(false);'), true);
+    assert.equal(keepBlock.includes('this.pipDmCtrl.setBuffering(this.isBuffering);'), true);
+    const dmIdx = playerSrc.indexOf('DanmakuOverlay({');
+    assert.ok(dmIdx > 0);
+    const dmBlock = playerSrc.slice(dmIdx, dmIdx + 1500);
+    assert.equal(dmBlock.includes('isLive: false'), true);
+    assert.equal(dmBlock.includes('|| this.isBuffering'), true);
+    assert.equal(dmBlock.includes('this.heroActive'), true);
+    assert.equal(dmBlock.includes('this.popCommitted'), true);
+    const pipDmCfgIdx = playerSrc.indexOf('this.pipDmCtrl.configure(');
+    assert.ok(pipDmCfgIdx > 0);
+    assert.equal(playerSrc.slice(pipDmCfgIdx, pipDmCfgIdx + 260).includes('this.isBuffering'), true);
+
+    // #846 background data guard consumes cellular status while preserving #831 manual-start/background-audio fields.
+    assert.equal(playerSrc.includes('backgroundVideoNoAudioListen: backgroundVideoNoAudioListen'), true);
+    const bgGuardIdx = playerSrc.indexOf('const backgroundVideoNoAudioListen: boolean =');
+    assert.ok(bgGuardIdx > 0);
+    const bgGuardBlock = playerSrc.slice(bgGuardIdx, bgGuardIdx + 360);
+    assert.equal(bgGuardBlock.includes('NetUtil.isCellular()'), true);
+    assert.equal(bgGuardBlock.includes('!pipShowingComp'), true);
+    assert.equal(bgGuardBlock.includes('!this.audioOnlyMode'), true);
+    assert.equal(bgGuardBlock.includes('this.activeLocalFilePath === \'\''), true);
+    const sysBgIdx = playerSrc.indexOf('playerResolveAutoBgListenOnSystemBg({');
+    assert.ok(sysBgIdx > 0);
+    const sysBgBlock = playerSrc.slice(sysBgIdx, sysBgIdx + 1200);
+    assert.equal(sysBgBlock.includes('cellularBackgroundAudioSwitch: NetUtil.isCellular()'), true);
+    assert.equal(sysBgBlock.includes('awaitingManualStart: this.awaitingManualStart'), true);
+    assert.equal(sysBgBlock.includes('externalAudioPlaying: AudioPlayerManager.shared().isActivelyPlaying()'), true);
+
+    // #847 transition fade preserves #837/#846 fields and #779 playerShowCover + flyer/hero exclusions.
+    assert.equal(playerSrc.includes("@State @Watch('onFirstFrameReadyChange') private firstFrameReady: boolean = false;"), true);
+    assert.equal(playerSrc.includes('private stageFirstFrameFadeActive: boolean = false;'), true);
+    assert.equal(playerSrc.includes('private infoPanelRevealOpacity: number = 1;'), true);
+    assert.equal(playerSrc.includes('this.stageFirstFrameFadeActive && !this.audioOnlyMode && !this.heroPopFrozen'), true);
+    const crossfadeIdx = playerSrc.indexOf('this.stageFirstFrameFadeActive && !this.audioOnlyMode && !this.heroPopFrozen');
+    const crossfadeBlock = playerSrc.slice(crossfadeIdx, crossfadeIdx + 420);
+    assert.equal(crossfadeBlock.includes('this.playerShowCover'), true);
+    assert.equal(crossfadeBlock.includes('!this.shouldHideStageCoverForFlyer()'), true);
+    const startFadeIdx = playerSrc.indexOf('private startStageFirstFrameFade(): void {');
+    assert.ok(startFadeIdx > 0);
+    const startFadeBlock = playerSrc.slice(startFadeIdx, startFadeIdx + 520);
+    assert.equal(startFadeBlock.includes('this.playerShowCover'), true);
+    assert.equal(startFadeBlock.includes('this.shouldHideStageCoverForFlyer()'), true);
+    assert.equal(startFadeBlock.includes('shouldCrossfadePlayerStageCover('), true);
+    assert.equal(
+      playerSrc.split('.opacity(this.switchPanelOpacity * this.panelFsOpacity * this.infoPanelRevealOpacity)').length - 1,
+      2
+    );
+    assert.equal(/this\.syncKeepScreenOnState\(false\);\r?\n\s+this\.pipDmCtrl\.setBuffering\(this\.isBuffering\);/.test(playerSrc), true);
+    assert.equal(playerSrc.includes('this.beginInfoPanelReveal();'), true);
+    assert.equal(playerSrc.includes('duration: choreo.overlayRevealDurMs,'), true);
+    assert.equal(playerSrc.includes('duration: choreo.overlayExitDurMs,'), true);
+
+    // InAppPip combines #824 keep-screen force sync and #837 buffering freeze.
+    assert.equal(pipSrc.includes('SafeArea.leaveKeepScreenOn(this.keepScreenOnToken, force);'), true);
+    assert.equal(pipSrc.includes('this.pipDmCtrl.setBuffering(this.isBuffering);'), true);
+    assert.equal(pipSrc.includes('shouldFreezeDanmakuDuringBuffering(this.payload.isLive === true, this.isBuffering)'), true);
+    assert.equal(pipSrc.includes('this.pipDmCtrl.configure(isLive, enabled, this.isPlaying, this.dmPrefs, this.isBuffering)'), true);
+  });
+
+  it('keeps Story existing buffering danmaku rule and #846 background audio-only load aligned with live exempt semantics', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const storyBgSrc = read('entry/src/main/ets/feature/story/StoryBgListenController.ets');
+    const storyHelperSrc = read('entry/src/main/ets/feature/story/StorySlideAndHelpers.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const sysPipSrc = read('entry/src/main/ets/core/danmaku/SystemPipDanmakuController.ets');
+
+    // Existing Story buffering visibility rule stays intact (hides/clears overlay rather than freezing).
+    assert.equal(storySrc.includes('isBuffering: this.isBuffering'), true);
+    assert.equal(storySrc.includes('dmEnabled: storyIsDanmakuOverlayEnabled({'), true);
+    assert.equal(storySrc.includes('this.bgListenCtrl.isSystemBgActive()'), true);
+    assert.equal(storySrc.includes('const forceAudioOnly: boolean = this.bgListenCtrl.isSystemBgActive();'), true);
+    assert.equal(storySrc.includes('this.loadSlotMedia(existingSlot, true, forceFresh, initResumeMs, forceAudioOnly)'), true);
+    assert.equal(storySrc.includes('if (!forceAudioOnly && !forceFresh && existingSlot.loadState === \'loading\')'), true);
+    assert.equal(storySrc.includes('audioOnly: boolean = false'), true);
+    assert.equal(storySrc.includes('if (slotSurfaceId !== \'\')'), true);
+    assert.equal(storySrc.includes('void slot.ctrl.init(slotSurfaceId)'), true);
+    assert.equal(storySrc.includes('await slot.ctrl.loadDirectUrl(fbMp4, resumeMs, playAfterFb, forceFresh, audioOnly)'), true);
+    assert.equal(storySrc.includes('backgroundNoAudioListen: boolean'), true);
+    assert.equal(storySrc.includes('!this.bgListenCtrl.isSystemBgActive()'), true);
+    assert.equal(storyBgSrc.includes('cellularBackgroundAudioSwitch: NetUtil.isCellular()'), true);
+    assert.equal(storyBgSrc.includes('streamWasSwitchedToAudio: switchedToPureAudio'), true);
+    assert.equal(storyHelperSrc.includes('shouldSkipSpeculativePreload({'), true);
+    assert.equal(storySrc.includes('this.appBackgrounded || AvPlayerController.isAppInBackground() || this.shouldSkipNextPreload()'), true);
+
+    // Live danmaku stays real-time (never buffering-frozen); System PiP guards by isLive via shared helper.
+    assert.equal(liveSrc.includes('shouldFreezeDanmakuDuringBuffering'), false);
+    assert.equal(sysPipSrc.includes('shouldFreezeDanmakuDuringBuffering(params.isLive, params.buffering)'), true);
+    assert.equal(sysPipSrc.includes('private isBuffering: boolean = false;'), true);
+    assert.equal(sysPipSrc.includes('setBuffering(buffering: boolean): void'), true);
+  });
+
+  it('verifies cross-issue pure policies keep freeze, cellular guard and fade boundaries consistent', () => {
+    // #837 freeze only VOD buffering and halt DisplaySync while retaining final canvas frame.
+    const freeze = shouldFreezeDanmakuDuringBuffering(false, true);
+    assert.equal(freeze, true);
+    assert.equal(shouldFreezeDanmakuDuringBuffering(true, true), false);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, freeze, false, 120, 0, 5, true), false);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, false, 120, 0, 5, true), true);
+
+    // #846 speculative preload / background audio guard boundaries, preserving #831 manual-start guards.
+    assert.equal(shouldSkipSpeculativePreload({
+      isCellular: true, dataSaverReadMode: false, cellularWarn: false
+    }), true);
+    assert.equal(shouldSkipSpeculativePreload({
+      isCellular: false, dataSaverReadMode: false, cellularWarn: false
+    }), false);
+    const bgBase = {
+      autoBgListenOnLeave: false,
+      bgPlayEnabled: true,
+      isLive: false,
+      alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false,
+      pipActiveOrArmed: false,
+      remoteCastActive: false,
+      pageDisposedOrPopped: false,
+      holdOrError: false,
+      hasMediaSource: true,
+      hasSeparateAudioStream: true,
+      wasPlaying: true,
+      cellularBackgroundAudioSwitch: true
+    };
+    assert.equal(playerResolveAutoBgListenOnSystemBg(bgBase), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({
+      ...bgBase, cellularBackgroundAudioSwitch: false
+    }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({
+      ...bgBase, awaitingManualStart: true, wasPlaying: false
+    }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({
+      ...bgBase, hasSeparateAudioStream: false
+    }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({
+      ...bgBase, autoBgListenOnLeave: true, cellularBackgroundAudioSwitch: false, hasSeparateAudioStream: false
+    }), 'keep_audio_playing');
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      streamWasSwitchedToAudio: true,
+      bgPlayEnabled: true,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: false,
+      userPausedInBg: false,
+      completedInBg: false,
+      hasMediaSource: true
+    }), {
+      shouldRestoreVideo: true,
+      rebuildVideoStream: true,
+      wantAutoPlay: true
+    });
+    const autNextBase = {
+      playLoopMode: 'list',
+      autoPlayNext: true,
+      pauseAutoNextOnComments: true,
+      inBackgroundOrPip: true,
+      isReadingComments: false,
+      hasCandidate: true,
+      candidateKind: 'related' as const,
+      isRandomRelated: false
+    };
+    assert.equal(resolvePlayerCompleteAutoNext(autNextBase).action, 'immediate');
+    assert.equal(resolvePlayerCompleteAutoNext({
+      ...autNextBase, backgroundVideoNoAudioListen: true
+    }).action, 'none');
+
+    // #847 crossfade gating and speed-monotonic durations remain unchanged.
+    assert.equal(shouldCrossfadePlayerStageCover(true, false, false, false, false, true), true);
+    assert.equal(shouldCrossfadePlayerStageCover(true, false, false, true, false, true), false);
+    assert.ok(resolvePlayerStageCoverFadeMs(PAGE_SPEED_FAST, false) <
+      resolvePlayerStageCoverFadeMs(PAGE_SPEED_BALANCED, false) &&
+      resolvePlayerStageCoverFadeMs(PAGE_SPEED_BALANCED, false) <
+      resolvePlayerStageCoverFadeMs(PAGE_SPEED_ELEGANT, false));
+    assert.equal(resolvePlayerInfoPanelRevealFadeMs(PAGE_SPEED_ELEGANT, true), 0);
+  });
+
+  it('verifies the full #837/#846/#847 touched union contains zero literal Emoji', () => {
+    const files = [
+      'entry/src/main/ets/common/InAppPip.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuPinRules.ets',
+      'entry/src/main/ets/core/danmaku/SystemPipDanmakuController.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/core/player/DashStreamCachePolicy.ets',
+      'entry/src/main/ets/core/player/PlayPreloadCache.ets',
+      'entry/src/main/ets/feature/player/PlayerAudioModeRules.ets',
+      'entry/src/main/ets/feature/player/PlayerAutoNextRules.ets',
+      'entry/src/main/ets/feature/story/StoryBgListenController.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/feature/story/StorySlideAndHelpers.ets',
+      'entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets'
     ];
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {

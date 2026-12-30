@@ -143,6 +143,60 @@ export function shouldSyncLoadHeroCover(coverSrc: string, memoryDecodedReady: bo
   return coverSrc.startsWith('file://') || memoryDecodedReady;
 }
 
+/**
+ * 判定首帧上屏时是否应以淡出方式交接舞台封面（#847）：
+ * - 仅在首帧真正就绪、非听视频、非退场冻结帧、非减弱动效且存在可用封面时启用；
+ * - 一镜到底飞行层仍覆盖舞台（heroFlyActive 且未进入 revealing）时交由英雄飞行层自身淡出衔接，
+ *   避免在封面飞行层背后额外叠一层舞台封面产生双影。
+ */
+export function shouldCrossfadePlayerStageCover(
+  firstFrameReady: boolean,
+  audioOnlyMode: boolean,
+  heroPopFrozen: boolean,
+  heroFlyerOpaque: boolean,
+  reduceMotion: boolean,
+  hasCover: boolean
+): boolean {
+  if (!firstFrameReady || audioOnlyMode || heroPopFrozen || heroFlyerOpaque || reduceMotion || !hasCover) {
+    return false;
+  }
+  return true;
+}
+
+/** 计算首帧上屏时舞台封面淡出时长（ms），避免首帧到达瞬间硬切（#847） */
+export function resolvePlayerStageCoverFadeMs(speed?: string, reduceMotion: boolean = false): number {
+  if (reduceMotion) {
+    return 0;
+  }
+  const s: string = normalizePageSpeed(speed);
+  if (s === PAGE_SPEED_FAST) {
+    return 120;
+  }
+  if (s === PAGE_SPEED_ELEGANT) {
+    return 230;
+  }
+  return 170;
+}
+
+/**
+ * 计算播放页信息面板首次淡入时长（ms）：
+ * - 一镜到底进场时先隐藏占位信息，待详情到位后再单次柔和淡入完整标题/互动数/简介，消除占位文案跳变（#847）；
+ * - 减弱动效时直接呈现，不做额外淡入。
+ */
+export function resolvePlayerInfoPanelRevealFadeMs(speed?: string, reduceMotion: boolean = false): number {
+  if (reduceMotion) {
+    return 0;
+  }
+  const s: string = normalizePageSpeed(speed);
+  if (s === PAGE_SPEED_FAST) {
+    return 130;
+  }
+  if (s === PAGE_SPEED_ELEGANT) {
+    return 240;
+  }
+  return 180;
+}
+
 /** 计算视频卡片 <-> 播放页双向临界阻尼物理弹簧参数（零过冲回弹、三档速度严格单调） */
 export function resolvePlayerHeroCurveParams(speed: string | undefined, isPush: boolean): PlayerHeroSpringCurveParams {
   const s: string = normalizePageSpeed(speed);

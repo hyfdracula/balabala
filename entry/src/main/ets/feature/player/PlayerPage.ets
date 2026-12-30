@@ -1048,16 +1048,19 @@ import {
   PlayerHeroPushChoreography,
   resolveHeroPopSurfaceSnapPolicy,
   resolveHeroPushEffectiveSurfaceMountDelayMs,
+  resolvePlayerInfoPanelRevealFadeMs,
   resolvePlayerHeroFlyerBg,
   resolvePlayerHeroFlyerPlan,
   resolvePlayerHeroFlyerSurfaceBg,
   resolvePlayerHeroPopChoreography,
   resolvePlayerHeroPopSnapFit,
   resolvePlayerHeroPushChoreography,
+  resolvePlayerStageCoverFadeMs,
   resolvePlayerStageCoverSrc,
   shouldDeferAvPlayerCreateOnHeroPush,
   shouldDeferPlayerPopSideEffects,
   shouldDeferPlayerScopeEntryDuringHeroPush,
+  shouldCrossfadePlayerStageCover,
   shouldHeroFlyerForceContain,
   shouldHoldDefaultStageForManualCover,
   shouldRenderStagePopSnapOverlay,
@@ -1189,7 +1192,7 @@ export struct PlayerPage {
   @State private isHdrActive: boolean = false;
   @State @Watch('onKeepScreenOnDepChange') private isPlaying: boolean = false;
   @State @Watch('onKeepScreenOnDepChange') private isBuffering: boolean = true;
-  @State private firstFrameReady: boolean = false;
+  @State @Watch('onFirstFrameReadyChange') private firstFrameReady: boolean = false;
   @State private playStartPending: boolean = false;
   @State @Watch('onKeepScreenOnDepChange') private playError: string = '';
   @State private currentMs: number = 0;
@@ -1248,6 +1251,12 @@ export struct PlayerPage {
   @State private heroFlyFit: ImageFit = ImageFit.Cover;
   @State private heroFlyUseBoxMorph: boolean = false;
   @State private heroOverlayOpacity: number = 1;
+  // 首帧上屏时的舞台封面淡出交接层（避免封面到实播画面硬切闪屏）
+  @State private stageFirstFrameFadeActive: boolean = false;
+  @State private stageFirstFrameFadeOpacity: number = 1;
+  // 信息面板首次淡入透明度（一镜到底进场先等详情落位，再整块柔和淡入完整信息）
+  @State private infoPanelRevealOpacity: number = 1;
+  private infoPanelRevealStarted: boolean = true;
   @State private heroPushSurfaceDeferred: boolean = false;
   @State private heroFlyRevealing: boolean = false;
   @State private heroDanmakuMounted: boolean = true;
@@ -2799,6 +2808,12 @@ export struct PlayerPage {
         }
         const inBgOrPipComp: boolean = !this.pageActive || this.appBackgrounded || AvPlayerController.isAppInBackground() ||
           this.enteringPip || this.isSystemPipInFlight();
+        const pipShowingComp: boolean = this.enteringPip || this.isSystemPipInFlight() ||
+          (this.avCtrl !== null && this.avCtrl.isPipActive());
+        const backgroundVideoNoAudioListen: boolean = (this.appBackgrounded || AvPlayerController.isAppInBackground()) &&
+          NetUtil.isCellular() && !pipShowingComp && !this.audioOnlyMode &&
+          !this.bgListenState.systemBg && !this.bgListenState.streamSwitched &&
+          this.activeLocalFilePath === '';
         const wasPortraitFsOnComplete: boolean = this.isFullscreen && this.isPortraitFullscreen();
         if (!inBgOrPipComp && resolvePlayerCompleteExitFullscreenAction({
           isFullscreen: this.isFullscreen, exitFullscreenOnComplete: cfgComp.exitFullscreenOnComplete,
@@ -2824,7 +2839,8 @@ export struct PlayerPage {
           isReadingComments: this.isActivelyReadingCommentsNow(),
           hasCandidate: nextCand !== null,
           candidateKind: nextCand !== null ? nextCand.kind : '',
-          isRandomRelated: nextCand !== null ? nextCand.isRandom : false
+          isRandomRelated: nextCand !== null ? nextCand.isRandom : false,
+          backgroundVideoNoAudioListen: backgroundVideoNoAudioListen
         });
         if (autoDec.action === 'immediate' && nextCand !== null) {
           if (inBgOrPipComp && this.canBackgroundPlay()) {
@@ -4127,6 +4143,10 @@ export struct PlayerPage {
 
   private resetHeroExitState(): void {
     this.clearHeroTimers();
+    this.resetStageFirstFrameFade();
+    this.sessionScope.cancelPage('infoPanel.reveal');
+    this.infoPanelRevealOpacity = 1;
+    this.infoPanelRevealStarted = true;
     this.resetInPlaceSwitchAnim();
     Motion.endTransitionPriority('player_hero_pop');
     this.clearPendingFullscreenTimers();
@@ -4784,6 +4804,110 @@ export struct PlayerPage {
     return playerShouldHideStageCoverForFlyer(this.heroFlyActive && !this.heroFlyRevealing, this.switchFlyActive);
   }
 
+  /**
+   * 首帧就绪状态切换（#847）：
+   * - 由未出帧 -> 已出帧时，在非一镜到底飞行交接阶段补一层封面淡出，消除封面/进度条/信息硬切闪屏；
+   * - 切集或重载回到未出帧态时，立即复位淡出层与定时器，避免跨会话残留半透明封面。
+   */
+  private onFirstFrameReadyChange(): void {
+    if (!this.firstFrameReady) {
+      this.resetStageFirstFrameFade();
+      return;
+    }
+    this.startStageFirstFrameFade();
+  }
+
+  private startStageFirstFrameFade(): void {
+    if (this.pageDisposed || this.popCommitted) {
+      return;
+    }
+    if (this.stageFirstFrameFadeActive) {
+      return;
+    }
+    if (!this.playerShowCover || this.shouldHideStageCoverForFlyer()) {
+      return;
+    }
+    const reduceMotion: boolean = PrefsStore.settings().reduceMotion;
+    const flyerOpaque: boolean = this.heroFlyActive && !this.heroFlyRevealing && !this.heroPopFrozen;
+    if (!shouldCrossfadePlayerStageCover(
+      this.firstFrameReady,
+      this.audioOnlyMode,
+      this.heroPopFrozen,
+      flyerOpaque,
+      reduceMotion,
+      this.resolvedStageCover() !== ''
+    )) {
+      return;
+    }
+    const fadeMs: number = resolvePlayerStageCoverFadeMs(this.animationSpeed, reduceMotion);
+    if (fadeMs <= 0) {
+      return;
+    }
+    this.sessionScope.cancelPage('stage.coverFade');
+    this.stageFirstFrameFadeOpacity = 1;
+    this.stageFirstFrameFadeActive = true;
+    this.sessionScope.schedulePage('stage.coverFade', fadeMs + 16, () => {
+      this.stageFirstFrameFadeActive = false;
+      this.stageFirstFrameFadeOpacity = 1;
+    });
+    try {
+      this.getUIContext().animateTo({
+        duration: fadeMs,
+        curve: Motion.smoothDecelFor(this.animationSpeed),
+        expectedFrameRateRange: Motion.highPriorityFrameRate()
+      }, () => {
+        this.stageFirstFrameFadeOpacity = 0;
+      });
+    } catch (_e) {
+      this.sessionScope.cancelPage('stage.coverFade');
+      this.stageFirstFrameFadeActive = false;
+      this.stageFirstFrameFadeOpacity = 1;
+    }
+  }
+
+  private resetStageFirstFrameFade(): void {
+    this.sessionScope.cancelPage('stage.coverFade');
+    if (this.stageFirstFrameFadeActive) {
+      this.stageFirstFrameFadeActive = false;
+    }
+    if (this.stageFirstFrameFadeOpacity !== 1) {
+      this.stageFirstFrameFadeOpacity = 1;
+    }
+  }
+
+  private beginInfoPanelReveal(): void {
+    if (this.pageDisposed || this.popCommitted) {
+      return;
+    }
+    this.sessionScope.cancelPage('infoPanel.reveal');
+    if (this.infoPanelRevealStarted) {
+      return;
+    }
+    this.infoPanelRevealStarted = true;
+    if (this.infoPanelRevealOpacity >= 0.999) {
+      return;
+    }
+    const fadeMs: number = resolvePlayerInfoPanelRevealFadeMs(
+      this.animationSpeed,
+      PrefsStore.settings().reduceMotion
+    );
+    if (fadeMs <= 0) {
+      this.infoPanelRevealOpacity = 1;
+      return;
+    }
+    try {
+      this.getUIContext().animateTo({
+        duration: fadeMs,
+        curve: Motion.smoothDecelFor(this.animationSpeed),
+        expectedFrameRateRange: Motion.highPriorityFrameRate()
+      }, () => {
+        this.infoPanelRevealOpacity = 1;
+      });
+    } catch (_e) {
+      this.infoPanelRevealOpacity = 1;
+    }
+  }
+
   private beginHeroPushReveal(fadeMs: number): void {
     if (!this.heroPushRunning || this.heroFlyRevealing || this.popCommitted || this.pageDisposed) {
       return;
@@ -4859,6 +4983,12 @@ export struct PlayerPage {
     this.heroOverlayOpacity = 1;
     HeroTransition.clearHiddenSourceNode();
     HeroTransition.resetActiveUnderlay();
+    if (!this.infoPanelRevealStarted && !this.pageDisposed && !this.popCommitted) {
+      this.sessionScope.cancelPage('infoPanel.reveal');
+      this.sessionScope.schedulePage('infoPanel.reveal', 260, () => {
+        this.beginInfoPanelReveal();
+      });
+    }
     if (!this.pageDisposed && !this.popCommitted) {
       SafeArea.enterDarkSurface(this.darkBarToken);
       this.syncPlayerStatusBarHiddenScope();
@@ -4944,6 +5074,14 @@ export struct PlayerPage {
     this.heroPushSurfaceDeferred = true;
     this.heroDanmakuMounted = false;
     this.heroPanelPreloadReady = false;
+    this.sessionScope.cancelPage('infoPanel.reveal');
+    if (this.detail === null) {
+      this.infoPanelRevealOpacity = 0;
+      this.infoPanelRevealStarted = false;
+    } else {
+      this.infoPanelRevealOpacity = 1;
+      this.infoPanelRevealStarted = true;
+    }
     this.heroActive = true;
 
     // 立即在 aboutToAppear 预注册 HeroHandler，彻底消除连续快速开关视频时 customNavContentTransition 抢先于 onReady 导致的失效
@@ -5134,6 +5272,14 @@ export struct PlayerPage {
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroPageOpacity = 1;
+          });
+          // 进度条/信息顶栏等播控叠层独立延后淡入，避免在封面飞行中段与页面主体抢跑造成突兀闪现
+          this.getUIContext().animateTo({
+            duration: choreo.overlayRevealDurMs,
+            delay: choreo.overlayRevealDelayMs,
+            curve: Motion.smoothDecelFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroOverlayOpacity = 1;
           });
         } catch (_e) {
@@ -5326,6 +5472,13 @@ export struct PlayerPage {
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroPageOpacity = 0;
+          });
+          // 播控叠层先于整页更快淡出，让退场焦点回到实播帧/封面归位，杜绝进度条信息滞留闪跳
+          this.getUIContext().animateTo({
+            duration: choreo.overlayExitDurMs,
+            curve: Motion.smoothDecelFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroOverlayOpacity = 0;
           });
           if (!toPip && this.heroPopSnap !== null && choreo.snapDissolveDurMs > 0) {
@@ -10871,6 +11024,7 @@ export struct PlayerPage {
       pageDisposedOrPopped: this.pageDisposed || this.popCommitted || this.openingInAppPip,
       holdOrError: this.dataSaverHold || this.cellularConfirmHold || this.playError !== '',
       hasMediaSource: hasMedia, hasSeparateAudioStream: hasDashAudio || hasLocal, wasPlaying: wasPlaying,
+      cellularBackgroundAudioSwitch: NetUtil.isCellular(),
       awaitingManualStart: this.awaitingManualStart,
       externalAudioPlaying: AudioPlayerManager.shared().isActivelyPlaying()
     });
@@ -11088,6 +11242,7 @@ export struct PlayerPage {
 
   private onKeepScreenOnDepChange(): void {
     this.syncKeepScreenOnState(false);
+    this.pipDmCtrl.setBuffering(this.isBuffering);
   }
 
   private onFullscreenStateChange(): void {
@@ -17050,6 +17205,7 @@ export struct PlayerPage {
       return;
     }
     this.detail = detail;
+    this.beginInfoPanelReveal();
     if (detail.isBangumi === true) {
       let resolvedEp: number = detail.epId !== undefined && detail.epId > 0 ? detail.epId : 0;
       if (resolvedEp <= 0 && detail.seasonEpisodes !== undefined) {
@@ -20592,6 +20748,8 @@ export struct PlayerPage {
 
   private commitPopWithHeroPrep(hadPushInFlight: boolean, popFn: () => void): void {
     const willHeroCard: boolean = this.canHeroPopToCard();
+    this.resetStageFirstFrameFade();
+    this.sessionScope.cancelPage('infoPanel.reveal');
     this.heroPopDeferTeardown = true;
     this.playerPopCleanupDone = false;
     Motion.beginTransitionPriority('player_hero_pop', 900);
@@ -20827,7 +20985,8 @@ export struct PlayerPage {
       this.param.isLive === true,
       enabled,
       this.isPlaying,
-      this.dmPrefs
+      this.dmPrefs,
+      this.isBuffering
     );
   }
 
@@ -28033,6 +28192,28 @@ export struct PlayerPage {
             }
           }
 
+          // 首帧上屏时的封面交叉淡出交接层（#847）：沿用首帧前封面的精确几何与滤镜变换手感，
+          // 在实播画面之上由 1 -> 0 平滑淡出，彻底消除「封面瞬间消失 -> 实播画面直出」的硬切闪烁。
+          if (this.stageFirstFrameFadeActive && !this.audioOnlyMode && !this.heroPopFrozen &&
+            this.playerShowCover && !this.shouldHideStageCoverForFlyer() && this.resolvedStageCover() !== '') {
+            Image(this.resolvedStageCover())
+              .width(this.stageCoverWidth())
+              .height(this.stageCoverHeight())
+              .objectFit(this.stageCoverLayout().fit)
+              .autoResize(true)
+              .syncLoad(this.shouldSyncLoadCoverSrc(this.resolvedStageCover()))
+              .opacity(this.stageFirstFrameFadeOpacity)
+              .hitTestBehavior(HitTestMode.None)
+              .scale({
+                x: this.switchInStageScale * this.portraitOnlyCoverScale() * (this.fsCommentCompositing ? this.fsCommentStageVideoPose().coverScaleX : 1),
+                y: this.switchInStageScale * this.portraitOnlyCoverScale() * (this.fsCommentCompositing ? this.fsCommentStageVideoPose().coverScaleY : 1)
+              })
+              .translate({
+                x: this.switchInStageTx + (this.fsCommentCompositing ? this.fsCommentStageVideoPose().coverTranslateX : 0),
+                y: this.portraitOnlyCoverCenterTy()
+              })
+          }
+
           // 播放页内切换视频/返回上一视频时的离场实播帧或封面层（优先滑出实播快照消除实播->静态封面硬切跳变）
           if (this.switchOutSnap !== null && !this.audioOnlyMode) {
             Image(this.switchOutSnap)
@@ -28094,7 +28275,7 @@ export struct PlayerPage {
             DanmakuOverlay({
               isLive: false,
               isPlaying: this.isPlaying,
-              pausedForTransition: this.heroActive || this.isOrientationTransitioning || this.windowRotating || this.portraitExpandCompositing || this.navPushTransitionActive || this.videoCollapseCompositing || this.inPlaceSwitchRunning || this.heroPopFrozen || this.fsCommentCompositing || this.popCommitted,
+              pausedForTransition: this.heroActive || this.isOrientationTransitioning || this.windowRotating || this.portraitExpandCompositing || this.navPushTransitionActive || this.isBuffering || this.videoCollapseCompositing || this.inPlaceSwitchRunning || this.heroPopFrozen || this.fsCommentCompositing || this.popCommitted,
               dmEnabled: this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive(),
               seekRevision: this.danmakuSeekRev,
               opacityLevel: this.dmPrefs.opacity,
@@ -30568,7 +30749,7 @@ export struct PlayerPage {
             .zIndex(this.isStageGpuCompositing() ? 2 : 0)
             .backgroundColor(this.playerPanelOuterBackdrop())
             .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: this.pal.lineSoft })
-            .opacity(this.switchPanelOpacity * this.panelFsOpacity)
+            .opacity(this.switchPanelOpacity * this.panelFsOpacity * this.infoPanelRevealOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy + this.stageGpuCompPanelTy() })
             .hitTestBehavior(this.shouldBlockInfoPanelHitTest() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
             .onTouch((ev: TouchEvent) => {
@@ -30794,7 +30975,7 @@ export struct PlayerPage {
             .zIndex(this.isStageGpuCompositing() ? 2 : 0)
             .backgroundColor(this.playerPanelOuterBackdrop())
             .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: this.pal.lineSoft })
-            .opacity(this.switchPanelOpacity * this.panelFsOpacity)
+            .opacity(this.switchPanelOpacity * this.panelFsOpacity * this.infoPanelRevealOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy + this.stageGpuCompPanelTy() })
             .hitTestBehavior(this.shouldBlockInfoPanelHitTest() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
             .onTouch((ev: TouchEvent) => {

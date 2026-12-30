@@ -47,6 +47,21 @@ export interface RollingCachePlanInput {
   btrEnabled: boolean;
 }
 
+export interface SpeculativePreloadInput {
+  isCellular: boolean;
+  dataSaverReadMode: boolean;
+  cellularWarn: boolean;
+}
+
+/**
+ * 是否跳过触摸/翻页等「用户未确认播放」的预测性预加载（#846）：
+ * - 蜂窝移动网络默认直接跳过，避免跳过卡片、长按预览、连续翻条时先下载首段视频/音轨；
+ * - 用户开启省流量阅读模式或移动网络流量提醒后，在 Wi-Fi 下同样跳过预测性预加载。
+ */
+export function shouldSkipSpeculativePreload(input: SpeculativePreloadInput): boolean {
+  return input.isCellular || input.dataSaverReadMode || input.cellularWarn;
+}
+
 export interface RollingCachePlan {
   enabled: boolean;
   chunkBytes: number;

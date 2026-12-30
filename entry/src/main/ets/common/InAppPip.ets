@@ -51,6 +51,7 @@ import {
   SponsorSkipFadeOverlay
 } from '../feature/player/SponsorSkipFadeOverlay';
 import { DanmakuHitBridge, DanmakuOverlay } from '../core/danmaku/DanmakuOverlay';
+import { shouldFreezeDanmakuDuringBuffering } from '../core/danmaku/DanmakuPinRules';
 import {
   DanmakuPrefsSnapshot,
   danmakuEffectiveArea,
@@ -688,6 +689,7 @@ export struct InAppPipOverlay {
       ));
     }
     this.syncKeepScreenOnState(false);
+    this.pipDmCtrl.setBuffering(this.isBuffering);
   }
 
   private effectiveSurfaceId(): string {
@@ -1047,7 +1049,7 @@ export struct InAppPipOverlay {
     const p: InAppPipPayload | undefined = this.payload;
     const isLive: boolean = p !== undefined && p.isLive === true;
     const enabled: boolean = this.shouldEnablePipDanmakuNow(p);
-    this.pipDmCtrl.configure(isLive, enabled, this.isPlaying, this.dmPrefs);
+    this.pipDmCtrl.configure(isLive, enabled, this.isPlaying, this.dmPrefs, this.isBuffering);
   }
 
   private resolveSystemPipCustomUi(): SystemPipDanmakuController | null {
@@ -3150,7 +3152,8 @@ export struct InAppPipOverlay {
           DanmakuOverlay({
             isLive: this.payload.isLive === true,
             isPlaying: this.isPlaying,
-            pausedForTransition: this.heroHidden || this.systemPipActive,
+            pausedForTransition: this.heroHidden || this.systemPipActive ||
+              shouldFreezeDanmakuDuringBuffering(this.payload.isLive === true, this.isBuffering),
             compactPipMode: true,
             dmEnabled: this.shouldShowInAppPipDanmakuOverlay(),
             seekRevision: this.danmakuSeekRev,

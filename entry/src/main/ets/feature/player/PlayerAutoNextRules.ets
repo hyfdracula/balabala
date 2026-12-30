@@ -172,6 +172,11 @@ export interface PlayerCompleteAutoNextInput {
   hasCandidate: boolean;
   candidateKind: PlayerAutoNextTargetKind | '';
   isRandomRelated: boolean;
+  /**
+   * 应用退后台且当前并非纯音频/后台听续播态（无画中画可见画面）：
+   * 禁止自动连播下一条视频，避免熄屏后无限连播视频轨产生夜间流量（#846）。
+   */
+  backgroundVideoNoAudioListen?: boolean;
 }
 
 /**
@@ -267,6 +272,9 @@ export function resolvePlayerCompleteAutoNext(
     input.isPortraitFullscreen === true,
     input.portraitFsNoAutoNextRelated === true
   )) {
+    return { action: 'none', countdownSec: 0, toastText: '' };
+  }
+  if (input.backgroundVideoNoAudioListen === true) {
     return { action: 'none', countdownSec: 0, toastText: '' };
   }
   if (!input.inBackgroundOrPip && input.pauseAutoNextOnComments && input.isReadingComments) {

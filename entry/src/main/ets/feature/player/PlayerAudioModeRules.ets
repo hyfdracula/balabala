@@ -546,6 +546,13 @@ export interface AutoBgListenSystemBgInput {
   hasMediaSource: boolean;
   hasSeparateAudioStream: boolean;
   wasPlaying: boolean;
+  /**
+   * 蜂窝移动网络后台流量保护（#846）：
+   * 即使未开启「后台听视频模式」，只要总「后台播放」开启且退后台前正在播放，
+   * 仍自动切至纯音频流续播，避免熄屏/后台持续拉取 1080P/4K 视频轨耗尽流量；
+   * 回到前台后由既有 restore 流程自动恢复视频画面。Wi-Fi 下保持原有行为不变。
+   */
+  cellularBackgroundAudioSwitch?: boolean;
   awaitingManualStart?: boolean;
   externalAudioPlaying?: boolean;
 }
@@ -564,7 +571,6 @@ export interface AutoBgListenSystemBgInput {
  */
 export function playerResolveAutoBgListenOnSystemBg(input: AutoBgListenSystemBgInput): AutoBgListenSystemBgAction {
   if (
-    !input.autoBgListenOnLeave ||
     input.isLive ||
     input.alreadyAudioOnly ||
     input.autoBgListenSystemBgActive ||
@@ -579,8 +585,19 @@ export function playerResolveAutoBgListenOnSystemBg(input: AutoBgListenSystemBgI
   if ((input.awaitingManualStart === true || input.externalAudioPlaying === true) && !input.wasPlaying) {
     return 'none';
   }
+  const cellularTrafficGuard: boolean = input.cellularBackgroundAudioSwitch === true && input.bgPlayEnabled;
+  if (!input.autoBgListenOnLeave && !cellularTrafficGuard) {
+    return 'none';
+  }
   if (input.bgPlayEnabled && input.wasPlaying) {
-    return input.hasSeparateAudioStream ? 'switch_audio_playing' : 'keep_audio_playing';
+    if (input.hasSeparateAudioStream) {
+      return 'switch_audio_playing';
+    }
+    // 蜂窝流量保护未开启独立听视频模式时，无独立音轨也不强行进入听视频态，保持旧行为
+    return input.autoBgListenOnLeave ? 'keep_audio_playing' : 'none';
+  }
+  if (!input.autoBgListenOnLeave) {
+    return 'none';
   }
   return 'suspend_audio_paused';
 }
@@ -625,7 +642,8 @@ export function playerResolveAutoBgListenOnForeground(
   if (!input.userPausedInBg && !input.completedInBg && input.bgInterruptedByAudioFocus !== true) {
     if (input.currentlyPlayingInBg) {
       wantAutoPlay = true;
-    } else if (!input.bgPlayEnabled) {
+    } else if (!input.bgPlayEnabled || input.streamWasSwitchedToAudio) {
+      // 含后台切纯音频流起播在途/未及时上报 playing 时快速切回前台：仍按退后台前播放态与前台续播开关恢复播放
       wantAutoPlay = input.wasPlayingBeforeBg && input.autoResumeOnForeground;
     }
   }

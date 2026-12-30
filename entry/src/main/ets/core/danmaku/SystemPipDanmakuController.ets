@@ -3,6 +3,7 @@ import { DiagLog } from '../../common/DiagLog';
 import { DanmakuItem } from '../../common/Types';
 import { PrefsStore } from '../storage/PrefsStore';
 import { DanmakuHitBridge, DanmakuOverlay } from './DanmakuOverlay';
+import { shouldFreezeDanmakuDuringBuffering } from './DanmakuPinRules';
 import {
   DanmakuPrefsSnapshot,
   danmakuEffectiveArea,
@@ -17,6 +18,7 @@ import {
 class SystemPipDanmakuParams {
   isLive: boolean;
   isPlaying: boolean;
+  buffering: boolean;
   dmEnabled: boolean;
   seekRevision: number;
   prefs: DanmakuPrefsSnapshot;
@@ -25,6 +27,7 @@ class SystemPipDanmakuParams {
   constructor(
     isLive: boolean,
     isPlaying: boolean,
+    buffering: boolean,
     dmEnabled: boolean,
     seekRevision: number,
     prefs: DanmakuPrefsSnapshot,
@@ -32,6 +35,7 @@ class SystemPipDanmakuParams {
   ) {
     this.isLive = isLive;
     this.isPlaying = isPlaying;
+    this.buffering = buffering;
     this.dmEnabled = dmEnabled;
     this.seekRevision = seekRevision;
     this.prefs = prefs;
@@ -46,7 +50,7 @@ function buildSystemPipDanmakuOverlay(params: SystemPipDanmakuParams): void {
       DanmakuOverlay({
         isLive: params.isLive,
         isPlaying: params.isPlaying,
-        pausedForTransition: false,
+        pausedForTransition: shouldFreezeDanmakuDuringBuffering(params.isLive, params.buffering),
         allowInBackground: true,
         compactPipMode: true,
         dmEnabled: params.dmEnabled,
@@ -105,6 +109,7 @@ export class SystemPipDanmakuController extends NodeController {
   private pipUiContext: UIContext | null = null;
   private isLive: boolean = false;
   private isPlaying: boolean = false;
+  private isBuffering: boolean = false;
   private dmEnabled: boolean = false;
   private pipVisible: boolean = true;
   private seekRevision: number = 0;
@@ -122,6 +127,7 @@ export class SystemPipDanmakuController extends NodeController {
     return new SystemPipDanmakuParams(
       this.isLive,
       this.isPlaying,
+      this.isBuffering,
       this.effectiveEnabled(),
       this.seekRevision,
       this.prefs,
@@ -214,16 +220,19 @@ export class SystemPipDanmakuController extends NodeController {
     isLive: boolean,
     dmEnabled: boolean,
     isPlaying: boolean,
-    prefs: DanmakuPrefsSnapshot
+    prefs: DanmakuPrefsSnapshot,
+    isBuffering: boolean = false
   ): void {
     const prevEff: boolean = this.effectiveEnabled();
     const changed: boolean = this.isLive !== isLive ||
       this.dmEnabled !== dmEnabled ||
       this.isPlaying !== isPlaying ||
+      this.isBuffering !== isBuffering ||
       !danmakuPrefsEqual(this.prefs, prefs);
     this.isLive = isLive;
     this.dmEnabled = dmEnabled;
     this.isPlaying = isPlaying;
+    this.isBuffering = isBuffering;
     this.prefs = prefs;
     if (changed || prevEff !== this.effectiveEnabled()) {
       this.pushParamsUpdate();
@@ -235,6 +244,14 @@ export class SystemPipDanmakuController extends NodeController {
       return;
     }
     this.isPlaying = playing;
+    this.pushParamsUpdate();
+  }
+
+  setBuffering(buffering: boolean): void {
+    if (this.isBuffering === buffering) {
+      return;
+    }
+    this.isBuffering = buffering;
     this.pushParamsUpdate();
   }
 
@@ -302,6 +319,7 @@ export class SystemPipDanmakuController extends NodeController {
   dispose(): void {
     this.dmEnabled = false;
     this.isPlaying = false;
+    this.isBuffering = false;
     this.pipVisible = true;
     this.disposeNodeOnly();
     this.bridge.clearLive();

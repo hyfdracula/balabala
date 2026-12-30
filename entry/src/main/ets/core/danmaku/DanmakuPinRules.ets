@@ -67,6 +67,16 @@ export function shouldRunDanmakuDisplaySync(
 }
 
 /**
+ * 判定点播视频缓冲暂停期间弹幕层是否同步冻结：
+ * - 点播弹幕按媒体时间轴推进，AVPlayer 缓冲时 isPlaying 仍维持 true，仅 isBuffering 置真，
+ *   必须显式冻结画布帧循环，待缓冲结束后从原位置续滚，避免画面停住而弹幕继续漂移；
+ * - 直播弹幕跟随实时消息流而非媒体进度，缓冲期间不冻结。
+ */
+export function shouldFreezeDanmakuDuringBuffering(isLive: boolean, isBuffering: boolean): boolean {
+  return !isLive && isBuffering;
+}
+
+/**
  * 判断画布上某条活跃弹幕是否处于被点选冻结状态：
  * - 优先使用运行时唯一 activeUid 精确匹配，杜绝空 id 或重复文案误冻其它弹幕；
  * - 兜底仅在未解析到 activeUid 时按非空 itemId 匹配。

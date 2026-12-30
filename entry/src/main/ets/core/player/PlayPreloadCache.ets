@@ -18,6 +18,7 @@ import {
   isTrackBaseLayerCompatibleDolbyVision
 } from './DolbyVisionPolicy';
 import { StaleCidRedirectCache } from './VideoCidRules';
+import { shouldSkipSpeculativePreload } from './DashStreamCachePolicy';
 
 export interface WarmVideoEntry {
   bvid: string;
@@ -356,7 +357,11 @@ export class PlayPreloadCache {
   }
 
   private static shouldSkipSpeculativePrewarm(cfg: AppSettings): boolean {
-    return NetUtil.isCellular() && (cfg.dataSaverReadMode || cfg.cellularWarn);
+    return shouldSkipSpeculativePreload({
+      isCellular: NetUtil.isCellular(),
+      dataSaverReadMode: cfg.dataSaverReadMode,
+      cellularWarn: cfg.cellularWarn
+    });
   }
 
   /** 解析实际生效的目标清晰度（override <= 0 时按当前网络自动跟随 Wi-Fi / 移动网络默认清晰度与 HDR 偏好） */

@@ -9,6 +9,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
+import { shouldSkipSpeculativePreload } from '../../core/player/DashStreamCachePolicy';
 import { AvPlayerHandoffPayload } from '../../core/player/PlayerInstanceHandoff';
 import { ColorSurfaceView } from '../../core/player/ColorSurfaceView';
 import { applyOpaqueVideoSurfaceConfig, ColorSurfaceKind, VideoColorController } from '../../core/player/VideoColorController';
@@ -301,7 +302,11 @@ export function storyCollectActiveTouches(ev: TouchEvent): TouchObject[] {
 
 export function storyShouldSkipNextPreload(): boolean {
   const cfg: AppSettings = PrefsStore.settings();
-  return NetUtil.isCellular() && (cfg.dataSaverReadMode || cfg.cellularWarn);
+  return shouldSkipSpeculativePreload({
+    isCellular: NetUtil.isCellular(),
+    dataSaverReadMode: cfg.dataSaverReadMode,
+    cellularWarn: cfg.cellularWarn
+  });
 }
 
 export function storyResolveItemBvid(item: VideoCardItem): string {
