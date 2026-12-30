@@ -28,6 +28,7 @@ export interface LiveAutoBgListenLeaveInput {
   wasPlaying: boolean;
   awaitingManualStart: boolean;
   hasLiveMediaReady: boolean;
+  externalAudioPlaying?: boolean;
 }
 
 export interface LiveAutoBgListenSystemBgInput {
@@ -41,6 +42,8 @@ export interface LiveAutoBgListenSystemBgInput {
   hasPlayError: boolean;
   hasLiveMediaReady: boolean;
   wasPlaying: boolean;
+  awaitingManualStart?: boolean;
+  externalAudioPlaying?: boolean;
 }
 
 export interface LiveAutoBgListenFgRestoreInput {
@@ -133,7 +136,7 @@ export function liveResolveAutoBgListenOnLeave(
   ) {
     return 'none';
   }
-  if (input.awaitingManualStart && !input.wasPlaying) {
+  if ((input.awaitingManualStart || input.externalAudioPlaying === true) && !input.wasPlaying) {
     return 'none';
   }
   return (input.liveBgPlayEnabled && input.wasPlaying) ? 'handoff_playing' : 'handoff_paused';
@@ -142,6 +145,7 @@ export function liveResolveAutoBgListenOnLeave(
 /**
  * 直播间直接上滑切入系统后台时的「后台听直播」状态转移：
  * - 用户已手动切入页内「听直播」、已激活/登记系统画中画、正在投屏或处于报错/离页态时绝不越权干预；
+ * - 未起播的手动待播态或全局听音频仍在播其他内容时返回 `'none'`，不干扰现有后台音频；
  * - 开启「后台听直播模式」且退后台前正在播放时，保留现有直播流零中断续听并卸载视频渲染画布（keep_audio_playing）；
  * - 退后台前用户已主动暂停（wasPlaying=false）时进入暂停态听直播，绝不越权起播（suspend_audio_paused）。
  */
@@ -158,6 +162,9 @@ export function liveResolveAutoBgListenOnSystemBg(
     input.hasPlayError ||
     !input.hasLiveMediaReady
   ) {
+    return 'none';
+  }
+  if ((input.awaitingManualStart === true || input.externalAudioPlaying === true) && !input.wasPlaying) {
     return 'none';
   }
   return (input.liveBgPlayEnabled && input.wasPlaying) ? 'keep_audio_playing' : 'suspend_audio_paused';

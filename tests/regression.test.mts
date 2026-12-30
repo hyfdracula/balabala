@@ -2339,6 +2339,19 @@ import {
   WEB_SMS_LOGIN_PATH,
   WEB_SMS_SEND_PATH
 } from '../entry/src/main/ets/core/api/BiliAuthApi.ets';
+import {
+  APP_KEY_PROACTIVE_REFRESH_THRESHOLD_SEC,
+  COOKIE_CONFIRM_REJECT_COOLDOWN_MS,
+  classifyOAuth2InfoResponse,
+  isShareErrorAppAuthMissing,
+  mergeSavedAccountAppCredentials,
+  parseOAuth2RefreshResponse,
+  resolveLoginInitialQrMode,
+  shouldPreserveCachedAppKey,
+  shouldRetryTvPollCode,
+  shouldSurfaceShareToastError,
+  shouldThrottleCookieConfirm
+} from '../entry/src/main/ets/core/api/BiliAppAuthRules.ets';
 import { formatHttpCatchError, parseHttpJsonBody } from '../entry/src/main/ets/core/net/BiliHttp.ets';
 import {
   computeDynamicFilterSignature,
@@ -2856,6 +2869,7 @@ import {
   playerShouldAllowAutoFullscreenWithAudioOnly,
   playerShouldAllowAutoStoryWithAudioOnly,
   playerShouldAllowBackgroundPlay,
+  playerShouldDeferAudioInterruptOnEntry,
   playerShouldFallbackPipTimeoutToBgListen,
   playerShouldGrantManualBgListenOnSessionPlay,
   playerShouldShowQuickAudioBtn,
@@ -3173,10 +3187,15 @@ import {
   canCenterVideoSwipeExpandPortraitStage,
   composePortraitVideoTransform,
   computePortraitCompositorRenderBox,
+  hasPortraitFullExpandTier,
   isPortraitExpandableVideo,
+  normalizePortraitExpandLevel,
   PORTRAIT_EXPAND_COMMENT_COLLAPSE_COOLDOWN_MS,
+  PORTRAIT_EXPAND_FULL_MIN_GAIN_VP,
+  PORTRAIT_EXPAND_FULL_MIN_PANEL_HEIGHT_VP,
   PORTRAIT_EXPAND_POST_DRAG_FLING_GUARD_MS,
   PORTRAIT_EXPAND_SETTLE_EPSILON_VP,
+  PORTRAIT_EXPAND_STORY_PULL_THRESHOLD_VP,
   PORTRAIT_EXPAND_VELOCITY_STALE_MS,
   PORTRAIT_VIDEO_DEFAULT_EXPAND_DEFAULT,
   PORTRAIT_VIDEO_PULL_EXPAND_DEFAULT,
@@ -3186,15 +3205,21 @@ import {
   resolvePortraitAnchoredVideoBox,
   resolvePortraitAnchoredVideoTransform,
   resolvePortraitAutoExpandOnEnter,
+  resolvePortraitBoundsMaxH,
+  resolvePortraitBoundsMaxSpan,
   resolvePortraitExpandCompositorPose,
   resolvePortraitExpandCoverPose,
   resolvePortraitExpandDragFinish,
   resolvePortraitExpandDragStep,
+  resolvePortraitExpandLevelDragFinish,
+  resolvePortraitExpandLevelHeight,
   resolvePortraitExpandProgress,
   resolvePortraitExpandSettleBaseMs,
   resolvePortraitExpandSettleCurveSpec,
   resolvePortraitExpandSettleFallbackMs,
   resolvePortraitExpandSettlePlan,
+  resolvePortraitExpandStoryOverPull,
+  resolvePortraitStageEffectiveHeightForLevel,
   resolvePortraitStageEffectiveHeight,
   resolvePortraitStageExpandBounds,
   shouldAnimateExplicitVideoTransform,
@@ -38105,9 +38130,9 @@ describe('Suite 192: Portrait Video Pull-Down Stage Expansion (#563)', () => {
     assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { winW: 380, winH: 400, topInset: 28 })).eligible, false);
     assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { winW: 390, winH: 440, topInset: 0 })).eligible, false);
 
-    // Real-time drag height overrides expanded/normal cleanly and clamps within [normalH, expandedH]
+    // Real-time drag height overrides expanded/normal cleanly and clamps within [normalH, maxExpandedH] (#828 lifts ceiling to full-width 732vp)
     assert.equal(resolvePortraitStageEffectiveHeight(slabBounds, false, 380), 380);
-    assert.equal(resolvePortraitStageEffectiveHeight(slabBounds, false, 999), 549);
+    assert.equal(resolvePortraitStageEffectiveHeight(slabBounds, false, 999), 732);
     assert.equal(resolvePortraitStageEffectiveHeight(slabBounds, true, 120), 232);
     assert.equal(resolvePortraitExpandProgress(slabBounds, 232), 0);
     assert.equal(resolvePortraitExpandProgress(slabBounds, 549), 1);
@@ -38121,13 +38146,13 @@ describe('Suite 192: Portrait Video Pull-Down Stage Expansion (#563)', () => {
     });
     assert.equal(bounds.eligible, true);
 
-    // Step clamping
+    // Step clamping up to full-width maxExpandedH (732vp on 412x915 9:16)
     const stepMid = resolvePortraitExpandDragStep(bounds, 232, 160);
     assert.equal(stepMid.stageH, 392);
     assert.equal(stepMid.hitMinBound, false);
     assert.equal(stepMid.hitMaxBound, false);
-    const stepMax = resolvePortraitExpandDragStep(bounds, 232, 500);
-    assert.equal(stepMax.stageH, 549);
+    const stepMax = resolvePortraitExpandDragStep(bounds, 232, 600);
+    assert.equal(stepMax.stageH, 732);
     assert.equal(stepMax.hitMaxBound, true);
 
     // Commit by distance (>= 28% span = 89vp) vs cancel small drag vs commit by fast flick
@@ -46155,35 +46180,40 @@ describe('Suite 233: Portrait Video Default Half-Screen Expand & Zero-Relayout P
     assert.equal(bounds.normalH, 232);
     assert.equal(bounds.expandedH, 549);
     assert.equal(bounds.spanVp, 317);
+    assert.equal(bounds.maxExpandedH, 732);
+    assert.equal(bounds.maxSpanVp, 500);
     const availH = 915 - 42;
 
     const normalBox = computePortraitCompositorRenderBox(412, 232, 1080, 1920, 'fit');
     const expandedBox = computePortraitCompositorRenderBox(412, 549, 1080, 1920, 'fit');
+    const maxBox = computePortraitCompositorRenderBox(412, 732, 1080, 1920, 'fit');
+    assert.equal(maxBox.w, 412);
+    assert.equal(maxBox.h, 732);
     const startDown = resolvePortraitExpandCompositorPose({
       compositing: true, bounds, availH, stageW: 412, visualStageH: 232,
       anchorBoxW: normalBox.w, anchorBoxH: normalBox.h, videoW: 1080, videoH: 1920, aspectMode: 'fit'
     });
     assert.equal(startDown.active, true);
-    assert.equal(startDown.stageLayoutH, 549);
+    assert.equal(startDown.stageLayoutH, 732);
     assert.equal(startDown.panelLayoutH, 641);
-    assert.equal(startDown.panelMarginTop, -317);
+    assert.equal(startDown.panelMarginTop, -500);
     assert.equal(startDown.stageLayoutH + startDown.panelMarginTop + startDown.panelLayoutH, availH);
     assert.equal(startDown.panelTranslateY, 0);
     assert.equal(startDown.fabTranslateY, 0);
     assert.equal(startDown.videoScaleX, 1);
     assert.equal(startDown.videoScaleY, 1);
-    assert.equal(startDown.videoTranslateY, -158.5);
-    assert.equal(startDown.bottomOverlayTranslateY, -317);
+    assert.equal(startDown.videoTranslateY, -250);
+    assert.equal(startDown.bottomOverlayTranslateY, -500);
     assert.equal(startDown.progress, 0);
 
     const endDown = resolvePortraitExpandCompositorPose({
-      compositing: true, bounds, availH, stageW: 412, visualStageH: 549,
+      compositing: true, bounds, availH, stageW: 412, visualStageH: 732,
       anchorBoxW: normalBox.w, anchorBoxH: normalBox.h, videoW: 1080, videoH: 1920, aspectMode: 'fit'
     });
-    assert.equal(endDown.panelTranslateY, 317);
+    assert.equal(endDown.panelTranslateY, 500);
     assert.equal(endDown.panelTranslateY + endDown.fabTranslateY, 0);
-    assert.ok(Math.abs(normalBox.w * endDown.videoScaleX - expandedBox.w) < 0.01);
-    assert.ok(Math.abs(normalBox.h * endDown.videoScaleY - expandedBox.h) < 0.01);
+    assert.ok(Math.abs(normalBox.w * endDown.videoScaleX - maxBox.w) < 0.01);
+    assert.ok(Math.abs(normalBox.h * endDown.videoScaleY - maxBox.h) < 0.01);
     assert.equal(endDown.videoTranslateY, 0);
     assert.equal(endDown.bottomOverlayTranslateY, 0);
     assert.equal(endDown.progress, 1);
@@ -46202,8 +46232,8 @@ describe('Suite 233: Portrait Video Default Half-Screen Expand & Zero-Relayout P
       anchorBoxW: expandedBox.w, anchorBoxH: expandedBox.h, videoW: 1080, videoH: 1920, aspectMode: 'fit'
     });
     assert.equal(midUp.panelTranslateY + midUp.fabTranslateY, 0);
-    assert.equal(midUp.videoTranslateY, -79.25);
-    assert.equal(midUp.bottomOverlayTranslateY, -158.5);
+    assert.equal(midUp.videoTranslateY, (390.5 - 732) * 0.5);
+    assert.equal(midUp.bottomOverlayTranslateY, 390.5 - 732);
 
     const composed = composePortraitVideoTransform(1.5, true, 20, -10, midUp);
     assert.ok(composed.scaleX < 0);
@@ -60050,11 +60080,11 @@ describe('Suite 315: Portrait Expand Zero-Flash Hardening & Cross-Compositor Gua
       }
     }
 
-    // Expanded pose must have identity GPU scale (1.0) and zero translateY for natural-resolution playback
+    // Full-width max-expanded pose must have identity GPU scale (1.0) and zero translateY for natural-resolution playback (#828)
     const expFit = resolvePortraitAnchoredVideoTransform({
       bounds,
       stageW: 436,
-      visualStageH: bounds.expandedH,
+      visualStageH: resolvePortraitBoundsMaxH(bounds),
       videoW: 1080,
       videoH: 1920,
       aspectMode: 'fit',
@@ -60063,6 +60093,7 @@ describe('Suite 315: Portrait Expand Zero-Flash Hardening & Cross-Compositor Gua
       videoPanX: 0,
       videoPanY: 0
     });
+    assert.equal(expFit.layoutW, 436);
     assert.equal(expFit.scaleX, 1);
     assert.equal(expFit.scaleY, 1);
     assert.equal(expFit.translateY, 0);
@@ -77529,6 +77560,819 @@ describe('Suite 410: Cross-Issue Synthesis & Sibling Elevation Regression (#769 
       ['PlayerPage.ets', playerSrc]
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 411: Portrait Detail Full-Width Handle Drag & Over-Pull Direct Story Entry (#828)
+// ============================================================================
+describe('Suite 411: Portrait Detail Full-Width Handle Drag & Over-Pull Direct Story Entry (#828)', () => {
+  it('computes edge-to-edge full-width maxExpandedH across real phone viewports while protecting bottom handle & tabs (#828)', () => {
+    assert.equal(PORTRAIT_EXPAND_FULL_MIN_PANEL_HEIGHT_VP, 84);
+    assert.equal(PORTRAIT_EXPAND_FULL_MIN_GAIN_VP, 24);
+    assert.equal(PORTRAIT_EXPAND_STORY_PULL_THRESHOLD_VP, 36);
+
+    // User device: Mate 80 Pro Max (391x844, topInset 36, bottomInset 28, 9:16 video)
+    const mate80 = resolvePortraitStageExpandBounds({
+      winW: 391, winH: 844, topInset: 36, bottomInset: 28, normalH: 220,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1920, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(mate80.eligible, true);
+    assert.equal(mate80.normalH, 220);
+    assert.equal(mate80.expandedH, 517);
+    assert.equal(mate80.maxExpandedH, 695);
+    assert.equal(mate80.maxSpanVp, 475);
+    assert.equal(hasPortraitFullExpandTier(mate80), true);
+    // At maxExpandedH, 9:16 video touches both left and right screen edges with zero pillarbox
+    const mateBox = computeVideoRenderBox(391, resolvePortraitBoundsMaxH(mate80), 1080, 1920, 'fit');
+    assert.equal(mateBox.w, 391);
+    assert.equal(mateBox.h, 695);
+    assert.ok((844 - 36 - resolvePortraitBoundsMaxH(mate80)) >= 88);
+
+    // Pura 90 Pro Max (436x960) & compact 360x780 both reach edge-to-edge full width
+    const pura90 = resolvePortraitStageExpandBounds({
+      winW: 436, winH: 960, topInset: 47, bottomInset: 28, normalH: 245,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1920, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(pura90.maxExpandedH, 775);
+    assert.equal(computeVideoRenderBox(436, resolvePortraitBoundsMaxH(pura90), 1080, 1920, 'fit').w, 436);
+
+    const compact = resolvePortraitStageExpandBounds({
+      winW: 360, winH: 780, topInset: 36, bottomInset: 20, normalH: 203,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1920, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(compact.maxExpandedH, 640);
+    assert.equal(computeVideoRenderBox(360, resolvePortraitBoundsMaxH(compact), 1080, 1920, 'fit').w, 360);
+
+    // Super-tall 9:20 video and short 390x720 window stay clamped to preserve >= 84vp bottom handle + tabs
+    const ultraTall = resolvePortraitStageExpandBounds({
+      winW: 391, winH: 844, topInset: 36, bottomInset: 28, normalH: 220,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 2400, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(ultraTall.maxExpandedH, 844 - 36 - 88);
+
+    const shortWin = resolvePortraitStageExpandBounds({
+      winW: 390, winH: 720, topInset: 32, bottomInset: 20, normalH: 219,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1920, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(shortWin.maxExpandedH, 720 - 32 - 84);
+    assert.equal(hasPortraitFullExpandTier(shortWin), true);
+
+    // 2:3 portrait has full tier; 1:1 & 4:5 are already full-width at expandedH so normalize level 2 -> 1
+    const twoThree = resolvePortraitStageExpandBounds({
+      winW: 391, winH: 844, topInset: 36, bottomInset: 28, normalH: 220,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1620, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(twoThree.maxExpandedH, 587);
+    assert.equal(hasPortraitFullExpandTier(twoThree), true);
+
+    const square = resolvePortraitStageExpandBounds({
+      winW: 391, winH: 844, topInset: 36, bottomInset: 28, normalH: 220,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1080, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(square.expandedH, 391);
+    assert.equal(square.maxExpandedH, 391);
+    assert.equal(hasPortraitFullExpandTier(square), false);
+    assert.equal(normalizePortraitExpandLevel(square, 2), 1);
+
+    // geoResolvedPortraitStageHeight honors portraitStageExpandLevel 0/1/2 cleanly
+    const baseVp = {
+      winW: 391, winH: 844, stageW: 391, stageH: 220, panelWinW: 391, panelWinH: 844,
+      topInset: 36, bottomInset: 28, isFullscreen: false, isLive: false,
+      videoW: 1080, videoH: 1920, largeScreen: false, portraitStageExpandEnabled: true
+    };
+    assert.equal(geoResolvedPortraitStageHeight({ ...baseVp, portraitStageExpandLevel: 0 }), 220);
+    assert.equal(geoResolvedPortraitStageHeight({ ...baseVp, portraitStageExpandLevel: 1 }), 517);
+    assert.equal(geoResolvedPortraitStageHeight({ ...baseVp, portraitStageExpandLevel: 2 }), 695);
+    assert.equal(resolvePortraitStageEffectiveHeightForLevel(mate80, 2, -1), 695);
+    assert.equal(resolvePortraitExpandLevelHeight(mate80, 2), 695);
+  });
+
+  it('resolves 3-tier drag settlement, over-pull Story HUD progression/cancel, and panel/video-stage pull-down into Story (#828)', () => {
+    const bounds = resolvePortraitStageExpandBounds({
+      winW: 391, winH: 844, topInset: 36, bottomInset: 28, normalH: 220,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1920, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(resolvePortraitBoundsMaxH(bounds), 695);
+    assert.equal(resolvePortraitBoundsMaxSpan(bounds), 475);
+
+    // Dragging down from half (517) expands smoothly to full (695) and reports rawStageH for over-pull
+    const toFull = resolvePortraitExpandDragStep(bounds, 517, 178);
+    assert.equal(toFull.stageH, 695);
+    assert.equal(toFull.hitMaxBound, true);
+    assert.equal(toFull.rawStageH, 695);
+
+    const overPullStep = resolvePortraitExpandDragStep(bounds, 517, 220);
+    assert.equal(overPullStep.stageH, 695);
+    assert.equal(overPullStep.hitMaxBound, true);
+    assert.equal(overPullStep.rawStageH, 737);
+
+    // Over-pull Story HUD state machine: progress -> armed -> pull-back cancel -> cleared on shrink
+    const storyProg = resolvePortraitExpandStoryOverPull(715, 695, true, false);
+    assert.equal(storyProg.armed, false);
+    assert.equal(storyProg.shouldShowHud, true);
+    assert.equal(storyProg.hudText, '继续下滑进入竖屏观看');
+    assert.ok(storyProg.pullShiftVp > 0 && storyProg.pullShiftVp < 4);
+
+    const storyArmed = resolvePortraitExpandStoryOverPull(731, 695, true, true);
+    assert.equal(storyArmed.armed, true);
+    assert.equal(storyArmed.shouldShowHud, true);
+    assert.equal(storyArmed.hudText, '松手进入竖屏观看（拉回取消）');
+    assert.equal(storyArmed.pullShiftVp, 4);
+
+    const storyCancelled = resolvePortraitExpandStoryOverPull(696, 695, true, true);
+    assert.equal(storyCancelled.armed, false);
+    assert.equal(storyCancelled.shouldShowHud, true);
+    assert.equal(storyCancelled.hudText, '已取消进入竖屏观看');
+
+    const storyCleared = resolvePortraitExpandStoryOverPull(670, 695, true, true);
+    assert.equal(storyCleared.armed, false);
+    assert.equal(storyCleared.shouldShowHud, false);
+    assert.equal(storyCleared.hudText, '');
+
+    // Disabled story pull suppresses HUD & arming completely
+    const storyDisabled = resolvePortraitExpandStoryOverPull(760, 695, false, false);
+    assert.equal(storyDisabled.armed, false);
+    assert.equal(storyDisabled.shouldShowHud, false);
+
+    // 3-tier drag finish settlement across all start tiers
+    assert.deepEqual(resolvePortraitExpandLevelDragFinish(bounds, 580, 517, 40, 1), { targetLevel: 2, changed: true });
+    assert.deepEqual(resolvePortraitExpandLevelDragFinish(bounds, 540, 517, 40, 1), { targetLevel: 1, changed: false });
+    assert.deepEqual(resolvePortraitExpandLevelDragFinish(bounds, 540, 517, 600, 1), { targetLevel: 2, changed: true });
+    assert.deepEqual(resolvePortraitExpandLevelDragFinish(bounds, 420, 517, -40, 1), { targetLevel: 0, changed: true });
+    assert.deepEqual(resolvePortraitExpandLevelDragFinish(bounds, 600, 695, -40, 2), { targetLevel: 1, changed: true });
+    assert.deepEqual(resolvePortraitExpandLevelDragFinish(bounds, 390, 695, -40, 2), { targetLevel: 0, changed: true });
+    assert.deepEqual(resolvePortraitExpandLevelDragFinish(bounds, 665, 695, -20, 2), { targetLevel: 2, changed: false });
+    assert.deepEqual(resolvePortraitExpandLevelDragFinish(bounds, 680, 220, 60, 0), { targetLevel: 2, changed: true });
+    assert.deepEqual(resolvePortraitExpandLevelDragFinish(bounds, 460, 220, 60, 0), { targetLevel: 1, changed: true });
+
+    // 3-tier settle plan supports commit_immediate at fullH and animate_from_compositing between half <-> full
+    const planFullCommit = resolvePortraitExpandSettlePlan({
+      eligible: true, spanVp: bounds.spanVp, normalH: bounds.normalH, expandedH: bounds.expandedH,
+      maxExpandedH: bounds.maxExpandedH, targetExpanded: true, targetLevel: 2,
+      compositing: true, currentVisualH: 695, animate: true,
+      windowRotating: false, orientationTransitioning: false, reduceMotion: false
+    });
+    assert.equal(planFullCommit.mode, 'commit_immediate');
+    assert.equal(planFullCommit.targetLevel, 2);
+    assert.equal(planFullCommit.targetH, 695);
+
+    const planHalfToFull = resolvePortraitExpandSettlePlan({
+      eligible: true, spanVp: bounds.spanVp, normalH: bounds.normalH, expandedH: bounds.expandedH,
+      maxExpandedH: bounds.maxExpandedH, targetExpanded: true, targetLevel: 2,
+      compositing: true, currentVisualH: 600, animate: true,
+      windowRotating: false, orientationTransitioning: false, reduceMotion: false
+    });
+    assert.equal(planHalfToFull.mode, 'animate_from_compositing');
+    assert.equal(planHalfToFull.targetLevel, 2);
+    assert.equal(planHalfToFull.targetH, 695);
+
+    // Panel pull capture & scroll block allow pulling down from half-expanded state when at top (and never hijack scrolled list)
+    assert.equal(shouldCapturePanelPullGesture({
+      eligible: true, videoCollapsed: false, isExpanded: true, activeListFromTop: 0,
+      deltaX: 1, deltaY: 20, anySheetOpen: false, heroActive: false,
+      commentTextSelecting: false, windowRotating: false, orientationTransitioning: false,
+      inVideoCollapseCooldown: false, canExpandFurther: true
+    }), 'expand');
+    assert.equal(shouldCapturePanelPullGesture({
+      eligible: true, videoCollapsed: false, isExpanded: true, activeListFromTop: 90,
+      deltaX: 1, deltaY: 20, anySheetOpen: false, heroActive: false,
+      commentTextSelecting: false, windowRotating: false, orientationTransitioning: false,
+      inVideoCollapseCooldown: false, canExpandFurther: true
+    }), 'none');
+
+    // Full PortraitExpandDragTracker panel pull: half (517) -> full (695) -> over-pull Story -> enterStory=true
+    const tracker = new PortraitExpandDragTracker();
+    tracker.onTouchDown(195, 600, 0, 517, 1000);
+    assert.equal(tracker.shouldBlockListScroll({
+      eligible: true, videoCollapsed: false, isExpanded: true, scrollOffset: -4,
+      isUserDrag: true, activeListFromTop: 0, nowMs: 1010, canExpandFurther: true
+    }), true);
+    const mvExpand = tracker.onTouchMove(195, 740, 1050, bounds, true, false, false, false, false, false, false, false, false, true, true);
+    assert.equal(mvExpand.captured, true);
+    assert.equal(mvExpand.stageH, 649);
+    assert.equal(mvExpand.storyArmed, false);
+    const mvOver = tracker.onTouchMove(195, 830, 1100, bounds, true, false, false, false, false, false, false, false, false, true, true);
+    assert.equal(mvOver.stageH, 695);
+    assert.equal(mvOver.storyArmed, true);
+    assert.equal(mvOver.storyHudText, '松手进入竖屏观看（拉回取消）');
+    const endStory = tracker.onTouchEndLevel(bounds, 1, false, 1120);
+    assert.equal(endStory.wasDragging, true);
+    assert.equal(endStory.enterStory, true);
+    assert.equal(endStory.targetLevel, 2);
+
+    // Video stage center pull from normal (220) all the way past full (695 + 40) -> enterStory=true
+    tracker.beginVideoStageDrag(220, 0, 0);
+    const vFull = tracker.updateVideoStageDrag(bounds, 475, true);
+    assert.equal(vFull.stageH, 695);
+    assert.equal(vFull.storyArmed, false);
+    const vStory = tracker.updateVideoStageDrag(bounds, 520, true);
+    assert.equal(vStory.stageH, 695);
+    assert.equal(vStory.storyArmed, true);
+    const vEnd = tracker.finishVideoStageDragLevel(bounds, 100, 2000);
+    assert.equal(vEnd.enterStory, true);
+  });
+
+  it('guards PlayerPortraitExpandHandle, PlayerPage 3-tier wiring, FAB overlap suppression & zero Emoji (#828)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets'), 'utf8');
+    const handleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPortraitExpandHandle.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const geoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'), 'utf8');
+    const setGestureSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+    const setPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+
+    assert.equal(handleSrc.includes('@Prop expandLevel: PortraitExpandLevel = 0;'), true);
+    assert.equal(handleSrc.includes('@Prop canPullToStory: boolean = false;'), true);
+    assert.equal(handleSrc.includes('resolvePortraitExpandStoryOverPull('), true);
+    assert.equal(handleSrc.includes('resolvePortraitExpandLevelDragFinish('), true);
+    assert.equal(playerSrc.includes('@State private portraitStageExpandLevel: PortraitExpandLevel = 0;'), true);
+    assert.equal(playerSrc.includes('private finishPortraitOverPullToStory(): void {'), true);
+    assert.equal(playerSrc.includes('compactPanelHeight: this.isCompactPanelHeight() || this.isPortraitStageFullExpandedActive(),'), true);
+    assert.equal(playerSrc.includes('resolvePortraitBoundsMaxH(this.portraitExpandHost.compBounds)'), true);
+    assert.equal(playerSrc.includes('-resolvePortraitBoundsMaxSpan(this.portraitExpandHost.compBounds)'), true);
+    assert.equal(geoSrc.includes('portraitStageExpandLevel?: PortraitExpandLevel;'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerPortraitExpandRules.ets', rulesSrc],
+      ['PlayerPortraitExpandHandle.ets', handleSrc],
+      ['PlayerLayoutGeometry.ets', geoSrc],
+      ['SettingsGesturePage.ets', setGestureSrc],
+      ['SettingsPlayerPages.ets', setPlayerSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite: App access_key Non-Destructive Lifecycle, OAuth2 Refresh & Share Auth UX (#829)
+// ============================================================================
+describe('Suite 412: App access_key lifecycle, OAuth2 refresh & whisper share error UX (#829)', () => {
+  it('classifies oauth2/info responses strictly: only explicit auth rejection revokes cached key; 412/429/-352/-799/5xx preserve it', () => {
+    const validLong = classifyOAuth2InfoResponse(
+      200,
+      true,
+      0,
+      { code: 0, data: { mid: 10086, access_token: 'ak1', expires_in: 14184000, refresh: false } },
+      10086
+    );
+    assert.equal(validLong.status, 'valid');
+    assert.equal(validLong.mid, 10086);
+    assert.equal(validLong.expiresInSec, 14184000);
+    assert.equal(validLong.needsRefresh, false);
+    assert.equal(shouldPreserveCachedAppKey(validLong.status), true);
+
+    const validNeedsRefresh = classifyOAuth2InfoResponse(
+      200,
+      true,
+      0,
+      { code: 0, data: { mid: 10086, expires_in: 14184000, refresh: true } },
+      10086
+    );
+    assert.equal(validNeedsRefresh.status, 'valid');
+    assert.equal(validNeedsRefresh.needsRefresh, true);
+
+    const validExpiringSoon = classifyOAuth2InfoResponse(
+      200,
+      true,
+      0,
+      { code: 0, data: { mid: 10086, expires_in: APP_KEY_PROACTIVE_REFRESH_THRESHOLD_SEC - 10, refresh: false } },
+      10086
+    );
+    assert.equal(validExpiringSoon.status, 'valid');
+    assert.equal(validExpiringSoon.needsRefresh, true);
+
+    // Transient HTTP / risk-control / rate-limit / non-JSON responses MUST return network_err (never wipe cached key)
+    for (const [http, ok, code, raw] of [
+      [0, false, -1, null],
+      [502, false, -1, null],
+      [412, false, -412, null],
+      [429, false, -799, { code: -799 }],
+      [403, false, -403, { code: -403 }],
+      [200, false, -352, { code: -352 }],
+      [200, false, -799, { code: -799 }],
+      [200, false, -504, { code: -504 }],
+      [200, false, -1, null],
+      [200, true, 0, { code: 0 }]
+    ] as Array<[number, boolean, number, Record<string, Object> | null]>) {
+      const ev = classifyOAuth2InfoResponse(http, ok, code, raw, 10086);
+      assert.equal(ev.status, 'network_err', `http=${http} code=${code} must be network_err`);
+      assert.equal(shouldPreserveCachedAppKey(ev.status), true);
+    }
+
+    // Explicit auth rejections (-101, -2, -663, mid=0, mid mismatch) MUST return rejected
+    for (const code of [-101, -2, -663]) {
+      const ev = classifyOAuth2InfoResponse(200, false, code, { code }, 10086);
+      assert.equal(ev.status, 'rejected', `auth code=${code} must be rejected`);
+      assert.equal(shouldPreserveCachedAppKey(ev.status), false);
+    }
+    const midMismatch = classifyOAuth2InfoResponse(
+      200,
+      true,
+      0,
+      { code: 0, data: { mid: 99999, expires_in: 1000 } },
+      10086
+    );
+    assert.equal(midMismatch.status, 'rejected');
+    const midZero = classifyOAuth2InfoResponse(
+      200,
+      true,
+      0,
+      { code: 0, data: { mid: 0, expires_in: 0 } },
+      10086
+    );
+    assert.equal(midZero.status, 'rejected');
+  });
+
+  it('parses oauth2/refresh_token payloads (nested token_info + cookie_info & top-level) and rejects mismatched mid or non-zero status', () => {
+    const nested = parseOAuth2RefreshResponse({
+      code: 0,
+      data: {
+        status: 0,
+        token_info: {
+          mid: 10086,
+          access_token: 'new_ak_123',
+          refresh_token: 'new_rt_456',
+          expires_in: 15552000
+        },
+        cookie_info: {
+          cookies: [
+            { name: 'SESSDATA', value: 'new_sess' },
+            { name: 'bili_jct', value: 'new_csrf' },
+            { name: 'DedeUserID', value: '10086' }
+          ]
+        }
+      }
+    }, 10086);
+    assert.equal(nested.ok, true);
+    assert.equal(nested.accessToken, 'new_ak_123');
+    assert.equal(nested.refreshToken, 'new_rt_456');
+    assert.equal(nested.mid, 10086);
+    assert.equal(nested.expiresInSec, 15552000);
+    assert.equal(nested.hasCookies, true);
+    assert.equal(nested.cookies['SESSDATA'], 'new_sess');
+    assert.equal(nested.cookies['bili_jct'], 'new_csrf');
+
+    const flat = parseOAuth2RefreshResponse({
+      code: 0,
+      data: {
+        mid: 10086,
+        access_token: 'flat_ak',
+        refresh_token: 'flat_rt',
+        expires_in: 86400
+      }
+    }, 10086);
+    assert.equal(flat.ok, true);
+    assert.equal(flat.accessToken, 'flat_ak');
+    assert.equal(flat.refreshToken, 'flat_rt');
+    assert.equal(flat.hasCookies, false);
+
+    assert.equal(parseOAuth2RefreshResponse({ code: -101, data: null as unknown as Object }, 10086).ok, false);
+    assert.equal(parseOAuth2RefreshResponse({ code: 0, data: { status: 1, token_info: { mid: 10086, access_token: 'x' } } }, 10086).ok, false);
+    assert.equal(parseOAuth2RefreshResponse({ code: 0, data: { status: 0, token_info: { mid: 99999, access_token: 'x' } } }, 10086).ok, false);
+  });
+
+  it('throttles repeated Web-Cookie confirm -101 probes per session, merges multi-account App credentials, and governs Share Sheet UX', () => {
+    const t0 = 1_700_000_000_000;
+    assert.equal(shouldThrottleCookieConfirm(t0, 'u_10086', 'u_10086', t0 + 60_000, false), true);
+    assert.equal(shouldThrottleCookieConfirm(t0, 'u_10086', 'u_10086', t0 + COOKIE_CONFIRM_REJECT_COOLDOWN_MS + 1, false), false);
+    assert.equal(shouldThrottleCookieConfirm(t0, 'u_10086', 'u_20000', t0 + 1000, false), false);
+    assert.equal(shouldThrottleCookieConfirm(t0, 'u_10086', 'u_10086', t0 + 1000, true), false);
+
+    assert.equal(shouldRetryTvPollCode(86039), true);
+    assert.equal(shouldRetryTvPollCode(86090), true);
+    assert.equal(shouldRetryTvPollCode(86038), false);
+    assert.equal(shouldRetryTvPollCode(-101), false);
+
+    const inherited = mergeSavedAccountAppCredentials(
+      undefined, undefined, undefined,
+      'store_ak', '783bbb7264451d82', 'store_rt',
+      'prev_ak', 'prev_iss', 'prev_rt'
+    );
+    assert.deepEqual(inherited, {
+      appAccessKey: 'store_ak',
+      appAccessKeyIssuer: '783bbb7264451d82',
+      appRefreshToken: 'store_rt'
+    });
+
+    const fromPrev = mergeSavedAccountAppCredentials(
+      '', '', '',
+      '', '', '',
+      'prev_ak', '783bbb7264451d82', 'prev_rt'
+    );
+    assert.deepEqual(fromPrev, {
+      appAccessKey: 'prev_ak',
+      appAccessKeyIssuer: '783bbb7264451d82',
+      appRefreshToken: 'prev_rt'
+    });
+
+    assert.equal(isShareErrorAppAuthMissing('grpc_no_ak', -101), true);
+    assert.equal(isShareErrorAppAuthMissing('grpc', -663), true);
+    assert.equal(isShareErrorAppAuthMissing('grpc', 16), true);
+    assert.equal(isShareErrorAppAuthMissing('grpc', 25003), false);
+    assert.equal(isShareErrorAppAuthMissing('guard', -101), false);
+
+    assert.equal(shouldSurfaceShareToastError(true), false, 'Open Share Sheet renders inline error banner; must not stack duplicate Toast');
+    assert.equal(shouldSurfaceShareToastError(false), true, 'Closed Share Sheet still surfaces async failure via Toast');
+
+    assert.equal(resolveLoginInitialQrMode(undefined), 'web', 'Default login QR mode must stay web per #259');
+    assert.equal(resolveLoginInitialQrMode(''), 'web');
+    assert.equal(resolveLoginInitialQrMode('web'), 'web');
+    assert.equal(resolveLoginInitialQrMode('app'), 'app');
+    assert.equal(resolveLoginInitialQrMode('APP'), 'app');
+  });
+
+  it('guards #829 non-destructive auth wiring, backup/account persistence, Share Sheet App-auth CTA, and zero literal Emoji', () => {
+    const authSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliAuthApi.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliAppAuthRules.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const msgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliMessageApi.ets'), 'utf8');
+    const loginSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/LoginPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+
+    // invalidateAppAccessKey MUST NOT blindly wipe PrefsStore.clearAppAccessKey()
+    const invStart = authSrc.indexOf('static invalidateAppAccessKey(');
+    const invEnd = authSrc.indexOf('private static appPassportHeaders(', invStart);
+    assert.ok(invStart > 0 && invEnd > invStart);
+    const invBody = authSrc.slice(invStart, invEnd);
+    assert.equal(invBody.includes('PrefsStore.clearAppAccessKey('), false, 'invalidateAppAccessKey must not destructively clear persisted access_key');
+
+    // ensureAppAccessKey MUST use classifyOAuth2InfoResponse & tryRefreshAppAccessKey
+    assert.equal(authSrc.includes('classifyOAuth2InfoResponse('), true);
+    assert.equal(authSrc.includes('/x/passport-login/oauth2/refresh_token'), true);
+    assert.equal(authSrc.includes('/x/passport-login/confirm/refresh'), true);
+    assert.equal(authSrc.includes('BalaAuthDiag'), false, 'Temporary diagnostic probe must not remain in production code');
+
+    // PrefsStore persists appRefreshToken + backs up App credentials in AuthBackupPayload & SavedAccountEntry
+    assert.equal(prefsSrc.includes('loadAppRefreshToken('), true);
+    assert.equal(prefsSrc.includes('bili_app_ak_refresh'), true);
+    assert.equal(prefsSrc.includes('mergeSavedAccountAppCredentials('), true);
+
+    // LoginPage restores App credentials on switchAccount & accepts optional initialQrMode (defaulting to web)
+    assert.equal(loginSrc.includes('resolveLoginInitialQrMode(this.initialQrMode)'), true);
+    assert.equal(loginSrc.includes('acc.appAccessKey'), true);
+    assert.equal(indexSrc.includes('preferQrMode'), true);
+
+    // PlayerPage & Share Sheet suppress duplicate Toast and expose player_share_app_auth_btn
+    assert.equal(playerSrc.includes('shouldSurfaceShareToastError(this.shareSheetOpen)'), true);
+    assert.equal(playerSrc.includes('isShareErrorAppAuthMissing(res.via, res.code)'), true);
+    assert.equal(sheetSrc.includes("id('player_share_app_auth_btn')"), true);
+    assert.equal(msgSrc.includes('runNonDestructiveAuthDiag'), false);
+
+    // Zero literal Emoji across all modified files
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['BiliAppAuthRules.ets', rulesSrc],
+      ['BiliAuthApi.ets', authSrc],
+      ['BiliMessageApi.ets', msgSrc],
+      ['PlayerEpisodeShareSheets.ets', sheetSrc],
+      ['LoginPage.ets', loginSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+
+// ============================================================================
+// Suite 413: Preserve Active Background Listen Before Manual Play Start (#831)
+// ============================================================================
+describe('Suite 413: Preserve Active Background Listen Before Manual Play Start (#831)', () => {
+  it('defers interrupting active background audio only when entering non-auto-play sessions without handoff/return (#831)', () => {
+    const manualWithAudio = {
+      adoptedLive: false,
+      fromInAppPip: false,
+      fromBgListen: false,
+      willAutoPlay: false,
+      hasActiveAudioSession: true
+    };
+    assert.equal(playerShouldDeferAudioInterruptOnEntry(manualWithAudio), true);
+    assert.equal(playerShouldDeferAudioInterruptOnEntry({ ...manualWithAudio, hasActiveAudioSession: false }), false);
+    assert.equal(playerShouldDeferAudioInterruptOnEntry({ ...manualWithAudio, willAutoPlay: true }), false);
+    assert.equal(playerShouldDeferAudioInterruptOnEntry({ ...manualWithAudio, adoptedLive: true }), false);
+    assert.equal(playerShouldDeferAudioInterruptOnEntry({ ...manualWithAudio, fromInAppPip: true }), false);
+    assert.equal(playerShouldDeferAudioInterruptOnEntry({ ...manualWithAudio, fromBgListen: true }), false);
+
+    // Pair with predictPlayerSessionAutoPlay across manual play, Wi-Fi-only cellular, and network holds
+    const baseVod = {
+      adoptedLive: false,
+      adoptedIsPlaying: false,
+      forceAutoPlay: false,
+      autoPlayOnEnter: false,
+      autoPlayWifiOnly: false,
+      isCellular: false,
+      isOffline: false,
+      isBangumi: false,
+      isLive: false,
+      bypassNetworkHold: false,
+      dataSaverReadMode: false,
+      cellularWarn: false
+    };
+    const predManual = predictPlayerSessionAutoPlay(baseVod);
+    assert.equal(
+      playerShouldDeferAudioInterruptOnEntry({ ...manualWithAudio, willAutoPlay: predManual.willAutoPlay }),
+      true
+    );
+    const predWifiOnlyCell = predictPlayerSessionAutoPlay({
+      ...baseVod,
+      autoPlayOnEnter: true,
+      autoPlayWifiOnly: true,
+      isCellular: true
+    });
+    assert.equal(
+      playerShouldDeferAudioInterruptOnEntry({ ...manualWithAudio, willAutoPlay: predWifiOnlyCell.willAutoPlay }),
+      true
+    );
+    const predDataSaver = predictPlayerSessionAutoPlay({
+      ...baseVod,
+      autoPlayOnEnter: true,
+      isCellular: true,
+      dataSaverReadMode: true
+    });
+    assert.equal(
+      playerShouldDeferAudioInterruptOnEntry({ ...manualWithAudio, willAutoPlay: predDataSaver.willAutoPlay }),
+      true
+    );
+    const predAutoPlay = predictPlayerSessionAutoPlay({ ...baseVod, autoPlayOnEnter: true });
+    assert.equal(
+      playerShouldDeferAudioInterruptOnEntry({ ...manualWithAudio, willAutoPlay: predAutoPlay.willAutoPlay }),
+      false
+    );
+  });
+
+  it('prevents unplayed manual-start VOD & Live pages from overwriting active background audio on leave or system background (#831)', () => {
+    const vodLeaveBase = {
+      autoBgListenOnLeave: true,
+      bgPlayEnabled: true,
+      isLive: false,
+      canHandoff: true,
+      remoteCastActive: false,
+      dataSaverOrCellularHold: false,
+      hasPlayError: false,
+      wasPlaying: false,
+      completedAtEnd: false,
+      hasLoadedProgressOrMedia: true
+    };
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...vodLeaveBase, awaitingManualStart: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...vodLeaveBase, externalAudioPlaying: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...vodLeaveBase, awaitingManualStart: false, externalAudioPlaying: false }), 'handoff_paused');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...vodLeaveBase, wasPlaying: true, awaitingManualStart: false }), 'handoff_playing');
+
+    const vodSysBgBase = {
+      autoBgListenOnLeave: true,
+      bgPlayEnabled: true,
+      isLive: false,
+      alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false,
+      pipActiveOrArmed: false,
+      remoteCastActive: false,
+      pageDisposedOrPopped: false,
+      holdOrError: false,
+      hasMediaSource: true,
+      hasSeparateAudioStream: true,
+      wasPlaying: false
+    };
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...vodSysBgBase, awaitingManualStart: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...vodSysBgBase, externalAudioPlaying: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...vodSysBgBase, awaitingManualStart: false, externalAudioPlaying: false }), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...vodSysBgBase, wasPlaying: true }), 'switch_audio_playing');
+
+    const liveLeaveBase = {
+      liveAutoBgListenOnLeave: true,
+      liveBgPlayEnabled: true,
+      roomId: 123456,
+      remoteCastActive: false,
+      hasPlayError: false,
+      wasPlaying: false,
+      awaitingManualStart: false,
+      hasLiveMediaReady: true
+    };
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...liveLeaveBase, awaitingManualStart: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnLeave({ ...liveLeaveBase, externalAudioPlaying: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnLeave(liveLeaveBase), 'handoff_paused');
+
+    const liveSysBgBase = {
+      liveAutoBgListenOnLeave: true,
+      liveBgPlayEnabled: true,
+      alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false,
+      pipActiveOrArmed: false,
+      remoteCastActive: false,
+      pageDisposedOrPopped: false,
+      hasPlayError: false,
+      hasLiveMediaReady: true,
+      wasPlaying: false
+    };
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...liveSysBgBase, awaitingManualStart: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...liveSysBgBase, externalAudioPlaying: true }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...liveSysBgBase, wasPlaying: true }), 'keep_audio_playing');
+  });
+
+  it('locks down full-stack preemption hook, passive-prepare AVSession guard, page wiring & zero Emoji (#831)', () => {
+    const files: Array<[string, string]> = [
+      ['PlayerAudioModeRules.ets', 'entry/src/main/ets/feature/player/PlayerAudioModeRules.ets'],
+      ['LiveBgListenRules.ets', 'entry/src/main/ets/feature/live/LiveBgListenRules.ets'],
+      ['AvPlayerController.ets', 'entry/src/main/ets/core/player/AvPlayerController.ets'],
+      ['AudioPlayerManager.ets', 'entry/src/main/ets/core/player/AudioPlayerManager.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets'],
+      ['LiveBgListenController.ets', 'entry/src/main/ets/feature/live/LiveBgListenController.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const byName = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      byName.set(name, src);
+    }
+
+    const avSrc = byName.get('AvPlayerController.ets')!;
+    assert.equal(avSrc.includes('static setAudioFocusClaimListener('), true);
+    assert.equal(avSrc.includes('if (AvPlayerController.activeOwner === this || this.remoteCastActive) {\n            this.flushDeferredAvSession(boundGen);') ||
+      avSrc.includes('if (AvPlayerController.activeOwner === this || this.remoteCastActive) {\r\n            this.flushDeferredAvSession(boundGen);'), true);
+
+    const audioSrc = byName.get('AudioPlayerManager.ets')!;
+    assert.equal(audioSrc.includes('AvPlayerController.setAudioFocusClaimListener('), true);
+    assert.equal(audioSrc.includes('hasActiveSession(): boolean'), true);
+    assert.equal(audioSrc.includes('isActivelyPlaying(): boolean'), true);
+    assert.equal(audioSrc.includes('getActiveController(): AvPlayerController | null'), true);
+    assert.equal(audioSrc.includes('private handleExternalAudioFocusClaimed('), true);
+
+    const playerSrc = byName.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('playerShouldDeferAudioInterruptOnEntry('), true);
+    assert.equal(playerSrc.includes('AvPlayerController.silenceActiveOwnerOnNewPlayerEntry(AudioPlayerManager.shared().getActiveController())'), true);
+    assert.equal(playerSrc.includes('awaitingManualStart: this.awaitingManualStart'), true);
+    assert.equal(playerSrc.includes('externalAudioPlaying: AudioPlayerManager.shared().isActivelyPlaying()'), true);
+    assert.equal(playerSrc.includes('if (this.isPlaying || this.playStartPending) {\n          this.awaitingManualStart = false;') ||
+      playerSrc.includes('if (this.isPlaying || this.playStartPending) {\r\n          this.awaitingManualStart = false;'), true);
+
+    const liveSrc = byName.get('LivePlayerPage.ets')!;
+    assert.equal(liveSrc.includes('playerShouldDeferAudioInterruptOnEntry('), true);
+    assert.equal(liveSrc.includes('AvPlayerController.silenceActiveOwnerOnNewPlayerEntry(AudioPlayerManager.shared().getActiveController())'), true);
+
+    const liveBgSrc = byName.get('LiveBgListenController.ets')!;
+    assert.equal(liveBgSrc.includes('externalAudioPlaying: AudioPlayerManager.shared().isActivelyPlaying()'), true);
+  });
+});
+
+// ============================================================================
+// Suite 414: Cross-Issue Synthesis & Sibling Elevation Regression
+// (#828 / #829 / #831)
+// ============================================================================
+describe('Suite 414: Cross-Issue Synthesis & Sibling Elevation Regression (#828 / #829 / #831)', () => {
+  it('keeps #828 three-tier portrait bounds aligned with #769 critically-damped settle and level finish', () => {
+    const bounds = resolvePortraitStageExpandBounds({
+      winW: 391, winH: 844, topInset: 36, bottomInset: 28, normalH: 220,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1920, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(bounds.eligible, true);
+    assert.equal(bounds.expandedH, 517);
+    assert.equal(bounds.maxExpandedH, 695);
+    assert.equal(resolvePortraitBoundsMaxH(bounds), 695);
+    assert.equal(resolvePortraitBoundsMaxSpan(bounds), 475);
+
+    const plan = resolvePortraitExpandSettlePlan({
+      eligible: true,
+      spanVp: bounds.spanVp,
+      normalH: bounds.normalH,
+      expandedH: bounds.expandedH,
+      maxExpandedH: bounds.maxExpandedH,
+      targetExpanded: true,
+      targetLevel: 2,
+      compositing: false,
+      currentVisualH: bounds.expandedH,
+      animate: true,
+      windowRotating: false,
+      orientationTransitioning: false,
+      reduceMotion: false
+    });
+    assert.equal(plan.targetLevel, 2);
+    assert.equal(plan.targetExpanded, true);
+    assert.equal(plan.targetH, 695);
+    const curve = resolvePortraitExpandSettleCurveSpec(
+      bounds.expandedH, 695, 0, resolvePortraitBoundsMaxSpan(bounds), 250, 'balanced', true
+    );
+    assert.equal(curve.useSpring, true);
+    const fin = resolvePortraitExpandLevelDragFinish(bounds, 695, bounds.expandedH, 0, 1);
+    assert.equal(fin.targetLevel, 2);
+    assert.equal(fin.changed, true);
+    // Level 2 normalizes to 1 for square/square-like bounds without a full tier
+    const square = resolvePortraitStageExpandBounds({
+      winW: 391, winH: 844, topInset: 36, bottomInset: 28, normalH: 220,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1080, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(normalizePortraitExpandLevel(square, 2), 1);
+    assert.equal(resolvePortraitExpandLevelHeight(square, 2), square.expandedH);
+  });
+
+  it('unifies #831 background-listen deferral with #778 manual-start hold and Story/listening sibling guards', () => {
+    const manualPred = predictPlayerSessionAutoPlay({
+      adoptedLive: false, adoptedIsPlaying: false, forceAutoPlay: false,
+      autoPlayOnEnter: false, autoPlayWifiOnly: false, isCellular: false,
+      isOffline: false, isBangumi: false, isLive: false,
+      bypassNetworkHold: false, dataSaverReadMode: false, cellularWarn: false
+    });
+    assert.equal(playerShouldDeferAudioInterruptOnEntry({
+      adoptedLive: false, fromInAppPip: false, fromBgListen: false,
+      willAutoPlay: manualPred.willAutoPlay, hasActiveAudioSession: true
+    }), true);
+    assert.equal(resolvePortraitAutoExpandOnEnter({
+      eligible: true, defaultExpandEnabled: true, alreadyAppliedInSession: false,
+      userTouchedInSession: false, videoCollapsed: false, hasCommentJump: false,
+      holdDefaultStageForManualCover: true
+    }), false);
+    // Leave/system-background must not replace active listening session while manual start is unplayed
+    assert.equal(playerResolveAutoBgListenOnLeave({
+      autoBgListenOnLeave: true, bgPlayEnabled: true, isLive: false, canHandoff: true,
+      remoteCastActive: false, dataSaverOrCellularHold: false, hasPlayError: false,
+      wasPlaying: false, completedAtEnd: false, hasLoadedProgressOrMedia: true,
+      awaitingManualStart: true, externalAudioPlaying: true
+    }), 'none');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({
+      liveAutoBgListenOnLeave: true, liveBgPlayEnabled: true, alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false, pipActiveOrArmed: false, remoteCastActive: false,
+      pageDisposedOrPopped: false, hasPlayError: false, hasLiveMediaReady: true,
+      wasPlaying: false, awaitingManualStart: true, externalAudioPlaying: true
+    }), 'none');
+  });
+
+  it('closes #829 vault-safe app credential recovery and share UX without regressing #776 failover', () => {
+    // Policy round-trip: credentials survive backup/account merge and app-auth missing UX is classified
+    const merged = mergeSavedAccountAppCredentials(
+      '', '', '', 'ak_live', 'app_key', 'refresh_live', 'ak_backup', 'backup_key', 'refresh_backup'
+    );
+    assert.equal(merged.appAccessKey, 'ak_live');
+    assert.equal(merged.appRefreshToken, 'refresh_live');
+    assert.equal(isShareErrorAppAuthMissing('grpc_no_ak', 0), true);
+    assert.equal(isShareErrorAppAuthMissing('grpc', -101), true);
+    assert.equal(isShareErrorAppAuthMissing('grpc', 21047), false);
+    assert.equal(shouldSurfaceShareToastError(true), false);
+    assert.equal(shouldSurfaceShareToastError(false), true);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const shareSrc = read('entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets');
+    const msgSrc = read('entry/src/main/ets/core/api/BiliMessageApi.ets');
+    const authSrc = read('entry/src/main/ets/core/api/BiliAuthApi.ets');
+    const rulesSrc = read('entry/src/main/ets/core/api/BiliAppAuthRules.ets');
+
+    // Vault-safe storage for both app access_key and app refresh token
+    assert.equal(prefsSrc.includes("putAuthSecret('bili_app_ak', VAULT_AAD_APP_AK"), true);
+    assert.equal(prefsSrc.includes("getAuthSecret('bili_app_ak', VAULT_AAD_APP_AK"), true);
+    assert.equal(prefsSrc.includes("putAuthSecret('bili_app_ak_refresh', VAULT_AAD_REFRESH_TOKEN"), true);
+    assert.equal(prefsSrc.includes("getAuthSecret('bili_app_ak_refresh', VAULT_AAD_REFRESH_TOKEN"), true);
+    assert.equal(prefsSrc.includes('recoverAppCredForMid('), true);
+    assert.equal(rulesSrc.includes('classifyOAuth2InfoResponse('), true);
+    assert.equal(authSrc.includes('oauth2/refresh_token'), true);
+    assert.equal(authSrc.includes('shouldThrottleCookieConfirm('), true);
+    assert.equal(playerSrc.includes('isShareErrorAppAuthMissing(') || shareSrc.includes('isShareErrorAppAuthMissing('), true);
+    assert.equal(shareSrc.includes("id('player_share_app_auth_btn')") || playerSrc.includes("id('player_share_app_auth_btn')"), true);
+    // #776 share contact failover remains intact after #829 credential lifecycle rework
+    assert.equal(msgSrc.includes('BILI_IM_GRPC_PRIMARY_BASE'), true);
+    assert.equal(msgSrc.includes('BiliAuthApi.ensureAppAccessKey(true)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of [
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/api/BiliAppAuthRules.ets',
+      'entry/src/main/ets/core/api/BiliAuthApi.ets',
+      'entry/src/main/ets/core/api/BiliFeedApi.ets',
+      'entry/src/main/ets/core/api/BiliMessageApi.ets',
+      'entry/src/main/ets/core/api/BiliUpSpaceApi.ets',
+      'entry/src/main/ets/feature/mine/LoginPage.ets',
+      'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/pages/Index.ets',
+      'entry/src/main/ets/core/player/AudioPlayerManager.ets',
+      'entry/src/main/ets/core/player/AvPlayerController.ets',
+      'entry/src/main/ets/feature/live/LiveBgListenController.ets',
+      'entry/src/main/ets/feature/live/LiveBgListenRules.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerAudioModeRules.ets',
+      'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets',
+      'entry/src/main/ets/feature/player/PlayerPortraitExpandHandle.ets',
+      'entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsGesturePage.ets',
+      'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'
+    ]) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
     }
   });
 });

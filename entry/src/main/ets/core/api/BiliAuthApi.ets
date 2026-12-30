@@ -1,4 +1,5 @@
 import { webview } from '@kit.ArkWeb';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { extractOfficialVerifyFromUserRaw, OfficialVerifyInfo } from '../../common/OfficialVerifyRules';
@@ -6,11 +7,20 @@ import { AccountProfile } from '../../common/Types';
 import { BILI_API_BASE, BILI_PASS_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { md5Hex } from '../net/Md5';
 import { PrefsStore } from '../storage/PrefsStore';
+import {
+  APP_KEY_PROACTIVE_REFRESH_THRESHOLD_SEC,
+  AppKeyVerifyStatus,
+  classifyOAuth2InfoResponse,
+  OAuth2InfoEval,
+  OAuth2RefreshParsed,
+  parseOAuth2RefreshResponse,
+  shouldPreserveCachedAppKey,
+  shouldRetryTvPollCode,
+  shouldThrottleCookieConfirm
+} from './BiliAppAuthRules';
 
 const ANDROID_LOGIN_APP_KEY: string = '783bbb7264451d82';
 const ANDROID_LOGIN_APP_SEC: string = '2653583c8873dea268ab9386918b1d65';
-const ANDROID_API_APP_KEY: string = '1d8b6e7d45233436';
-const ANDROID_API_APP_SEC: string = '560c52ccd288fed045859ed18bffd973';
 const APP_LOGIN_UA: string =
   'Mozilla/5.0 BiliDroid/8.43.0 (bbcallen@gmail.com) os/android model/android mobi_app/android build/8430300 channel/master innerVer/8430300 osVer/15 network/2';
 
@@ -36,7 +46,7 @@ function signAppKeyParams(
   return out;
 }
 
-type AppKeyVerifyStatus = 'valid' | 'rejected' | 'network_err';
+const AUTH_LOG_TAG: string = 'BiliAuthApi';
 
 export type ProfileAuthState = 'logged_in' | 'logged_out' | 'transient_error';
 export type RawCookieVerifyStatus = 'valid' | 'invalid' | 'network_error';
@@ -300,11 +310,14 @@ export function shouldAcceptPolledAppKey(
 
 export class BiliAuthApi {
   private static appAccessKeyPending: Promise<string> | null = null;
+  private static appAccessKeyPendingForced: boolean = false;
   private static appAccessKeyFailUntil: number = 0;
   private static appAccessKeyFailMid: number = 0;
   private static verifiedAppKeyMid: number = 0;
   private static verifiedAppKeyVal: string = '';
   private static verifiedAppKeyAt: number = 0;
+  private static lastConfirmAuthRejectedAt: number = 0;
+  private static lastConfirmAuthRejectedTag: string = '';
 
   static clearSessionAppKeyCache(): void {
     BiliAuthApi.verifiedAppKeyMid = 0;
@@ -312,6 +325,14 @@ export class BiliAuthApi {
     BiliAuthApi.verifiedAppKeyAt = 0;
     BiliAuthApi.appAccessKeyFailMid = 0;
     BiliAuthApi.appAccessKeyFailUntil = 0;
+    BiliAuthApi.lastConfirmAuthRejectedAt = 0;
+    BiliAuthApi.lastConfirmAuthRejectedTag = '';
+  }
+
+  private static clearVerifiedStampOnly(): void {
+    BiliAuthApi.verifiedAppKeyMid = 0;
+    BiliAuthApi.verifiedAppKeyVal = '';
+    BiliAuthApi.verifiedAppKeyAt = 0;
   }
 
   /** 解析并同步当前已登录账号的 mid（依次从 Cookie、本地缓存档案、/nav 恢复并回写 DedeUserID） */
@@ -334,7 +355,10 @@ export class BiliAuthApi {
     return mid > 0 ? mid : 0;
   }
 
-  /** 当 App 端推荐/Story 响应检测到静默降级或鉴权失效时，立即撤销本地 App 凭据并进入短暂冷却 */
+  /**
+   * 当 App 端推荐/Story/UP 空间/私信接口怀疑凭据异常时，仅撤销内存信任戳迫使下次经 oauth2/info 权威复核与按需续期，
+   * 严禁在未经 oauth2/info 确认拒绝前直接抹除磁盘持久化 access_key（防止单次风控/降级抖动永久毁掉 180 天 App 凭据）。
+   */
   static invalidateAppAccessKey(reason: string): void {
     let mid: number = BiliHttp.cookieMid();
     if (mid <= 0) {
@@ -343,11 +367,18 @@ export class BiliAuthApi {
         mid = Math.floor(cachedProf.mid);
       }
     }
-    BiliAuthApi.clearSessionAppKeyCache();
-    PrefsStore.clearAppAccessKey();
-    BiliAuthApi.appAccessKeyFailMid = mid;
-    BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
-    DiagLog.record('AUTH', 'app_ak_invalidated ' + reason);
+    BiliAuthApi.clearVerifiedStampOnly();
+    const hasPersistedKey: boolean = mid > 0 && PrefsStore.loadAppAccessKey(mid) !== '';
+    if (!hasPersistedKey) {
+      BiliAuthApi.appAccessKeyFailMid = mid;
+      BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
+    } else {
+      BiliAuthApi.appAccessKeyFailMid = 0;
+      BiliAuthApi.appAccessKeyFailUntil = 0;
+    }
+    DiagLog.record('AUTH', 'app_ak_unverified ' + reason + (hasPersistedKey ? ' keep_disk' : ' no_disk'));
+    hilog.warn(0x0000, AUTH_LOG_TAG, 'app_ak_unverified reason=%{public}s keepDisk=%{public}d',
+      reason, hasPersistedKey ? 1 : 0);
   }
 
   private static appPassportHeaders(): Record<string, string> {
@@ -362,39 +393,41 @@ export class BiliAuthApi {
   }
 
   /**
-   * 通过 oauth2/info + Android API 密钥（1d8b6e7d45233436）真实验证 access_key 与当前账号 mid 是否匹配，
-   * 杜绝跨 appkey 凭据在 /x/v2/feed/index/story 被静默降级成未登录热门池。
+   * 通过 oauth2/info + 同源 Android 登录密钥（783bbb7264451d82）权威校验 access_key、归属 mid、剩余有效期与 refresh 提示，
+   * 并将 412/429/-352/-799/5xx/非 JSON 等瞬态异常严格归类为 network_err，杜绝误删有效凭据。
    */
-  private static async verifyAppAccessKeyStatus(
+  private static async verifyAppAccessKeyEval(
     accessKey: string,
     expectedMid: number
-  ): Promise<AppKeyVerifyStatus> {
+  ): Promise<OAuth2InfoEval> {
     const clean: string = accessKey.trim();
     if (clean === '' || expectedMid <= 0) {
-      return 'rejected';
+      return { status: 'rejected', mid: 0, expiresInSec: 0, needsRefresh: false, reason: 'empty_input' };
     }
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_PASS_BASE + '/x/passport-login/oauth2/info',
-      signAppKeyParams({ 'access_key': clean }, ANDROID_API_APP_KEY, ANDROID_API_APP_SEC),
+      signAppKeyParams({ 'access_key': clean }, ANDROID_LOGIN_APP_KEY, ANDROID_LOGIN_APP_SEC),
       BiliAuthApi.appPassportHeaders()
     );
-    if (res.statusCode === 0 || res.statusCode >= 500) {
-      return 'network_err';
-    }
-    if (!res.ok || res.raw === null) {
-      DiagLog.record('AUTH', 'app_ak_verify reject code=' + String(res.code));
-      return 'rejected';
-    }
-    const data = res.raw['data'] as Record<string, Object> | undefined;
-    const midVal: number = data !== undefined ? Math.floor(Number(data['mid'] ?? 0)) : 0;
-    if (midVal === expectedMid) {
+    const evaluated: OAuth2InfoEval = classifyOAuth2InfoResponse(
+      res.statusCode,
+      res.ok,
+      res.code,
+      res.raw,
+      expectedMid
+    );
+    if (evaluated.status === 'valid') {
       BiliAuthApi.verifiedAppKeyMid = expectedMid;
       BiliAuthApi.verifiedAppKeyVal = clean;
       BiliAuthApi.verifiedAppKeyAt = Date.now();
-      return 'valid';
+    } else if (evaluated.status === 'rejected') {
+      DiagLog.record('AUTH', 'app_ak_verify reject ' + evaluated.reason);
+      hilog.warn(0x0000, AUTH_LOG_TAG, 'app_ak_verify reject reason=%{public}s http=%{public}d code=%{public}d',
+        evaluated.reason, res.statusCode, res.code);
+    } else {
+      DiagLog.record('AUTH', 'app_ak_verify transient ' + evaluated.reason);
     }
-    DiagLog.record('AUTH', 'app_ak_verify mid_mismatch got=' + String(midVal));
-    return 'rejected';
+    return evaluated;
   }
 
   private static extractAccessTokenFromPoll(pollData: Record<string, Object>): string {
@@ -409,9 +442,260 @@ export class BiliAuthApi {
     return '';
   }
 
+  private static extractRefreshTokenFromPoll(pollData: Record<string, Object>): string {
+    const direct: string = String(pollData['refresh_token'] ?? '').trim();
+    if (direct !== '') {
+      return direct;
+    }
+    const tokInfo = pollData['token_info'] as Record<string, Object> | undefined;
+    if (tokInfo !== undefined) {
+      return String(tokInfo['refresh_token'] ?? '').trim();
+    }
+    return '';
+  }
+
   /**
-   * 获取经过真实验证、且与 Android 粉版 API 密钥（1d8b6e7d45233436）配套的 App 端 access_key；
-   * 仅接受来自 783bbb7264451d82 且通过 oauth2/info 校验的凭据，任何旧版 TV 密钥缓存或失败换取一律不放行。
+   * 通过官方 App OAuth2 续期通道（`/x/passport-login/oauth2/refresh_token` + `confirm/refresh`）无感换新 access_key：
+   * 仅在新凭据通过校验并持久化后才尝试确认旧令牌，失败时绝不破坏原有登录态。
+   */
+  private static async tryRefreshAppAccessKey(
+    mid: number,
+    oldAccessKey: string,
+    oldRefreshToken: string
+  ): Promise<string> {
+    const cleanAk: string = oldAccessKey.trim();
+    const cleanRef: string = oldRefreshToken.trim();
+    if (mid <= 0 || cleanAk === '' || cleanRef === '') {
+      return '';
+    }
+    try {
+      await BiliHttp.ensureBuvid();
+      let sts: string = String(Math.floor(Date.now() / 1000));
+      const tsRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_PASS_BASE + '/x/passport-login/timestamp',
+        signAppKeyParams({}, ANDROID_LOGIN_APP_KEY, ANDROID_LOGIN_APP_SEC),
+        BiliAuthApi.appPassportHeaders()
+      );
+      if (tsRes.ok && tsRes.raw !== null) {
+        const tsData = tsRes.raw['data'] as Record<string, Object> | undefined;
+        const srvTs: number = tsData !== undefined ? Math.floor(Number(tsData['timestamp'] ?? 0)) : 0;
+        if (srvTs > 0) {
+          sts = String(srvTs);
+        }
+      }
+      const refreshRes: HttpJsonResult = await BiliHttp.postFormJson(
+        BILI_PASS_BASE + '/x/passport-login/oauth2/refresh_token',
+        signAppKeyParams({
+          'access_key': cleanAk,
+          'refresh_token': cleanRef,
+          'sts': sts,
+          'mobi_app': 'android',
+          'platform': 'android'
+        }, ANDROID_LOGIN_APP_KEY, ANDROID_LOGIN_APP_SEC),
+        undefined,
+        BiliAuthApi.appPassportHeaders()
+      );
+      const parsed: OAuth2RefreshParsed = parseOAuth2RefreshResponse(refreshRes.raw, mid);
+      if (!parsed.ok || parsed.accessToken === '') {
+        DiagLog.record('AUTH', 'app_ak refresh_fail http=' + String(refreshRes.statusCode) + ' ' + parsed.reason);
+        hilog.warn(0x0000, AUTH_LOG_TAG, 'app_ak refresh_fail http=%{public}d code=%{public}d reason=%{public}s',
+          refreshRes.statusCode, refreshRes.code, parsed.reason);
+        return '';
+      }
+      let verifyEval: OAuth2InfoEval = await BiliAuthApi.verifyAppAccessKeyEval(parsed.accessToken, mid);
+      if (verifyEval.status === 'network_err') {
+        await BiliAuthApi.delayMs(250);
+        verifyEval = await BiliAuthApi.verifyAppAccessKeyEval(parsed.accessToken, mid);
+      }
+      if (!shouldAcceptPolledAppKey(verifyEval.status, parsed.mid, mid)) {
+        DiagLog.record('AUTH', 'app_ak refresh_verify_reject ' + verifyEval.reason);
+        return '';
+      }
+      const finalRefresh: string = parsed.refreshToken !== '' ? parsed.refreshToken : cleanRef;
+      PrefsStore.saveAppAccessKey(mid, parsed.accessToken, ANDROID_LOGIN_APP_KEY, finalRefresh);
+      if (parsed.refreshToken !== '') {
+        PrefsStore.saveRefreshToken(parsed.refreshToken);
+      }
+      if (parsed.hasCookies) {
+        const newSess: string = parsed.cookies['SESSDATA'] ?? '';
+        if (newSess !== '') {
+          BiliHttp.setCookiePairs(parsed.cookies, true);
+        }
+      }
+      BiliAuthApi.verifiedAppKeyMid = mid;
+      BiliAuthApi.verifiedAppKeyVal = parsed.accessToken;
+      BiliAuthApi.verifiedAppKeyAt = Date.now();
+      BiliAuthApi.appAccessKeyFailMid = 0;
+      BiliAuthApi.appAccessKeyFailUntil = 0;
+      DiagLog.record('AUTH', 'app_ak refresh_ok mid=' + String(mid));
+      hilog.info(0x0000, AUTH_LOG_TAG, 'app_ak refresh_ok verify=%{public}s', verifyEval.status);
+
+      const newSessForConfirm: string = parsed.hasCookies && (parsed.cookies['SESSDATA'] ?? '') !== ''
+        ? parsed.cookies['SESSDATA']
+        : BiliHttp.getCookie('SESSDATA');
+      if (newSessForConfirm !== '') {
+        void BiliHttp.postFormJson(
+          BILI_PASS_BASE + '/x/passport-login/confirm/refresh',
+          signAppKeyParams({
+            'access_key': cleanAk,
+            'refresh_token': cleanRef,
+            'from_access_key': parsed.accessToken,
+            'mid': String(Math.floor(mid)),
+            'session': newSessForConfirm,
+            'sts': sts,
+            'revoke_api': 'REFRESH_CONFIRM_REVOKE'
+          }, ANDROID_LOGIN_APP_KEY, ANDROID_LOGIN_APP_SEC),
+          undefined,
+          BiliAuthApi.appPassportHeaders()
+        ).catch(() => {
+        });
+      }
+      return parsed.accessToken;
+    } catch (_e) {
+      DiagLog.record('AUTH', 'app_ak refresh_exception');
+      return '';
+    }
+  }
+
+  /**
+   * 尝试经 Web Cookie 确认路径换取 App 凭据（兜底旧/部分会话）：
+   * 实测 B 站已对纯 Web Cookie 收紧 `/x/passport-tv-login/h5/qrcode/confirm`（常返回 -101），
+   * 故对同会话的被动调用按 15 分钟节流，失败时绝不清空既有有效缓存。
+   */
+  private static async tryExchangeWebCookieToAppKey(
+    mid: number,
+    csrf: string,
+    forceUserAction: boolean
+  ): Promise<string> {
+    if (mid <= 0 || csrf === '') {
+      return '';
+    }
+    const authTag: string = BiliHttp.authIdentityTag();
+    if (shouldThrottleCookieConfirm(
+      BiliAuthApi.lastConfirmAuthRejectedAt,
+      BiliAuthApi.lastConfirmAuthRejectedTag,
+      authTag,
+      Date.now(),
+      forceUserAction
+    )) {
+      return '';
+    }
+    await BiliHttp.ensureBuvid();
+    const authRes: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_PASS_BASE + '/x/passport-tv-login/qrcode/auth_code',
+      signAppKeyParams({
+        'local_id': '0',
+        'mobi_app': 'android',
+        'platform': 'android'
+      }, ANDROID_LOGIN_APP_KEY, ANDROID_LOGIN_APP_SEC),
+      undefined,
+      BiliAuthApi.appPassportHeaders()
+    );
+    if (!authRes.ok || authRes.raw === null) {
+      BiliAuthApi.appAccessKeyFailMid = mid;
+      BiliAuthApi.appAccessKeyFailUntil = Date.now() + 60 * 1000;
+      DiagLog.record('AUTH', 'app_ak auth_code fail code=' + String(authRes.code));
+      return '';
+    }
+    const authData = authRes.raw['data'] as Record<string, Object> | undefined;
+    const authCode: string = authData !== undefined ? String(authData['auth_code'] ?? '').trim() : '';
+    if (authCode === '') {
+      BiliAuthApi.appAccessKeyFailMid = mid;
+      BiliAuthApi.appAccessKeyFailUntil = Date.now() + 60 * 1000;
+      return '';
+    }
+    const confirmRes: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_PASS_BASE + '/x/passport-tv-login/h5/qrcode/confirm',
+      {
+        'auth_code': authCode,
+        'build': '8430300',
+        'csrf': csrf,
+        'scanning_type': '1'
+      },
+      undefined,
+      {
+        'origin': 'https://passport.bilibili.com',
+        'referer': 'https://passport.bilibili.com/'
+      }
+    );
+    if (!confirmRes.ok) {
+      if (confirmRes.code === -101) {
+        BiliAuthApi.lastConfirmAuthRejectedAt = Date.now();
+        BiliAuthApi.lastConfirmAuthRejectedTag = authTag;
+      }
+      BiliAuthApi.appAccessKeyFailMid = mid;
+      BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
+      DiagLog.record('AUTH', 'app_ak confirm fail code=' + String(confirmRes.code));
+      hilog.warn(0x0000, AUTH_LOG_TAG, 'app_ak confirm fail http=%{public}d code=%{public}d',
+        confirmRes.statusCode, confirmRes.code);
+      return '';
+    }
+    let pollRes: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_PASS_BASE + '/x/passport-tv-login/qrcode/poll',
+      signAppKeyParams({
+        'auth_code': authCode,
+        'local_id': '0',
+        'mobi_app': 'android',
+        'platform': 'android'
+      }, ANDROID_LOGIN_APP_KEY, ANDROID_LOGIN_APP_SEC),
+      undefined,
+      BiliAuthApi.appPassportHeaders()
+    );
+    if (!pollRes.ok && shouldRetryTvPollCode(pollRes.code)) {
+      await BiliAuthApi.delayMs(350);
+      pollRes = await BiliHttp.postFormJson(
+        BILI_PASS_BASE + '/x/passport-tv-login/qrcode/poll',
+        signAppKeyParams({
+          'auth_code': authCode,
+          'local_id': '0',
+          'mobi_app': 'android',
+          'platform': 'android'
+        }, ANDROID_LOGIN_APP_KEY, ANDROID_LOGIN_APP_SEC),
+        undefined,
+        BiliAuthApi.appPassportHeaders()
+      );
+    }
+    if (!pollRes.ok || pollRes.raw === null) {
+      BiliAuthApi.appAccessKeyFailMid = mid;
+      BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
+      DiagLog.record('AUTH', 'app_ak poll fail code=' + String(pollRes.code));
+      return '';
+    }
+    const pollData = pollRes.raw['data'] as Record<string, Object> | undefined;
+    const token: string = pollData !== undefined ? BiliAuthApi.extractAccessTokenFromPoll(pollData) : '';
+    const pollRefresh: string = pollData !== undefined ? BiliAuthApi.extractRefreshTokenFromPoll(pollData) : '';
+    const pollTokenInfo = pollData !== undefined ? (pollData['token_info'] as Record<string, Object> | undefined) : undefined;
+    const pollMid: number = pollData !== undefined
+      ? Math.floor(Number(pollData['mid'] ?? (pollTokenInfo !== undefined ? pollTokenInfo['mid'] : 0) ?? 0))
+      : 0;
+    if (token !== '') {
+      let verifyEval: OAuth2InfoEval = await BiliAuthApi.verifyAppAccessKeyEval(token, mid);
+      if (verifyEval.status === 'network_err') {
+        await BiliAuthApi.delayMs(250);
+        verifyEval = await BiliAuthApi.verifyAppAccessKeyEval(token, mid);
+      }
+      if (shouldAcceptPolledAppKey(verifyEval.status, pollMid, mid)) {
+        PrefsStore.saveAppAccessKey(mid, token, ANDROID_LOGIN_APP_KEY, pollRefresh);
+        BiliAuthApi.verifiedAppKeyMid = mid;
+        BiliAuthApi.verifiedAppKeyVal = token;
+        BiliAuthApi.verifiedAppKeyAt = Date.now();
+        BiliAuthApi.appAccessKeyFailMid = 0;
+        BiliAuthApi.appAccessKeyFailUntil = 0;
+        BiliAuthApi.lastConfirmAuthRejectedAt = 0;
+        BiliAuthApi.lastConfirmAuthRejectedTag = '';
+        DiagLog.record('AUTH', 'app_ak ok ' + verifyEval.status + ' mid=' + String(mid));
+        return token;
+      }
+    }
+    BiliAuthApi.appAccessKeyFailMid = mid;
+    BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
+    return '';
+  }
+
+  /**
+   * 获取经过真实验证、且与 Android 粉版 API 密钥配套的 App 端 access_key：
+   * - 严禁在 `forceRefresh=true` 入口先清空本地有效凭据，必须先经 `oauth2/info` 复核并优先走 `oauth2/refresh_token` 无感续期；
+   * - 仅在 `oauth2/info` 明确返回拒绝且续期/换取均失败时，才清理已确认失效的磁盘凭据，彻底杜绝瞬态风控误杀 180 天 App 凭据。
    */
   static async ensureAppAccessKey(forceRefresh: boolean = false): Promise<string> {
     if (!BiliHttp.hasLoginCookie()) {
@@ -437,144 +721,95 @@ export class BiliAuthApi {
         return '';
       }
     } else {
-      BiliAuthApi.clearSessionAppKeyCache();
-      PrefsStore.clearAppAccessKey();
+      // 仅清掉内存验证戳迫使重检，严禁在验证/续期完成前抹除磁盘中的 access_key
+      BiliAuthApi.clearVerifiedStampOnly();
     }
     if (BiliAuthApi.appAccessKeyPending !== null) {
+      const pendingWasForced: boolean = BiliAuthApi.appAccessKeyPendingForced;
       const inFlight: string = await BiliAuthApi.appAccessKeyPending;
-      if (inFlight !== '' || !forceRefresh) {
+      if (!forceRefresh) {
         return inFlight;
       }
-      // 显式强制刷新若撞上刚好失败的后台任务，不得直接继承空串，清掉冷却后立即重新换取
-      BiliAuthApi.clearSessionAppKeyCache();
-      PrefsStore.clearAppAccessKey();
+      if (inFlight !== '' && (pendingWasForced || (Date.now() - BiliAuthApi.verifiedAppKeyAt) < 5000)) {
+        return inFlight;
+      }
+      // 显式强制刷新撞上刚好失败的后台任务时，仅清内存冷却后重跑一次，不抹除磁盘有效凭据
+      BiliAuthApi.appAccessKeyFailMid = 0;
+      BiliAuthApi.appAccessKeyFailUntil = 0;
       if (BiliAuthApi.appAccessKeyPending !== null) {
         return BiliAuthApi.appAccessKeyPending;
       }
     }
+    BiliAuthApi.appAccessKeyPendingForced = forceRefresh;
     BiliAuthApi.appAccessKeyPending = (async (): Promise<string> => {
       try {
-        if (!forceRefresh) {
-          const cached: string = PrefsStore.loadAppAccessKey(mid);
-          const issuer: string = PrefsStore.loadAppAccessKeyIssuer(mid);
-          if (cached !== '') {
-            if (issuer !== ANDROID_LOGIN_APP_KEY) {
-              // 清理历史版本由 TV appkey（4409e2ce8ffd12b8）换取的不兼容缓存，防止 Story 静默退化为游客热门
-              PrefsStore.clearAppAccessKey();
-              BiliAuthApi.clearSessionAppKeyCache();
-              DiagLog.record('AUTH', 'app_ak purge_legacy issuer=' + (issuer !== '' ? issuer : 'legacy'));
-            } else {
-              let st: AppKeyVerifyStatus = await BiliAuthApi.verifyAppAccessKeyStatus(cached, mid);
-              if (st === 'network_err') {
-                await BiliAuthApi.delayMs(250);
-                st = await BiliAuthApi.verifyAppAccessKeyStatus(cached, mid);
-              }
-              if (st === 'valid') {
-                return cached;
-              }
-              if (st === 'network_err') {
-                // oauth2/info 偶发弱网抖动时不丢弃已通过 Android 登录签发的本地凭据，由后续业务响应自带的 mid 退化检测实时把关
-                DiagLog.record('AUTH', 'app_ak verify_net_err use_cached mid=' + String(mid));
-                return cached;
-              }
-              PrefsStore.clearAppAccessKey();
-              BiliAuthApi.clearSessionAppKeyCache();
+        const cached: string = PrefsStore.loadAppAccessKey(mid);
+        const issuer: string = PrefsStore.loadAppAccessKeyIssuer(mid);
+        const appRefresh: string = PrefsStore.loadAppRefreshToken(mid);
+        if (cached !== '') {
+          if (issuer !== ANDROID_LOGIN_APP_KEY) {
+            // 清理历史版本由 TV appkey（4409e2ce8ffd12b8）换取的不兼容缓存，防止 Story/IM 静默退化
+            PrefsStore.clearAppAccessKey(mid);
+            BiliAuthApi.clearVerifiedStampOnly();
+            DiagLog.record('AUTH', 'app_ak purge_legacy issuer=' + (issuer !== '' ? issuer : 'legacy'));
+          } else {
+            let evalRes: OAuth2InfoEval = await BiliAuthApi.verifyAppAccessKeyEval(cached, mid);
+            if (evalRes.status === 'network_err') {
+              await BiliAuthApi.delayMs(250);
+              evalRes = await BiliAuthApi.verifyAppAccessKeyEval(cached, mid);
             }
-          }
-          if (BiliAuthApi.appAccessKeyFailMid === mid && Date.now() < BiliAuthApi.appAccessKeyFailUntil) {
+            if (evalRes.status === 'valid') {
+              BiliAuthApi.appAccessKeyFailMid = 0;
+              BiliAuthApi.appAccessKeyFailUntil = 0;
+              const shouldRotateNow: boolean = appRefresh !== '' && (
+                (forceRefresh && evalRes.needsRefresh) ||
+                (evalRes.expiresInSec > 0 && evalRes.expiresInSec < APP_KEY_PROACTIVE_REFRESH_THRESHOLD_SEC)
+              );
+              if (shouldRotateNow) {
+                const rotated: string = await BiliAuthApi.tryRefreshAppAccessKey(mid, cached, appRefresh);
+                if (rotated !== '') {
+                  return rotated;
+                }
+              }
+              return cached;
+            }
+            if (shouldPreserveCachedAppKey(evalRes.status)) {
+              // oauth2/info 偶发弱网/412/限流抖动时绝不丢弃本地有效凭据
+              DiagLog.record('AUTH', 'app_ak verify_net_err use_cached mid=' + String(mid));
+              return cached;
+            }
+            // 仅在 oauth2/info 明确返回拒绝（-101/-2/-663 或 mid 不匹配）时，依次尝试 OAuth2 refresh_token 续期与兜底换取
+            if (appRefresh !== '') {
+              const refreshed: string = await BiliAuthApi.tryRefreshAppAccessKey(mid, cached, appRefresh);
+              if (refreshed !== '') {
+                return refreshed;
+              }
+            }
+            const exchanged: string = await BiliAuthApi.tryExchangeWebCookieToAppKey(mid, csrf, forceRefresh);
+            if (exchanged !== '') {
+              return exchanged;
+            }
+            PrefsStore.clearAppAccessKey(mid);
+            BiliAuthApi.clearVerifiedStampOnly();
             return '';
           }
         }
-        if (csrf === '') {
+        if (!forceRefresh && BiliAuthApi.appAccessKeyFailMid === mid && Date.now() < BiliAuthApi.appAccessKeyFailUntil) {
           return '';
         }
-        await BiliHttp.ensureBuvid();
-        const authRes: HttpJsonResult = await BiliHttp.postFormJson(
-          BILI_PASS_BASE + '/x/passport-tv-login/qrcode/auth_code',
-          signAppKeyParams({
-            'local_id': '0',
-            'mobi_app': 'android',
-            'platform': 'android'
-          }, ANDROID_LOGIN_APP_KEY, ANDROID_LOGIN_APP_SEC),
-          undefined,
-          BiliAuthApi.appPassportHeaders()
-        );
-        if (!authRes.ok || authRes.raw === null) {
-          BiliAuthApi.appAccessKeyFailMid = mid;
-          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 60 * 1000;
-          DiagLog.record('AUTH', 'app_ak auth_code fail code=' + String(authRes.code));
-          return '';
-        }
-        const authData = authRes.raw['data'] as Record<string, Object> | undefined;
-        const authCode: string = authData !== undefined ? String(authData['auth_code'] ?? '').trim() : '';
-        if (authCode === '') {
-          BiliAuthApi.appAccessKeyFailMid = mid;
-          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 60 * 1000;
-          return '';
-        }
-        const confirmRes: HttpJsonResult = await BiliHttp.postFormJson(
-          BILI_PASS_BASE + '/x/passport-tv-login/h5/qrcode/confirm',
-          {
-            'auth_code': authCode,
-            'build': '8430300',
-            'csrf': csrf,
-            'scanning_type': '1'
-          },
-          undefined,
-          { 'referer': 'https://www.bilibili.com/' }
-        );
-        if (!confirmRes.ok) {
-          BiliAuthApi.appAccessKeyFailMid = mid;
-          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
-          DiagLog.record('AUTH', 'app_ak confirm fail code=' + String(confirmRes.code));
-          return '';
-        }
-        const pollRes: HttpJsonResult = await BiliHttp.postFormJson(
-          BILI_PASS_BASE + '/x/passport-tv-login/qrcode/poll',
-          signAppKeyParams({
-            'auth_code': authCode,
-            'local_id': '0',
-            'mobi_app': 'android',
-            'platform': 'android'
-          }, ANDROID_LOGIN_APP_KEY, ANDROID_LOGIN_APP_SEC),
-          undefined,
-          BiliAuthApi.appPassportHeaders()
-        );
-        if (!pollRes.ok || pollRes.raw === null) {
-          BiliAuthApi.appAccessKeyFailMid = mid;
-          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
-          DiagLog.record('AUTH', 'app_ak poll fail code=' + String(pollRes.code));
-          return '';
-        }
-        const pollData = pollRes.raw['data'] as Record<string, Object> | undefined;
-        const token: string = pollData !== undefined ? BiliAuthApi.extractAccessTokenFromPoll(pollData) : '';
-        const pollTokenInfo = pollData !== undefined ? (pollData['token_info'] as Record<string, Object> | undefined) : undefined;
-        const pollMid: number = pollData !== undefined
-          ? Math.floor(Number(pollData['mid'] ?? (pollTokenInfo !== undefined ? pollTokenInfo['mid'] : 0) ?? 0))
-          : 0;
-        if (token !== '') {
-          let verifyStatus: AppKeyVerifyStatus = await BiliAuthApi.verifyAppAccessKeyStatus(token, mid);
-          if (verifyStatus === 'network_err') {
-            await BiliAuthApi.delayMs(250);
-            verifyStatus = await BiliAuthApi.verifyAppAccessKeyStatus(token, mid);
-          }
-          if (shouldAcceptPolledAppKey(verifyStatus, pollMid, mid)) {
-            PrefsStore.saveAppAccessKey(mid, token, ANDROID_LOGIN_APP_KEY);
-            BiliAuthApi.appAccessKeyFailMid = 0;
-            BiliAuthApi.appAccessKeyFailUntil = 0;
-            DiagLog.record('AUTH', 'app_ak ok ' + verifyStatus + ' mid=' + String(mid));
-            return token;
-          }
-        }
-        BiliAuthApi.appAccessKeyFailMid = mid;
-        BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
-        return '';
+        return await BiliAuthApi.tryExchangeWebCookieToAppKey(mid, csrf, forceRefresh);
       } catch (_e) {
+        const fallbackCached: string = PrefsStore.loadAppAccessKey(mid);
+        const fallbackIssuer: string = PrefsStore.loadAppAccessKeyIssuer(mid);
+        if (fallbackCached !== '' && fallbackIssuer === ANDROID_LOGIN_APP_KEY) {
+          return fallbackCached;
+        }
         BiliAuthApi.appAccessKeyFailMid = mid;
         BiliAuthApi.appAccessKeyFailUntil = Date.now() + 60 * 1000;
         return '';
       } finally {
         BiliAuthApi.appAccessKeyPending = null;
+        BiliAuthApi.appAccessKeyPendingForced = false;
       }
     })();
     return BiliAuthApi.appAccessKeyPending;
@@ -703,11 +938,13 @@ export class BiliAuthApi {
         PrefsStore.saveRefreshToken(refreshTok);
       }
       if (accessToken !== '' && finalMid > 0) {
-        PrefsStore.saveAppAccessKey(finalMid, accessToken, ANDROID_LOGIN_APP_KEY);
+        PrefsStore.saveAppAccessKey(finalMid, accessToken, ANDROID_LOGIN_APP_KEY, refreshTok);
         BiliAuthApi.verifiedAppKeyMid = finalMid;
         BiliAuthApi.verifiedAppKeyVal = accessToken;
         BiliAuthApi.verifiedAppKeyAt = Date.now();
         BiliAuthApi.appAccessKeyFailUntil = 0;
+        BiliAuthApi.lastConfirmAuthRejectedAt = 0;
+        BiliAuthApi.lastConfirmAuthRejectedTag = '';
         DiagLog.record('AUTH', 'app_qr_login ok mid=' + String(finalMid));
       }
       if (BiliHttp.hasLoginCookie()) {

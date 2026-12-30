@@ -123,6 +123,7 @@ import {
   ArticleDetailRouteParam,
   DynamicDetailRouteParam,
   FavDetailRouteParam,
+  LoginRouteParam,
   OfflineHubRouteParam,
   PlayerRouteParam,
   RelationsRouteParam,
@@ -4202,7 +4203,9 @@ struct Index {
     } else if (name === 'search') {
       SearchPage({ initialKeyword: param !== null && param !== undefined ? ((param as SearchRouteParam).initialKeyword ?? '') : '' })
     } else if (name === 'login') {
-      LoginPage()
+      LoginPage({
+        initialQrMode: param !== null && param !== undefined ? ((param as LoginRouteParam).preferQrMode ?? '') : ''
+      })
     } else if (name === 'settings') {
       SettingsPage()
     } else if (name === 'settings_appearance') {

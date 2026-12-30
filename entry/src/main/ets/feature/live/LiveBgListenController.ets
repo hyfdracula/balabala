@@ -88,7 +88,9 @@ export class LiveBgListenController {
       pageDisposedOrPopped: this.host.isPageDisposed() || this.host.isPopCommitted() || this.host.isExitingToMiniWindow(),
       hasPlayError: this.host.getPlayError() !== '',
       hasLiveMediaReady: hasMedia,
-      wasPlaying: wasPlaying
+      wasPlaying: wasPlaying,
+      awaitingManualStart: this.host.isAwaitingManualStart(),
+      externalAudioPlaying: AudioPlayerManager.shared().isActivelyPlaying()
     });
     if (action === 'none') {
       return false;
@@ -207,7 +209,8 @@ export class LiveBgListenController {
       hasPlayError: this.host.getPlayError() !== '',
       wasPlaying: wasPlaying,
       awaitingManualStart: this.host.isAwaitingManualStart(),
-      hasLiveMediaReady: hasMedia
+      hasLiveMediaReady: hasMedia,
+      externalAudioPlaying: AudioPlayerManager.shared().isActivelyPlaying()
     });
     if (action === 'none') {
       return false;

@@ -809,7 +809,7 @@ export class BiliFeedApi {
     const guestDeg1: boolean = degKind1 === 'guest_auth_degraded';
     if (authErr1 || guestDeg1) {
       const refreshedKey: string = await BiliAuthApi.ensureAppAccessKey(true);
-      if (refreshedKey !== '') {
+      if (refreshedKey !== '' && refreshedKey !== accessKey) {
         accessKey = refreshedKey;
         res = await executeAppRequest(accessKey);
         const retryDeg: StoryDegradationKind = (res.ok && res.raw !== null && reqMidCheck > 0)
@@ -821,7 +821,9 @@ export class BiliFeedApi {
           return [];
         }
       } else {
-        BiliAuthApi.invalidateAppAccessKey(guestDeg1 ? 'app_rcmd_mid0' : ('app_rcmd code=' + String(res.code)));
+        if (refreshedKey === '') {
+          BiliAuthApi.invalidateAppAccessKey(guestDeg1 ? 'app_rcmd_mid0' : ('app_rcmd code=' + String(res.code)));
+        }
         return [];
       }
     }
@@ -1840,7 +1842,7 @@ export class BiliFeedApi {
       if (authError || guestDegraded) {
         if (pass === 0) {
           const refreshedKey: string = await BiliAuthApi.ensureAppAccessKey(true);
-          if (refreshedKey !== '') {
+          if (refreshedKey !== '' && refreshedKey !== activeKey) {
             activeKey = refreshedKey;
             res = await BiliFeedApi.fetchNativeStoryRaw(
               idxNow,
@@ -1861,7 +1863,9 @@ export class BiliFeedApi {
               return { fresh: [], stale: [], lastTrackId: currentTrackId, lastAid: lastAid };
             }
           } else {
-            BiliAuthApi.invalidateAppAccessKey(guestDegraded ? 'story_mid0_guest' : 'story_auth_fail');
+            if (refreshedKey === '') {
+              BiliAuthApi.invalidateAppAccessKey(guestDegraded ? 'story_mid0_guest' : 'story_auth_fail');
+            }
             return { fresh: [], stale: [], lastTrackId: currentTrackId, lastAid: lastAid };
           }
         } else {

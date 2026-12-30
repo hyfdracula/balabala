@@ -767,10 +767,10 @@ export struct SettingsGesturePage {
                 icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
                 title: '半屏下拉进入竖屏观看',
                 subtitle: this.cfg.centerSwipeFullscreen === 'up_enter'
-                  ? '普通播放横屏视频时，可轻点/下拉信息区顶缘下拉按钮或于画面中区下拉直接进入 Story 竖屏观看（无需开启 Story 自动模式，与「竖屏刷」按钮共存）'
+                  ? '普通播放横屏/竖屏视频时，下拉顶缘拉手或信息区（竖屏拉满后继续下拉）或于画面中区下拉直接进入 Story 竖屏观看（无需开启 Story 自动模式，与「竖屏刷」按钮共存）'
                   : (this.cfg.centerSwipeFullscreen === 'off'
-                    ? '当前已关闭画面中区竖滑全屏，横屏视频仍可通过信息区顶缘下拉按钮轻点或下拉进入 Story 竖屏观看'
-                    : '当前画面中区下滑已用于进入全屏，横屏视频仍可通过信息区顶缘下拉按钮轻点或下拉进入 Story 竖屏观看'),
+                    ? '当前已关闭画面中区竖滑全屏，仍可通过信息区顶缘下拉按钮或竖屏拉满后继续下拉进入 Story 竖屏观看'
+                    : '当前画面中区下滑已用于进入全屏，仍可通过信息区顶缘下拉按钮或竖屏拉满后继续下拉进入 Story 竖屏观看'),
                 isOn: this.cfg.playerSwipeDownStory,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_slide', 200),
@@ -813,7 +813,7 @@ export struct SettingsGesturePage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                 title: '竖屏视频下拉放大视频区域',
-                subtitle: '普通播放页观看竖屏/方形视频时，下拉信息区或轻点顶缘拉手可平滑放大视频区域，上滑恢复 16:9（与「播放设置」同步）',
+                subtitle: '普通播放页观看竖屏/方形视频时，拖动顶缘拉手或下拉信息区可放大至满宽（左右顶边），继续下拉可进 Story，上滑恢复 16:9（与「播放设置」同步）',
                 isOn: this.cfg.portraitVideoPullExpand,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_slide', 200),

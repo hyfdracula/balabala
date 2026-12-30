@@ -22,6 +22,18 @@ export const PORTRAIT_EXPAND_MAX_AVAIL_RATIO: number = 0.64;
 /** 放大态舞台高宽比上限（4:3 竖向画幅 ≈ 1.333，对齐官方实测 1.332） */
 export const PORTRAIT_EXPAND_MAX_ASPECT_HEIGHT_RATIO: number = 4 / 3;
 
+/** 竖屏舞台展开档位：0 = 默认 16:9 紧凑态 | 1 = 官方半屏展开态（~64%） | 2 = 左右顶边最大画幅态（9:16 满宽） */
+export type PortraitExpandLevel = 0 | 1 | 2;
+
+/** 全宽最大展开态底部信息区保底高度（vp）：确保 16vp 拉手条 + 页签栏 + 底部安全区完整可见且可随时拉回 */
+export const PORTRAIT_EXPAND_FULL_MIN_PANEL_HEIGHT_VP: number = 84;
+
+/** 启用独立「左右顶边最大态」相对半屏态的最小净增高度（vp），避免 3:4 等近满宽视频产生无意义微小三档 */
+export const PORTRAIT_EXPAND_FULL_MIN_GAIN_VP: number = 24;
+
+/** 拉手/信息区/画面抵达最大展开态后继续下拉进入 Story 的越界阈值（vp，与横屏进 Story 拉手 36vp 严格对齐） */
+export const PORTRAIT_EXPAND_STORY_PULL_THRESHOLD_VP: number = 36;
+
 /** 面板顶部轻量化拉手条高度（vp） */
 export const PORTRAIT_EXPAND_HANDLE_HEIGHT_VP: number = 16;
 
@@ -53,6 +65,7 @@ export interface PortraitStageExpandInput {
   winW: number;
   winH: number;
   topInset: number;
+  bottomInset?: number;
   normalH: number;
   isFullscreen: boolean;
   isWideSplit: boolean;
@@ -69,6 +82,10 @@ export interface PortraitStageExpandBounds {
   normalH: number;
   expandedH: number;
   spanVp: number;
+  /** 左右顶到屏幕边界的最大展开高度（vp，受底部 84vp 拉手+页签保底约束；1:1/4:5 等已满宽视频与 expandedH 相等） */
+  maxExpandedH?: number;
+  /** 从默认 16:9 至最大展开高度的总行程（vp） */
+  maxSpanVp?: number;
 }
 
 export interface PortraitExpandDragStepResult {
@@ -76,11 +93,26 @@ export interface PortraitExpandDragStepResult {
   progress: number;
   hitMinBound: boolean;
   hitMaxBound: boolean;
+  /** 未裁剪前的原始目标高度（vp），供抵达最大展开高度后继续下拉进入 Story 计算越界位移 */
+  rawStageH?: number;
 }
 
 export interface PortraitExpandDragFinishResult {
   targetExpanded: boolean;
   changed: boolean;
+}
+
+export interface PortraitExpandLevelDragFinishResult {
+  targetLevel: PortraitExpandLevel;
+  changed: boolean;
+}
+
+export interface PortraitExpandStoryPullOutcome {
+  overPullVp: number;
+  pullShiftVp: number;
+  armed: boolean;
+  shouldShowHud: boolean;
+  hudText: string;
 }
 
 export type PanelPullCaptureAction = 'expand' | 'collapse' | 'none';
@@ -99,6 +131,8 @@ export interface PanelPullCaptureInput {
   orientationTransitioning: boolean;
   inVideoCollapseCooldown: boolean;
   allowBidirectionalWhileCompositing?: boolean;
+  /** 是否还允许从当前展开态继续向下拉（如半屏态拉至左右顶边最大态，或抵达最大态后越界下拉进入 Story） */
+  canExpandFurther?: boolean;
 }
 
 export interface PortraitAutoExpandInput {
@@ -194,6 +228,7 @@ export interface PanelScrollBlockInput {
   isUserDrag: boolean;
   activeListFromTop: number;
   nowMs: number;
+  canExpandFurther?: boolean;
 }
 
 export interface PanelTouchMoveOutcome {
@@ -202,6 +237,9 @@ export interface PanelTouchMoveOutcome {
   stageH: number;
   progress: number;
   shouldTickHaptic: boolean;
+  storyHudText?: string;
+  storyArmed?: boolean;
+  storyHudActive?: boolean;
 }
 
 export interface PanelTouchEndOutcome {
@@ -209,6 +247,64 @@ export interface PanelTouchEndOutcome {
   targetExpanded: boolean;
   changed: boolean;
   velocityY?: number;
+  targetLevel?: PortraitExpandLevel;
+  enterStory?: boolean;
+}
+
+/** 安全读取边界的最大可拖拽高度（向下兼容未填充 maxExpandedH 的历史边界对象）。 */
+export function resolvePortraitBoundsMaxH(bounds: PortraitStageExpandBounds): number {
+  if (bounds.maxExpandedH !== undefined &&
+    Number.isFinite(bounds.maxExpandedH) &&
+    bounds.maxExpandedH >= bounds.expandedH) {
+    return bounds.maxExpandedH;
+  }
+  return bounds.expandedH;
+}
+
+/** 安全读取从默认 16:9 至最大可拖拽高度的总行程（vp）。 */
+export function resolvePortraitBoundsMaxSpan(bounds: PortraitStageExpandBounds): number {
+  const maxH: number = resolvePortraitBoundsMaxH(bounds);
+  return Math.max(0, maxH - bounds.normalH);
+}
+
+/** 判断当前视频与视口是否具备独立的「左右顶边最大画幅」三档高度（如 9:16 / 2:3 竖屏视频）。 */
+export function hasPortraitFullExpandTier(bounds: PortraitStageExpandBounds): boolean {
+  return bounds.eligible &&
+    (resolvePortraitBoundsMaxH(bounds) - bounds.expandedH) >= PORTRAIT_EXPAND_FULL_MIN_GAIN_VP;
+}
+
+/** 将展开档位按当前边界归一化，避免小屏/1:1 视频或视口缩窄后悬停在不存在的三档位。 */
+export function normalizePortraitExpandLevel(
+  bounds: PortraitStageExpandBounds,
+  level: number
+): PortraitExpandLevel {
+  if (!bounds.eligible) {
+    return 0;
+  }
+  if (level >= 2) {
+    return hasPortraitFullExpandTier(bounds) ? 2 : 1;
+  }
+  if (level >= 1) {
+    return 1;
+  }
+  return 0;
+}
+
+/** 解析指定展开档位对应的目标舞台高度（vp）。 */
+export function resolvePortraitExpandLevelHeight(
+  bounds: PortraitStageExpandBounds,
+  level: PortraitExpandLevel
+): number {
+  if (!bounds.eligible) {
+    return bounds.normalH;
+  }
+  if (level >= 2) {
+    return resolvePortraitBoundsMaxH(bounds);
+  }
+  if (level === 1) {
+    return bounds.expandedH;
+  }
+  return bounds.normalH;
 }
 
 export interface PortraitExpandCoverPose {
@@ -240,8 +336,10 @@ export function isPortraitExpandableVideo(videoW: number, videoH: number): boole
 /**
  * 纯函数计算竖屏视频下拉放大舞台的可用性与安全上下界：
  * - 非全屏、非大屏左右分栏、非下方双栏、非直播、非听视频且开关开启时才启用；
- * - 目标高度取 `min(视频满宽自然高, 宽 * 4/3, 可用高 * 0.64, 可用高 - 232vp)`，
- *   兼顾 9:16 竖屏最大化观赏、1:1/4:5 视频无上下黑边撑满，以及小屏/分屏底部面板最低可读空间。
+ * - 默认半屏展开态 `expandedH` 取 `min(视频满宽自然高, 宽 * 4/3, 可用高 * 0.64, 可用高 - 232vp)`，
+ *   保留页签栏、UP 主、标题与核心互动条完整可见；
+ * - 拖拽最大态 `maxExpandedH` 按片源满宽自然高 `naturalH` 解算并仅受底部拉手+页签最低 84vp（含底部安全区余量）保护，
+ *   使 9:16 / 2:3 竖屏视频拖动小三角拉手或信息区时可将画面平滑拉至左右严格顶到屏幕边界（零左右黑边）。
  */
 export function resolvePortraitStageExpandBounds(input: PortraitStageExpandInput): PortraitStageExpandBounds {
   const safeNormalH: number = Number.isFinite(input.normalH) && input.normalH > 80
@@ -258,7 +356,9 @@ export function resolvePortraitStageExpandBounds(input: PortraitStageExpandInput
       eligible: false,
       normalH: safeNormalH,
       expandedH: safeNormalH,
-      spanVp: 0
+      spanVp: 0,
+      maxExpandedH: safeNormalH,
+      maxSpanVp: 0
     };
   }
   const safeW: number = Number.isFinite(input.winW) && input.winW > 100 ? input.winW : 390;
@@ -276,15 +376,45 @@ export function resolvePortraitStageExpandBounds(input: PortraitStageExpandInput
       eligible: false,
       normalH: safeNormalH,
       expandedH: safeNormalH,
-      spanVp: 0
+      spanVp: 0,
+      maxExpandedH: safeNormalH,
+      maxSpanVp: 0
     };
   }
+  const safeBottom: number = input.bottomInset !== undefined &&
+    Number.isFinite(input.bottomInset) &&
+    input.bottomInset > 0
+    ? Math.round(input.bottomInset)
+    : 0;
+  const minFullPanelH: number = Math.max(PORTRAIT_EXPAND_FULL_MIN_PANEL_HEIGHT_VP, 60 + safeBottom);
+  const fullPanelGuardH: number = Math.floor(availH - minFullPanelH);
+  const rawMaxH: number = Math.max(targetH, Math.min(naturalH, fullPanelGuardH));
+  const maxExpandedH: number = (rawMaxH - targetH) >= PORTRAIT_EXPAND_FULL_MIN_GAIN_VP ? rawMaxH : targetH;
+  const maxSpanVp: number = maxExpandedH - safeNormalH;
   return {
     eligible: true,
     normalH: safeNormalH,
     expandedH: targetH,
-    spanVp: spanVp
+    spanVp: spanVp,
+    maxExpandedH: maxExpandedH,
+    maxSpanVp: maxSpanVp
   };
+}
+
+/** 根据当前可用边界、三档展开级别与实时拖拽高度，解算竖屏非收起态舞台精确高度（vp）。 */
+export function resolvePortraitStageEffectiveHeightForLevel(
+  bounds: PortraitStageExpandBounds,
+  level: PortraitExpandLevel,
+  dragHeightVp: number
+): number {
+  if (!bounds.eligible) {
+    return bounds.normalH;
+  }
+  const maxH: number = resolvePortraitBoundsMaxH(bounds);
+  if (Number.isFinite(dragHeightVp) && dragHeightVp > 0) {
+    return Math.max(bounds.normalH, Math.min(maxH, Math.round(dragHeightVp)));
+  }
+  return resolvePortraitExpandLevelHeight(bounds, level);
 }
 
 /** 根据当前可用边界、放大状态与实时拖拽高度，解算竖屏非收起态舞台精确高度（vp）。 */
@@ -293,13 +423,7 @@ export function resolvePortraitStageEffectiveHeight(
   expanded: boolean,
   dragHeightVp: number
 ): number {
-  if (!bounds.eligible) {
-    return bounds.normalH;
-  }
-  if (Number.isFinite(dragHeightVp) && dragHeightVp > 0) {
-    return Math.max(bounds.normalH, Math.min(bounds.expandedH, Math.round(dragHeightVp)));
-  }
-  return expanded ? bounds.expandedH : bounds.normalH;
+  return resolvePortraitStageEffectiveHeightForLevel(bounds, expanded ? 1 : 0, dragHeightVp);
 }
 
 /** 计算当前舞台高度对应的展开进度 [0, 1]，用于拉手箭头平滑旋转与动效衔接。 */
@@ -314,32 +438,196 @@ export function resolvePortraitExpandProgress(
   return Math.max(0, Math.min(1, raw));
 }
 
-/** 单帧拖拽高度解算（严格夹紧在 [normalH, expandedH] 安全区间并返回边界触底标记）。 */
+/** 单帧拖拽高度解算（严格夹紧在 [normalH, maxExpandedH] 安全区间并返回边界触底标记与未裁剪原始高度）。 */
 export function resolvePortraitExpandDragStep(
   bounds: PortraitStageExpandBounds,
   startH: number,
   deltaY: number
 ): PortraitExpandDragStepResult {
-  if (!bounds.eligible || bounds.spanVp <= 0) {
+  const maxH: number = resolvePortraitBoundsMaxH(bounds);
+  const maxSpan: number = resolvePortraitBoundsMaxSpan(bounds);
+  if (!bounds.eligible || maxSpan <= 0) {
     return {
       stageH: bounds.normalH,
       progress: 0,
       hitMinBound: true,
-      hitMaxBound: true
+      hitMaxBound: true,
+      rawStageH: bounds.normalH
     };
   }
   const clampedStart: number = Number.isFinite(startH)
-    ? Math.max(bounds.normalH, Math.min(bounds.expandedH, startH))
+    ? Math.max(bounds.normalH, Math.min(maxH, startH))
     : bounds.normalH;
   const safeDy: number = Number.isFinite(deltaY) ? deltaY : 0;
   // 0.5vp 亚像素量化：整数输入保持精确整数，同时消除高刷屏慢速拖拽时 1vp（~3px）阶梯微抖
   const rawH: number = Math.round((clampedStart + safeDy) * 2) / 2;
-  const stageH: number = Math.max(bounds.normalH, Math.min(bounds.expandedH, rawH));
+  const stageH: number = Math.max(bounds.normalH, Math.min(maxH, rawH));
   return {
     stageH: stageH,
     progress: resolvePortraitExpandProgress(bounds, stageH),
     hitMinBound: rawH <= bounds.normalH,
-    hitMaxBound: rawH >= bounds.expandedH
+    hitMaxBound: rawH >= maxH,
+    rawStageH: rawH
+  };
+}
+
+/**
+ * 计算竖屏展开拉手/信息区/画面抵达左右顶边最大高度后继续下拉触发进入 Story 的越界反馈态（零 SDK 依赖）：
+ * - 仅当 `storyPullEnabled === true` 时生效（关联设置「半屏下拉进入竖屏观看」与会话进 Story 能力边界）；
+ * - 越界位移超过 4vp 开始联动中区 HUD 与轻微箭头下移，达到阈值（默认 36vp，与横屏拉手对齐）进入松手触发态；
+ * - 曾越界后回拉至阈值以内且仍贴近最大高度边界（12vp 内）时提示已取消，继续上滑缩回画面后自动清空 HUD。
+ */
+export function resolvePortraitExpandStoryOverPull(
+  rawHeightVp: number,
+  maxExpandedH: number,
+  storyPullEnabled: boolean,
+  hadOverPull: boolean,
+  thresholdVp?: number
+): PortraitExpandStoryPullOutcome {
+  if (!storyPullEnabled || !Number.isFinite(rawHeightVp) || !Number.isFinite(maxExpandedH)) {
+    return {
+      overPullVp: 0,
+      pullShiftVp: 0,
+      armed: false,
+      shouldShowHud: false,
+      hudText: ''
+    };
+  }
+  const threshold: number = thresholdVp !== undefined && Number.isFinite(thresholdVp) && thresholdVp > 0
+    ? thresholdVp
+    : PORTRAIT_EXPAND_STORY_PULL_THRESHOLD_VP;
+  const overPull: number = Math.max(0, rawHeightVp - maxExpandedH);
+  if (overPull >= threshold) {
+    return {
+      overPullVp: overPull,
+      pullShiftVp: 4,
+      armed: true,
+      shouldShowHud: true,
+      hudText: '松手进入竖屏观看（拉回取消）'
+    };
+  }
+  if (overPull > 4) {
+    const ratio: number = Math.min(1, (overPull - 4) / Math.max(1, threshold - 4));
+    const shift: number = Math.round(ratio * 3.5 * 2) / 2;
+    return {
+      overPullVp: overPull,
+      pullShiftVp: shift,
+      armed: false,
+      shouldShowHud: true,
+      hudText: '继续下滑进入竖屏观看'
+    };
+  }
+  if (hadOverPull && (maxExpandedH - rawHeightVp) <= 12) {
+    return {
+      overPullVp: 0,
+      pullShiftVp: 0,
+      armed: false,
+      shouldShowHud: true,
+      hudText: '已取消进入竖屏观看'
+    };
+  }
+  return {
+    overPullVp: 0,
+    pullShiftVp: 0,
+    armed: false,
+    shouldShowHud: false,
+    hudText: ''
+  };
+}
+
+/** 松手三档结算：综合位移比例与纵向轻拂速度决定最终落位（0 = 16:9 / 1 = 半屏 / 2 = 左右顶边最大态）。 */
+export function resolvePortraitExpandLevelDragFinish(
+  bounds: PortraitStageExpandBounds,
+  currentH: number,
+  startH: number,
+  velocityY: number,
+  startLevel: PortraitExpandLevel
+): PortraitExpandLevelDragFinishResult {
+  const normStartLevel: PortraitExpandLevel = normalizePortraitExpandLevel(bounds, startLevel);
+  if (!bounds.eligible || bounds.spanVp <= 0) {
+    return {
+      targetLevel: 0,
+      changed: normStartLevel !== 0
+    };
+  }
+  const hasFull: boolean = hasPortraitFullExpandTier(bounds);
+  if (!hasFull) {
+    const twoTier: PortraitExpandDragFinishResult = resolvePortraitExpandDragFinish(
+      bounds,
+      currentH,
+      startH,
+      velocityY,
+      normStartLevel >= 1
+    );
+    const nextLv: PortraitExpandLevel = twoTier.targetExpanded ? 1 : 0;
+    return {
+      targetLevel: nextLv,
+      changed: nextLv !== normStartLevel
+    };
+  }
+  const maxH: number = resolvePortraitBoundsMaxH(bounds);
+  const fallbackH: number = resolvePortraitExpandLevelHeight(bounds, normStartLevel);
+  const safeCur: number = Number.isFinite(currentH)
+    ? Math.max(bounds.normalH, Math.min(maxH, currentH))
+    : fallbackH;
+  const safeStart: number = Number.isFinite(startH)
+    ? Math.max(bounds.normalH, Math.min(maxH, startH))
+    : fallbackH;
+  const safeVel: number = Number.isFinite(velocityY) ? velocityY : 0;
+  const deltaH: number = safeCur - safeStart;
+  const span1: number = bounds.expandedH - bounds.normalH;
+  const span2: number = maxH - bounds.expandedH;
+  const commit1: number = Math.max(
+    PORTRAIT_EXPAND_MIN_COMMIT_DELTA_VP,
+    Math.round(span1 * PORTRAIT_EXPAND_COMMIT_PROGRESS)
+  );
+  const commit2: number = Math.max(
+    32,
+    Math.round(span2 * PORTRAIT_EXPAND_COMMIT_PROGRESS)
+  );
+
+  let targetLevel: PortraitExpandLevel = normStartLevel;
+  if (safeVel >= PORTRAIT_EXPAND_FLING_VELOCITY_VP && deltaH >= PORTRAIT_EXPAND_FLING_MIN_DELTA_VP) {
+    if (normStartLevel === 0) {
+      targetLevel = safeCur >= (bounds.expandedH + PORTRAIT_EXPAND_FLING_MIN_DELTA_VP) ? 2 : 1;
+    } else {
+      targetLevel = 2;
+    }
+  } else if (safeVel <= -PORTRAIT_EXPAND_FLING_VELOCITY_VP && deltaH <= -PORTRAIT_EXPAND_FLING_MIN_DELTA_VP) {
+    if (normStartLevel === 2) {
+      targetLevel = safeCur <= (bounds.expandedH - PORTRAIT_EXPAND_FLING_MIN_DELTA_VP) ? 0 : 1;
+    } else {
+      targetLevel = 0;
+    }
+  } else if (normStartLevel === 0) {
+    if (safeCur >= bounds.expandedH + commit2) {
+      targetLevel = 2;
+    } else if (safeCur >= bounds.normalH + commit1) {
+      targetLevel = 1;
+    } else {
+      targetLevel = 0;
+    }
+  } else if (normStartLevel === 1) {
+    if (safeCur >= bounds.expandedH + commit2) {
+      targetLevel = 2;
+    } else if (safeCur <= bounds.expandedH - commit1) {
+      targetLevel = 0;
+    } else {
+      targetLevel = 1;
+    }
+  } else {
+    if (safeCur <= bounds.expandedH - commit1) {
+      targetLevel = 0;
+    } else if (safeCur <= maxH - commit2) {
+      targetLevel = 1;
+    } else {
+      targetLevel = 2;
+    }
+  }
+
+  return {
+    targetLevel: targetLevel,
+    changed: targetLevel !== normStartLevel
   };
 }
 
@@ -418,7 +706,7 @@ export function shouldCapturePanelPullGesture(input: PanelPullCaptureInput): Pan
   if (input.allowBidirectionalWhileCompositing === true && input.activeListFromTop <= 4) {
     return dy > 0 ? 'expand' : 'collapse';
   }
-  if (!input.isExpanded && dy > 0 && input.activeListFromTop <= 4) {
+  if ((!input.isExpanded || input.canExpandFurther === true) && dy > 0 && input.activeListFromTop <= 4) {
     return 'expand';
   }
   if (input.isExpanded && dy < 0) {
@@ -491,7 +779,9 @@ export function computePortraitCompositorRenderBox(
 export function resolvePortraitExpandCompositorPose(
   input: PortraitExpandCompositorInput
 ): PortraitExpandCompositorPose {
-  if (!input.compositing || !input.bounds.eligible || input.bounds.spanVp <= 0) {
+  const maxH: number = resolvePortraitBoundsMaxH(input.bounds);
+  const maxSpan: number = resolvePortraitBoundsMaxSpan(input.bounds);
+  if (!input.compositing || !input.bounds.eligible || maxSpan <= 0) {
     return {
       active: false,
       visualStageH: input.bounds.normalH,
@@ -511,16 +801,16 @@ export function resolvePortraitExpandCompositorPose(
   const rawVis: number = Number.isFinite(input.visualStageH) && input.visualStageH > 0
     ? input.visualStageH
     : input.bounds.normalH;
-  const clampedH: number = Math.max(input.bounds.normalH, Math.min(input.bounds.expandedH, rawVis));
+  const clampedH: number = Math.max(input.bounds.normalH, Math.min(maxH, rawVis));
   const safeAvailH: number = Number.isFinite(input.availH) && input.availH > input.bounds.normalH
     ? input.availH
-    : (input.bounds.expandedH + PORTRAIT_EXPAND_MIN_PANEL_HEIGHT_VP);
+    : (maxH + PORTRAIT_EXPAND_FULL_MIN_PANEL_HEIGHT_VP);
   const panelLayoutH: number = Math.max(
-    PORTRAIT_EXPAND_MIN_PANEL_HEIGHT_VP,
+    PORTRAIT_EXPAND_FULL_MIN_PANEL_HEIGHT_VP,
     Math.round(safeAvailH - input.bounds.normalH)
   );
   const panelShiftY: number = clampedH - input.bounds.normalH;
-  const bottomOverlayTy: number = clampedH - input.bounds.expandedH;
+  const bottomOverlayTy: number = clampedH - maxH;
   const centerOverlayTy: number = bottomOverlayTy * 0.5;
   const curBox: PortraitCompositorRenderBox = computePortraitCompositorRenderBox(
     input.stageW,
@@ -536,9 +826,9 @@ export function resolvePortraitExpandCompositorPose(
   return {
     active: true,
     visualStageH: clampedH,
-    stageLayoutH: input.bounds.expandedH,
+    stageLayoutH: maxH,
     panelLayoutH: panelLayoutH,
-    panelMarginTop: -input.bounds.spanVp,
+    panelMarginTop: -maxSpan,
     panelTranslateY: panelShiftY,
     fabTranslateY: panelShiftY === 0 ? 0 : -panelShiftY,
     videoScaleX: videoScaleX,
@@ -579,8 +869,8 @@ export function composePortraitVideoTransform(
 }
 
 /**
- * 计算竖屏可展开视频常驻锚定画框（固定锁定为展开态 `bounds.expandedH` 的全高清渲染框）：
- * - 在展开态、默认 16:9 态、跟手拖拽态与弹簧落位态全程保持 `XComponent`/`ColorSurfaceView` 物理宽高恒定，
+ * 计算竖屏可展开视频常驻锚定画框（固定锁定为最大展开态 `maxExpandedH` 的全高清满宽渲染框）：
+ * - 在最大满宽态、半屏态、默认 16:9 态、跟手拖拽态与弹簧落位态全程保持 `XComponent`/`ColorSurfaceView` 物理宽高恒定，
  *   配合顶边锚定容器（`Alignment.Top`）杜绝落位与起手瞬间的 Native Surface 尺寸重配、HWC 图层闪切与上采样模糊。
  */
 export function resolvePortraitAnchoredVideoBox(
@@ -590,15 +880,17 @@ export function resolvePortraitAnchoredVideoBox(
   videoH: number,
   aspectMode: string
 ): PortraitCompositorRenderBox | null {
-  if (!bounds.eligible || bounds.spanVp <= 0 || bounds.expandedH <= 0) {
+  const maxH: number = resolvePortraitBoundsMaxH(bounds);
+  const maxSpan: number = resolvePortraitBoundsMaxSpan(bounds);
+  if (!bounds.eligible || maxSpan <= 0 || maxH <= 0) {
     return null;
   }
-  return computePortraitCompositorRenderBox(stageW, bounds.expandedH, videoW, videoH, aspectMode);
+  return computePortraitCompositorRenderBox(stageW, maxH, videoW, videoH, aspectMode);
 }
 
 /**
- * 统一解算顶边锚定（`Alignment.Top`）竖屏视频 Surface 在任意视觉舞台高度 `visualStageH ∈ [normalH, expandedH]`
- * 下的纯 GPU 变换（闲置展开 / 闲置 16:9 / 拖拽 / 弹簧落位共用同一连续公式）：
+ * 统一解算顶边锚定（`Alignment.Top`）竖屏视频 Surface 在任意视觉舞台高度 `visualStageH ∈ [normalH, maxExpandedH]`
+ * 下的纯 GPU 变换（闲置最大 / 闲置半屏 / 闲置 16:9 / 拖拽 / 弹簧落位共用同一连续公式）：
  * - 起手与落位边界前后 `layoutW/layoutH/scaleX/scaleY/translateX/translateY` 严格逐位相等（零跳变、零 Surface 重设）；
  * - `translateY = videoPanY + (visualStageH - anchorBox.h) * 0.5` 仅依赖视觉高度与锚定框高，彻底解耦 `Stage.height` 变化。
  */
@@ -615,7 +907,9 @@ export function resolvePortraitAnchoredVideoTransform(
       Number.isFinite(input.anchorBoxH) && input.anchorBoxH > 1)
       ? { w: input.anchorBoxW, h: input.anchorBoxH }
       : resolvePortraitAnchoredVideoBox(input.bounds, input.stageW, input.videoW, input.videoH, input.aspectMode);
-  if (!input.bounds.eligible || input.bounds.spanVp <= 0 || anchorBox === null) {
+  const maxH: number = resolvePortraitBoundsMaxH(input.bounds);
+  const maxSpan: number = resolvePortraitBoundsMaxSpan(input.bounds);
+  if (!input.bounds.eligible || maxSpan <= 0 || anchorBox === null) {
     const fallbackBox: PortraitCompositorRenderBox = computePortraitCompositorRenderBox(
       input.stageW,
       input.visualStageH,
@@ -636,7 +930,7 @@ export function resolvePortraitAnchoredVideoTransform(
   const rawVis: number = Number.isFinite(input.visualStageH) && input.visualStageH > 0
     ? input.visualStageH
     : input.bounds.normalH;
-  const clampedH: number = Math.max(input.bounds.normalH, Math.min(input.bounds.expandedH, rawVis));
+  const clampedH: number = Math.max(input.bounds.normalH, Math.min(maxH, rawVis));
   const curBox: PortraitCompositorRenderBox = computePortraitCompositorRenderBox(
     input.stageW,
     clampedH,
@@ -713,7 +1007,9 @@ export interface PortraitExpandSettlePlanInput {
   spanVp: number;
   normalH: number;
   expandedH: number;
+  maxExpandedH?: number;
   targetExpanded: boolean;
+  targetLevel?: PortraitExpandLevel;
   compositing: boolean;
   currentVisualH: number;
   animate: boolean;
@@ -725,12 +1021,13 @@ export interface PortraitExpandSettlePlanInput {
 export interface PortraitExpandSettlePlan {
   mode: PortraitExpandSettleMode;
   targetExpanded: boolean;
+  targetLevel?: PortraitExpandLevel;
   startH: number;
   targetH: number;
 }
 
 /**
- * 统一决策竖屏展开/恢复的落位路径（零 SDK 依赖，可独立单测）：
+ * 统一决策竖屏展开/恢复的落位路径（兼容两档与三档 16:9 / 半屏 / 左右顶边最大态，零 SDK 依赖）：
  * - 当已处于纯 GPU 合成态且拖拽已抵达目标端点（|targetH - currentVisualH| < 0.5vp）时，
  *   返回 `commit_immediate` 立即零延迟原子提交，避免零位移 animateTo 空等 680ms 兜底定时器锁滚；
  * - 需过渡时区分空闲起手（先 0ms 锁定合成锚框再 animateTo）与拖拽中接续（直接从当前合成高度 animateTo 至目标）。
@@ -744,47 +1041,72 @@ export function resolvePortraitExpandSettlePlan(
   const safeExpandedH: number = Number.isFinite(input.expandedH) && input.expandedH >= safeNormalH
     ? input.expandedH
     : safeNormalH;
-  const targetExpanded: boolean = input.targetExpanded && input.eligible;
-  if (!input.eligible || input.spanVp <= 0 || safeExpandedH <= safeNormalH) {
-    return {
-      mode: 'abort_immediate',
-      targetExpanded: false,
-      startH: safeNormalH,
-      targetH: safeNormalH
+  const safeMaxH: number = input.maxExpandedH !== undefined &&
+    Number.isFinite(input.maxExpandedH) &&
+    input.maxExpandedH >= safeExpandedH
+    ? input.maxExpandedH
+    : safeExpandedH;
+  const hasFullTier: boolean = (safeMaxH - safeExpandedH) >= PORTRAIT_EXPAND_FULL_MIN_GAIN_VP;
+  const includeLevel: boolean = input.targetLevel !== undefined;
+  const rawLevel: number = includeLevel
+    ? (input.targetLevel as number)
+    : (input.targetExpanded ? 1 : 0);
+  const targetLevel: PortraitExpandLevel = !input.eligible
+    ? 0
+    : (rawLevel >= 2 ? (hasFullTier ? 2 : 1) : (rawLevel >= 1 ? 1 : 0));
+  const targetExpanded: boolean = targetLevel > 0;
+  const buildPlan = (
+    mode: PortraitExpandSettleMode,
+    tExp: boolean,
+    tLv: PortraitExpandLevel,
+    sH: number,
+    tH: number
+  ): PortraitExpandSettlePlan => {
+    const out: PortraitExpandSettlePlan = {
+      mode: mode,
+      targetExpanded: tExp,
+      startH: sH,
+      targetH: tH
     };
+    if (includeLevel) {
+      out.targetLevel = tLv;
+    }
+    return out;
+  };
+  if (!input.eligible || input.spanVp <= 0 || safeMaxH <= safeNormalH) {
+    return buildPlan('abort_immediate', false, 0, safeNormalH, safeNormalH);
   }
-  const targetH: number = targetExpanded ? safeExpandedH : safeNormalH;
+  const targetH: number = targetLevel >= 2
+    ? safeMaxH
+    : (targetLevel === 1 ? safeExpandedH : safeNormalH);
   const fallbackStartH: number = targetExpanded ? safeNormalH : safeExpandedH;
   const rawStartH: number = Number.isFinite(input.currentVisualH) && input.currentVisualH > 0
     ? input.currentVisualH
     : fallbackStartH;
-  const startH: number = Math.max(safeNormalH, Math.min(safeExpandedH, rawStartH));
+  const startH: number = Math.max(safeNormalH, Math.min(safeMaxH, rawStartH));
   const canAnimate: boolean = input.animate &&
     !input.windowRotating &&
     !input.orientationTransitioning &&
     !input.reduceMotion;
   if (!canAnimate) {
-    return {
-      mode: 'abort_immediate',
-      targetExpanded: targetExpanded,
-      startH: startH,
-      targetH: targetH
-    };
+    return buildPlan('abort_immediate', targetExpanded, targetLevel, startH, targetH);
   }
   if (Math.abs(targetH - startH) < PORTRAIT_EXPAND_SETTLE_EPSILON_VP) {
-    return {
-      mode: input.compositing ? 'commit_immediate' : 'abort_immediate',
-      targetExpanded: targetExpanded,
-      startH: startH,
-      targetH: targetH
-    };
+    return buildPlan(
+      input.compositing ? 'commit_immediate' : 'abort_immediate',
+      targetExpanded,
+      targetLevel,
+      startH,
+      targetH
+    );
   }
-  return {
-    mode: input.compositing ? 'animate_from_compositing' : 'animate_from_idle',
-    targetExpanded: targetExpanded,
-    startH: startH,
-    targetH: targetH
-  };
+  return buildPlan(
+    input.compositing ? 'animate_from_compositing' : 'animate_from_idle',
+    targetExpanded,
+    targetLevel,
+    startH,
+    targetH
+  );
 }
 
 /** 弹簧落位兜底提交超时（ms）：覆盖优雅/均衡/快速三档物理弹簧尾段，防系统打断漏发 onFinish 导致合成态残留。 */
@@ -1061,7 +1383,11 @@ export class PortraitExpandHostState {
 
   stableBounds(next: PortraitStageExpandBounds): PortraitStageExpandBounds {
     const c: PortraitStageExpandBounds = this.cachedBounds;
-    if (c.eligible !== next.eligible || c.normalH !== next.normalH || c.expandedH !== next.expandedH || c.spanVp !== next.spanVp) {
+    if (c.eligible !== next.eligible ||
+      c.normalH !== next.normalH ||
+      c.expandedH !== next.expandedH ||
+      c.spanVp !== next.spanVp ||
+      resolvePortraitBoundsMaxH(c) !== resolvePortraitBoundsMaxH(next)) {
       this.cachedBounds = next;
     }
     return this.cachedBounds;
@@ -1081,7 +1407,8 @@ export class PortraitExpandHostState {
       this.compStageW = stageW > 100 ? stageW : 390;
       const safeTotalH: number = totalH > 100 ? totalH : 844;
       const safeTop: number = topInset >= 0 ? topInset : 0;
-      this.compAvailH = Math.max(bounds.expandedH + PORTRAIT_EXPAND_MIN_PANEL_HEIGHT_VP, safeTotalH - safeTop);
+      const maxH: number = resolvePortraitBoundsMaxH(bounds);
+      this.compAvailH = Math.max(maxH + PORTRAIT_EXPAND_FULL_MIN_PANEL_HEIGHT_VP, safeTotalH - safeTop);
       this.compAnchorBox = { w: anchorBox.w, h: anchorBox.h };
       this.memoVisualH = Number.NaN;
     }
@@ -1232,7 +1559,7 @@ export class PortraitExpandHostState {
   }
 
   panelLayoutHeight(): number {
-    return Math.max(PORTRAIT_EXPAND_MIN_PANEL_HEIGHT_VP, Math.round(this.compAvailH - this.compBounds.normalH));
+    return Math.max(PORTRAIT_EXPAND_FULL_MIN_PANEL_HEIGHT_VP, Math.round(this.compAvailH - this.compBounds.normalH));
   }
 
   resetSession(): void {
@@ -1279,27 +1606,53 @@ export class PortraitExpandDragTracker {
   private lastStateChangedAt: number = 0;
   private stageStartH: number = 220;
   private stageStartOffsetY: number = 0;
+  private stageStartLevel: PortraitExpandLevel = 0;
   private stageLastHitMin: boolean = false;
   private stageLastHitMax: boolean = false;
+  private stageHadStoryOverPull: boolean = false;
+  private stageStoryArmed: boolean = false;
+  private panelHadStoryOverPull: boolean = false;
+  private panelStoryArmed: boolean = false;
 
-  beginVideoStageDrag(currentStageH: number, offsetY: number): void {
+  beginVideoStageDrag(currentStageH: number, offsetY: number, startLevel: PortraitExpandLevel = 0): void {
     this.resetDrag();
     this.stageStartH = Number.isFinite(currentStageH) ? currentStageH : 220;
     this.stageStartOffsetY = Number.isFinite(offsetY) ? offsetY : 0;
-    this.stageLastHitMin = true;
+    this.stageStartLevel = startLevel;
+    this.stageLastHitMin = startLevel === 0;
     this.stageLastHitMax = false;
+    this.stageHadStoryOverPull = false;
+    this.stageStoryArmed = false;
     this.currentDragH = this.stageStartH;
   }
 
-  updateVideoStageDrag(bounds: PortraitStageExpandBounds, offsetY: number): PanelTouchMoveOutcome {
+  updateVideoStageDrag(
+    bounds: PortraitStageExpandBounds,
+    offsetY: number,
+    storyPullEnabled: boolean = false
+  ): PanelTouchMoveOutcome {
     const step: PortraitExpandDragStepResult = resolvePortraitExpandDragStep(
       bounds,
       this.stageStartH,
       (Number.isFinite(offsetY) ? offsetY : this.stageStartOffsetY) - this.stageStartOffsetY
     );
-    const shouldTickHaptic: boolean =
+    const maxH: number = resolvePortraitBoundsMaxH(bounds);
+    const rawH: number = step.rawStageH !== undefined ? step.rawStageH : step.stageH;
+    const storyRes: PortraitExpandStoryPullOutcome = resolvePortraitExpandStoryOverPull(
+      rawH,
+      maxH,
+      storyPullEnabled,
+      this.stageHadStoryOverPull
+    );
+    if (storyRes.overPullVp > 4) {
+      this.stageHadStoryOverPull = true;
+    }
+    const storyArmChanged: boolean = storyRes.armed !== this.stageStoryArmed;
+    this.stageStoryArmed = storyRes.armed;
+    const boundTick: boolean =
       (step.hitMinBound && !this.stageLastHitMin) ||
       (step.hitMaxBound && !this.stageLastHitMax);
+    const shouldTickHaptic: boolean = storyArmChanged || boundTick;
     this.stageLastHitMin = step.hitMinBound;
     this.stageLastHitMax = step.hitMaxBound;
     this.currentDragH = step.stageH;
@@ -1308,7 +1661,50 @@ export class PortraitExpandDragTracker {
       justStarted: false,
       stageH: step.stageH,
       progress: step.progress,
-      shouldTickHaptic: shouldTickHaptic
+      shouldTickHaptic: shouldTickHaptic,
+      storyHudText: storyRes.shouldShowHud ? storyRes.hudText : '',
+      storyArmed: storyRes.armed,
+      storyHudActive: storyRes.shouldShowHud || this.stageHadStoryOverPull
+    };
+  }
+
+  finishVideoStageDragLevel(
+    bounds: PortraitStageExpandBounds,
+    velocityY: number,
+    nowMs: number
+  ): PanelTouchEndOutcome {
+    const curH: number = this.currentDragH > 0 ? this.currentDragH : this.stageStartH;
+    const armedStory: boolean = this.stageStoryArmed;
+    this.currentDragH = -1;
+    this.stageHadStoryOverPull = false;
+    this.stageStoryArmed = false;
+    this.lastDragEndedAt = nowMs;
+    if (armedStory) {
+      this.lastStateChangedAt = nowMs;
+      return {
+        wasDragging: true,
+        targetExpanded: true,
+        changed: true,
+        targetLevel: normalizePortraitExpandLevel(bounds, 2),
+        enterStory: true
+      };
+    }
+    const fin: PortraitExpandLevelDragFinishResult = resolvePortraitExpandLevelDragFinish(
+      bounds,
+      curH,
+      this.stageStartH,
+      velocityY,
+      this.stageStartLevel
+    );
+    if (fin.changed) {
+      this.lastStateChangedAt = nowMs;
+    }
+    return {
+      wasDragging: true,
+      targetExpanded: fin.targetLevel > 0,
+      changed: fin.changed,
+      targetLevel: fin.targetLevel,
+      enterStory: false
     };
   }
 
@@ -1326,6 +1722,8 @@ export class PortraitExpandDragTracker {
       false
     );
     this.currentDragH = -1;
+    this.stageHadStoryOverPull = false;
+    this.stageStoryArmed = false;
     this.lastDragEndedAt = nowMs;
     if (fin.changed) {
       this.lastStateChangedAt = nowMs;
@@ -1371,6 +1769,8 @@ export class PortraitExpandDragTracker {
     this.currentDragH = -1;
     this.lastHitMin = false;
     this.lastHitMax = false;
+    this.panelHadStoryOverPull = false;
+    this.panelStoryArmed = false;
   }
 
   onTouchMove(
@@ -1386,7 +1786,9 @@ export class PortraitExpandDragTracker {
     windowRotating: boolean,
     orientationTransitioning: boolean,
     inVideoCollapseCooldown: boolean,
-    allowBidirectionalWhileCompositing: boolean = false
+    allowBidirectionalWhileCompositing: boolean = false,
+    canExpandFurther: boolean = false,
+    storyPullEnabled: boolean = false
   ): PanelTouchMoveOutcome {
     if (!this.touchActive || this.lockedMode === 'scroll') {
       return { captured: false, justStarted: false, stageH: -1, progress: 0, shouldTickHaptic: false };
@@ -1401,6 +1803,7 @@ export class PortraitExpandDragTracker {
     this.lastY = curY;
     this.lastTs = nowMs;
 
+    const maxH: number = resolvePortraitBoundsMaxH(bounds);
     let justStarted: boolean = false;
     if (this.lockedMode === '') {
       const dx: number = curX - this.startX;
@@ -1423,7 +1826,8 @@ export class PortraitExpandDragTracker {
         windowRotating: windowRotating,
         orientationTransitioning: orientationTransitioning,
         inVideoCollapseCooldown: inVideoCollapseCooldown,
-        allowBidirectionalWhileCompositing: allowBidirectionalWhileCompositing
+        allowBidirectionalWhileCompositing: allowBidirectionalWhileCompositing,
+        canExpandFurther: canExpandFurther
       });
       if (action === 'none') {
         this.lockedMode = 'scroll';
@@ -1432,7 +1836,9 @@ export class PortraitExpandDragTracker {
       this.lockedMode = 'drag';
       this.dragAnchorY = this.startY + (action === 'expand' ? PORTRAIT_EXPAND_DRAG_DEADZONE_VP : -PORTRAIT_EXPAND_DRAG_DEADZONE_VP);
       this.lastHitMin = this.startStageH <= bounds.normalH + 0.5;
-      this.lastHitMax = this.startStageH >= bounds.expandedH - 0.5;
+      this.lastHitMax = this.startStageH >= maxH - 0.5;
+      this.panelHadStoryOverPull = false;
+      this.panelStoryArmed = false;
       justStarted = true;
     }
 
@@ -1441,9 +1847,22 @@ export class PortraitExpandDragTracker {
       this.startStageH,
       curY - this.dragAnchorY
     );
-    const shouldTickHaptic: boolean =
+    const rawH: number = step.rawStageH !== undefined ? step.rawStageH : step.stageH;
+    const storyRes: PortraitExpandStoryPullOutcome = resolvePortraitExpandStoryOverPull(
+      rawH,
+      maxH,
+      storyPullEnabled,
+      this.panelHadStoryOverPull
+    );
+    if (storyRes.overPullVp > 4) {
+      this.panelHadStoryOverPull = true;
+    }
+    const storyArmChanged: boolean = storyRes.armed !== this.panelStoryArmed;
+    this.panelStoryArmed = storyRes.armed;
+    const boundTick: boolean =
       (step.hitMinBound && !this.lastHitMin) ||
       (step.hitMaxBound && !this.lastHitMax);
+    const shouldTickHaptic: boolean = storyArmChanged || boundTick;
     this.lastHitMin = step.hitMinBound;
     this.lastHitMax = step.hitMaxBound;
     this.currentDragH = step.stageH;
@@ -1452,7 +1871,77 @@ export class PortraitExpandDragTracker {
       justStarted: justStarted,
       stageH: step.stageH,
       progress: step.progress,
-      shouldTickHaptic: shouldTickHaptic
+      shouldTickHaptic: shouldTickHaptic,
+      storyHudText: storyRes.shouldShowHud ? storyRes.hudText : '',
+      storyArmed: storyRes.armed,
+      storyHudActive: storyRes.shouldShowHud || this.panelHadStoryOverPull
+    };
+  }
+
+  onTouchEndLevel(
+    bounds: PortraitStageExpandBounds,
+    startLevel: PortraitExpandLevel,
+    cancelled: boolean,
+    nowMs: number
+  ): PanelTouchEndOutcome {
+    const wasDragging: boolean = this.lockedMode === 'drag';
+    const curH: number = this.currentDragH > 0 ? this.currentDragH : this.startStageH;
+    const startH: number = this.startStageH;
+    const velY: number = this.velocityY;
+    const armedStory: boolean = this.panelStoryArmed;
+    this.touchActive = false;
+    this.lockedMode = '';
+    this.currentDragH = -1;
+    this.velocityY = 0;
+    this.lastHitMin = false;
+    this.lastHitMax = false;
+    this.panelHadStoryOverPull = false;
+    this.panelStoryArmed = false;
+    if (!wasDragging) {
+      return {
+        wasDragging: false,
+        targetExpanded: startLevel > 0,
+        changed: false,
+        targetLevel: startLevel,
+        enterStory: false
+      };
+    }
+    this.lastDragEndedAt = nowMs;
+    if (cancelled) {
+      return {
+        wasDragging: true,
+        targetExpanded: startLevel > 0,
+        changed: false,
+        targetLevel: startLevel,
+        enterStory: false
+      };
+    }
+    if (armedStory) {
+      this.lastStateChangedAt = nowMs;
+      return {
+        wasDragging: true,
+        targetExpanded: true,
+        changed: true,
+        targetLevel: normalizePortraitExpandLevel(bounds, 2),
+        enterStory: true
+      };
+    }
+    const fin: PortraitExpandLevelDragFinishResult = resolvePortraitExpandLevelDragFinish(
+      bounds,
+      curH,
+      startH,
+      velY,
+      startLevel
+    );
+    if (fin.changed) {
+      this.lastStateChangedAt = nowMs;
+    }
+    return {
+      wasDragging: true,
+      targetExpanded: fin.targetLevel > 0,
+      changed: fin.changed,
+      targetLevel: fin.targetLevel,
+      enterStory: false
     };
   }
 
@@ -1474,6 +1963,8 @@ export class PortraitExpandDragTracker {
     this.velocityY = 0;
     this.lastHitMin = false;
     this.lastHitMax = false;
+    this.panelHadStoryOverPull = false;
+    this.panelStoryArmed = false;
     if (!wasDragging) {
       return { wasDragging: false, targetExpanded: wasExpanded, changed: false, velocityY: 0 };
     }
@@ -1510,7 +2001,7 @@ export class PortraitExpandDragTracker {
   /**
    * 判定底部可滚列表的 `onWillScroll` 是否应消费 0 位移（`{ offsetRemain: 0 }`）：
    * - 舞台拖拽进行中及松手后 150ms 余滑保护窗内恒锁定列表，杜绝拖拽同时回弹/惯性串动；
-   * - 死区前首几像素拖拽（顶边下拉准备放大 / 放大态上滑准备收回）预先抑制列表越界回弹，保证 1:1 零抖动跟手。
+   * - 死区前首几像素拖拽（顶边下拉准备放大/进 Story / 放大态上滑准备收回）预先抑制列表越界回弹，保证 1:1 零抖动跟手。
    */
   shouldBlockListScroll(input: PanelScrollBlockInput): boolean {
     if (this.lockedMode === 'drag' || this.isInPostDragFlingGuard(input.nowMs)) {
@@ -1519,7 +2010,7 @@ export class PortraitExpandDragTracker {
     if (!input.eligible || input.videoCollapsed || !input.isUserDrag) {
       return false;
     }
-    if (!input.isExpanded && input.scrollOffset < -0.25 && input.activeListFromTop <= 2) {
+    if ((!input.isExpanded || input.canExpandFurther === true) && input.scrollOffset < -0.25 && input.activeListFromTop <= 2) {
       return true;
     }
     if (input.isExpanded && input.scrollOffset > 0.25) {
@@ -1535,6 +2026,10 @@ export class PortraitExpandDragTracker {
     this.velocityY = 0;
     this.lastHitMin = false;
     this.lastHitMax = false;
+    this.stageHadStoryOverPull = false;
+    this.stageStoryArmed = false;
+    this.panelHadStoryOverPull = false;
+    this.panelStoryArmed = false;
   }
 
   resetAll(): void {

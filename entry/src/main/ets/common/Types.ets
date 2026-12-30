@@ -464,6 +464,13 @@ export interface SavedAccountEntry {
   face: string;
   cookieStr: string;
   updatedAt: number;
+  appAccessKey?: string;
+  appAccessKeyIssuer?: string;
+  appRefreshToken?: string;
+}
+
+export interface LoginRouteParam {
+  preferQrMode?: string;
 }
 
 export interface VideoStaffMember {

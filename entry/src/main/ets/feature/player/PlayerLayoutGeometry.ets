@@ -29,8 +29,9 @@ import {
   resolveNonFullscreenFillAdaptiveStageHeight
 } from './PlayerAspectFillRules';
 import {
+  PortraitExpandLevel,
   PortraitStageExpandBounds,
-  resolvePortraitStageEffectiveHeight,
+  resolvePortraitStageEffectiveHeightForLevel,
   resolvePortraitStageExpandBounds
 } from './PlayerPortraitExpandRules';
 import {
@@ -129,6 +130,10 @@ export interface PlayerViewport {
   dragStageWidthVp?: number;
   /** 竖屏视频下拉放大当前是否处于放大态（仅非全屏、非分栏、非收起态生效） */
   portraitStageExpanded?: boolean;
+  /** 竖屏视频下拉放大三档级别（0 = 16:9 紧凑态 | 1 = 半屏展开态 | 2 = 左右顶边最大画幅态；未传时按 portraitStageExpanded 回落） */
+  portraitStageExpandLevel?: PortraitExpandLevel;
+  /** 底部安全区高度（vp，供左右顶边最大展开态保护底部拉手与页签不被系统导航条遮挡） */
+  bottomInset?: number;
   /** 竖屏视频下拉放大实时拖拽中的目标舞台高度（vp，>0 时优先生效并按安全边界裁剪） */
   portraitStageDragHeightVp?: number;
   /** 是否启用竖屏视频下拉放大舞台（默认 true） */
@@ -449,6 +454,7 @@ export function geoPortraitStageExpandBounds(vp: PlayerViewport): PortraitStageE
     winW: vp.winW,
     winH: vp.winH,
     topInset: topSpacer,
+    bottomInset: vp.bottomInset,
     normalH: normalH,
     isFullscreen: vp.isFullscreen,
     isWideSplit: geoIsWideSplitLayout(vp),
@@ -461,12 +467,15 @@ export function geoPortraitStageExpandBounds(vp: PlayerViewport): PortraitStageE
   });
 }
 
-/** 竖屏非收起态当前生效的舞台高度（融合默认 16:9 与竖屏视频下拉放大/实时拖拽高度）。 */
+/** 竖屏非收起态当前生效的舞台高度（融合默认 16:9、半屏展开、左右顶边最大态与实时拖拽高度）。 */
 export function geoResolvedPortraitStageHeight(vp: PlayerViewport): number {
   const bounds: PortraitStageExpandBounds = geoPortraitStageExpandBounds(vp);
-  return resolvePortraitStageEffectiveHeight(
+  const level: PortraitExpandLevel = vp.portraitStageExpandLevel !== undefined
+    ? vp.portraitStageExpandLevel
+    : (vp.portraitStageExpanded === true ? 1 : 0);
+  return resolvePortraitStageEffectiveHeightForLevel(
     bounds,
-    vp.portraitStageExpanded === true,
+    level,
     vp.portraitStageDragHeightVp !== undefined ? vp.portraitStageDragHeightVp : -1
   );
 }
@@ -1497,6 +1506,7 @@ export function geoIsPanelPortraitExpandEligible(
     winW: metrics.winW,
     winH: metrics.winH,
     topInset: metrics.topInset,
+    bottomInset: metrics.bottomInset,
     normalH: adapted.stageH,
     isFullscreen: false,
     isWideSplit: metrics.wideSplit,

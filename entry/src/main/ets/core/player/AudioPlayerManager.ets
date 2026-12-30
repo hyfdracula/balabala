@@ -208,7 +208,46 @@ export class AudioPlayerManager {
   private continuationFetchPromise: Promise<number> | null = null;
   private continuationSeq: number = 0;
 
-  private constructor() {}
+  private constructor() {
+    AvPlayerController.setAudioFocusClaimListener((nextOwner: AvPlayerController): void => {
+      this.handleExternalAudioFocusClaimed(nextOwner);
+    });
+  }
+
+  /** 当前全局听引擎是否存在活跃听单/后台听视频会话（含播放中与暂停挂起态） */
+  hasActiveSession(): boolean {
+    return this.queue.length > 0 && this.currentIdx >= 0 && this.currentIdx < this.queue.length;
+  }
+
+  /** 当前全局听引擎是否正处于发声、缓冲加载或起播在途态 */
+  isActivelyPlaying(): boolean {
+    if (!this.hasActiveSession()) {
+      return false;
+    }
+    return this.isPlaying ||
+      this.loadInFlight ||
+      (this.ctrl !== null && !this.ctrl.isDisposed() && this.ctrl.isActivelyPlayingOrResuming());
+  }
+
+  /** 返回当前持有的未释放底层播放器实例（供新页面手动待播态避让误静音） */
+  getActiveController(): AvPlayerController | null {
+    if (this.ctrl === null || this.ctrl.isDisposed()) {
+      return null;
+    }
+    return this.ctrl;
+  }
+
+  /** 任意外部视频/直播/Story 播放器真正起播抢占焦点时，同步打断并替换/暂停当前全局音频会话（#831） */
+  private handleExternalAudioFocusClaimed(nextOwner: AvPlayerController): void {
+    if (this.ctrl !== null && nextOwner === this.ctrl) {
+      return;
+    }
+    if (!this.hasActiveSession()) {
+      return;
+    }
+    DiagLog.record('AUDIO', 'preempted by external playback videoReturn=' + (this.videoReturnMode ? '1' : '0'));
+    this.pauseForVideoPlayerEntry();
+  }
 
   /** 冷启动按需恢复上次听单快照（仅恢复上下文，不自动发声打扰用户） */
   initFromStorage(): void {
@@ -1023,13 +1062,14 @@ export class AudioPlayerManager {
     await playTask;
   }
 
-  /** 进入任意视频/直播/Story 播放页前清理或静音已有音频会话，避免双轨混音或过期视频播控条残留 */
+  /** 进入任意视频/直播/Story 播放页或新视频开始播放时清理或静音已有音频会话，避免双轨混音或过期视频播控条残留 */
   pauseForVideoPlayerEntry(): void {
     if (this.videoReturnMode) {
       this.stopAndDismiss();
       return;
     }
-    if (this.isPlaying || (this.ctrl !== null && !this.ctrl.isDisposed() && this.ctrl.isActivelyPlayingOrResuming())) {
+    if (this.isPlaying || this.loadInFlight ||
+      (this.ctrl !== null && !this.ctrl.isDisposed() && this.ctrl.isActivelyPlayingOrResuming())) {
       this.pause();
     }
   }
@@ -1351,6 +1391,9 @@ export class AudioPlayerManager {
   }
 
   pause(): void {
+    if (this.loadInFlight) {
+      this.loadSeq += 1;
+    }
     this.loadInFlight = false;
     if (this.ctrl !== null && !this.ctrl.isDisposed()) {
       this.ctrl.pause();

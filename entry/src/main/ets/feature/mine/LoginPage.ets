@@ -40,6 +40,7 @@ import {
   SmsSendResult,
   validateSmsPhone
 } from '../../core/api/BiliAuthApi';
+import { resolveLoginInitialQrMode } from '../../core/api/BiliAppAuthRules';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
@@ -168,6 +169,7 @@ function buildGeeTestHtml(gt: string, challenge: string): string {
 @Component
 export struct LoginPage {
   @Consume('stack') stack: NavPathStack;
+  @Prop initialQrMode: string = '';
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -238,6 +240,7 @@ export struct LoginPage {
 
   aboutToAppear(): void {
     this.savedAccounts = PrefsStore.loadSavedAccounts();
+    this.qrAuthMode = resolveLoginInitialQrMode(this.initialQrMode);
     void this.loadQr();
   }
 
@@ -528,12 +531,18 @@ export struct LoginPage {
     if (prof.isLogin && prof.mid > 0) {
       const ck: string = BiliHttp.cookieHeader();
       if (ck !== '') {
+        const ak: string = PrefsStore.loadAppAccessKey(prof.mid);
+        const issuer: string = PrefsStore.loadAppAccessKeyIssuer(prof.mid);
+        const appRef: string = PrefsStore.loadAppRefreshToken(prof.mid);
         const nextSaved: SavedAccountEntry[] = PrefsStore.saveAccountEntry({
           mid: prof.mid,
           uname: prof.uname,
           face: prof.face,
           cookieStr: ck,
-          updatedAt: Date.now()
+          updatedAt: Date.now(),
+          appAccessKey: ak !== '' ? ak : undefined,
+          appAccessKeyIssuer: issuer !== '' ? issuer : undefined,
+          appRefreshToken: appRef !== '' ? appRef : undefined
         });
         if (!this.pageDisposed) {
           this.savedAccounts = nextSaved;
@@ -566,6 +575,15 @@ export struct LoginPage {
     BiliHttp.clearAuthCookies(false);
     const ok: boolean = BiliHttp.importRawCookieString(acc.cookieStr);
     if (ok) {
+      const savedAk: string = (acc.appAccessKey ?? '').trim();
+      if (acc.mid > 0 && savedAk !== '') {
+        PrefsStore.saveAppAccessKey(
+          acc.mid,
+          savedAk,
+          (acc.appAccessKeyIssuer ?? '').trim(),
+          (acc.appRefreshToken ?? '').trim()
+        );
+      }
       Toast.ok('已切换至「' + acc.uname + '」');
       AppStorage.setOrCreate('authRefreshTick', Date.now());
       this.stack.pop();
@@ -987,10 +1005,18 @@ export struct LoginPage {
         return;
       }
       if (verifyStatus === 'valid') {
+        const prevMid: number = BiliHttp.cookieMid();
+        const prevAk: string = prevMid > 0 ? PrefsStore.loadAppAccessKey(prevMid) : '';
+        const prevIssuer: string = prevMid > 0 ? PrefsStore.loadAppAccessKeyIssuer(prevMid) : '';
+        const prevAppRef: string = prevMid > 0 ? PrefsStore.loadAppRefreshToken(prevMid) : '';
         BiliAuthApi.clearSessionAppKeyCache();
         BiliHttp.clearAuthCookies(false);
         const ok: boolean = BiliHttp.importRawCookieString(merged);
         if (ok) {
+          const newMid: number = BiliHttp.cookieMid();
+          if (prevMid > 0 && newMid === prevMid && prevAk !== '') {
+            PrefsStore.saveAppAccessKey(newMid, prevAk, prevIssuer, prevAppRef);
+          }
           this.h5Captured = true;
           BiliAuthApi.clearWebSessionData();
           await this.completeLoginSuccess();
@@ -1018,13 +1044,21 @@ export struct LoginPage {
       Toast.err('未识别到 SESSDATA');
       return;
     }
-    // 粘贴新凭据前先清理旧登录态字段，防止残留旧 bili_jct 导致写接口报 -111
+    // 粘贴新凭据前先清理旧登录态字段，防止残留旧 bili_jct 导致写接口报 -111；同账号重导保留已有的 App 凭据
+    const prevMid: number = BiliHttp.cookieMid();
+    const prevAk: string = prevMid > 0 ? PrefsStore.loadAppAccessKey(prevMid) : '';
+    const prevIssuer: string = prevMid > 0 ? PrefsStore.loadAppAccessKeyIssuer(prevMid) : '';
+    const prevAppRef: string = prevMid > 0 ? PrefsStore.loadAppRefreshToken(prevMid) : '';
     BiliAuthApi.clearSessionAppKeyCache();
     BiliHttp.clearAuthCookies(false);
     const ok: boolean = BiliHttp.importRawCookieString(this.cookieInput);
     if (!ok) {
       Toast.err('未识别到 SESSDATA');
       return;
+    }
+    const newMid: number = BiliHttp.cookieMid();
+    if (prevMid > 0 && newMid === prevMid && prevAk !== '') {
+      PrefsStore.saveAppAccessKey(newMid, prevAk, prevIssuer, prevAppRef);
     }
     const missingCsrf: boolean = BiliHttp.csrfToken() === '';
     if (missingCsrf) {

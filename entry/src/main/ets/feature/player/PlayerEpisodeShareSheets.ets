@@ -1276,6 +1276,7 @@ export struct PlayerShareSheetView {
   @Prop shareDraft: string = '';
   @Prop busy: boolean = false;
   @Prop shareErrorMsg: string = '';
+  @Prop shareErrorNeedsAppAuth: boolean = false;
   @Prop contactsLoading: boolean = false;
   @Prop whisperContacts: WhisperSessionItem[] = [];
   @Prop selectedContactMid: number = 0;
@@ -1294,6 +1295,7 @@ export struct PlayerShareSheetView {
   onCopyTitleAndLink: () => void = () => {};
   onCopyBvid: () => void = () => {};
   onOpenLogin: () => void = () => {};
+  onOpenAppAuthLogin: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -1690,7 +1692,7 @@ export struct PlayerShareSheetView {
       }
 
       if (this.shareErrorMsg !== '') {
-        Row({ space: 6 }) {
+        Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.exclamationmark_circle_fill'))
             .fontSize(13)
             .fontColor([this.pal.err])
@@ -1701,6 +1703,22 @@ export struct PlayerShareSheetView {
             .fontColor(this.pal.err)
             .lineHeight(16)
             .layoutWeight(1)
+          if (this.shareErrorNeedsAppAuth) {
+            Text('去 App 授权')
+              .id('player_share_app_auth_btn')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.accentInk)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.accent)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tap();
+                this.onOpenAppAuthLogin();
+              })
+          }
         }
         .width('100%')
         .padding({ left: 10, right: 10, top: 7, bottom: 7 })

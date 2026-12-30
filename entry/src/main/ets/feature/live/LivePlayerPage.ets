@@ -120,7 +120,10 @@ import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { LiveFsGiftButton, LiveGiftSheetView } from './LiveGiftSheet';
 import { LiveBgListenController } from './LiveBgListenController';
 import { liveResolveBgPlayPolicy } from './LiveBgListenRules';
-import { AV_BG_PLAY_POLICY_DEFAULT } from '../player/PlayerAudioModeRules';
+import {
+  AV_BG_PLAY_POLICY_DEFAULT,
+  playerShouldDeferAudioInterruptOnEntry
+} from '../player/PlayerAudioModeRules';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, resolveEffectiveVideoAspectMode, VideoRenderBox } from '../../core/player/AvPlayerController';
 import {
@@ -1731,6 +1734,7 @@ export struct LivePlayerPage {
     }
     const wantPlay: boolean = !this.isPlaying;
     if (wantPlay) {
+      AudioPlayerManager.shared().pauseForVideoPlayerEntry();
       const wasAwaitingManualStart: boolean = this.awaitingManualStart;
       const manualStartCtrl: ManualStartControlsOutcome = resolveControlsOutcomeOnManualStart(
         wasAwaitingManualStart,
@@ -4460,12 +4464,38 @@ export struct LivePlayerPage {
     this.dmHitBridge.setMirror(this.pipCtrl.getPipDanmakuBridge());
     this.userOverrodeAspectInVideo = false;
     this.userOverrodeAspectInFullscreen = false;
-    AudioPlayerManager.shared().pauseForVideoPlayerEntry();
-    if (this.param.fromInAppPip !== true && !InAppPipManager.hasExpandHandoff()) {
-      AvPlayerController.silenceActiveOwnerOnNewPlayerEntry(null);
+    const cfg: AppSettings = PrefsStore.settings();
+    const forceAutoPlayFromBgListen: boolean = this.param.fromBgListen === true && this.param.bgListenWasPlaying === true;
+    const livePred: PlayerSessionAutoPlayPrediction = predictPlayerSessionAutoPlay({
+      adoptedLive: false,
+      adoptedIsPlaying: false,
+      forceAutoPlay: forceAutoPlayFromBgListen,
+      autoPlayOnEnter: cfg.liveAutoPlayOnEnter,
+      autoPlayWifiOnly: false,
+      isCellular: false,
+      isOffline: false,
+      isBangumi: false,
+      isLive: true,
+      bypassNetworkHold: false,
+      dataSaverReadMode: false,
+      cellularWarn: false
+    });
+    const deferAudioInterruptOnEntry: boolean = playerShouldDeferAudioInterruptOnEntry({
+      adoptedLive: this.param.fromInAppPip === true || InAppPipManager.hasExpandHandoff(),
+      fromInAppPip: this.param.fromInAppPip === true,
+      fromBgListen: this.param.fromBgListen === true,
+      willAutoPlay: livePred.willAutoPlay,
+      hasActiveAudioSession: AudioPlayerManager.shared().hasActiveSession()
+    });
+    if (!deferAudioInterruptOnEntry) {
+      AudioPlayerManager.shared().pauseForVideoPlayerEntry();
+      if (this.param.fromInAppPip !== true && !InAppPipManager.hasExpandHandoff()) {
+        AvPlayerController.silenceActiveOwnerOnNewPlayerEntry(null);
+      }
+    } else if (this.param.fromInAppPip !== true && !InAppPipManager.hasExpandHandoff()) {
+      AvPlayerController.silenceActiveOwnerOnNewPlayerEntry(AudioPlayerManager.shared().getActiveController());
     }
     HeroTransition.clearPendingPlayerSource();
-    const cfg: AppSettings = PrefsStore.settings();
     this.autoSystemPipEnabled = cfg.autoSystemPipOnBackground;
     this.syncAutoRotatePrefsState(cfg);
     this.liveAnchorMid = this.param.ownerMid > 0 ? Math.floor(this.param.ownerMid) : 0;
@@ -4599,21 +4629,6 @@ export struct LivePlayerPage {
     if (!this.navPushTransitionActive) {
       this.volCtrl.scheduleWarmup(260);
     }
-    const forceAutoPlayFromBgListen: boolean = this.param.fromBgListen === true && this.param.bgListenWasPlaying === true;
-    const livePred: PlayerSessionAutoPlayPrediction = predictPlayerSessionAutoPlay({
-      adoptedLive: false,
-      adoptedIsPlaying: false,
-      forceAutoPlay: forceAutoPlayFromBgListen,
-      autoPlayOnEnter: cfg.liveAutoPlayOnEnter,
-      autoPlayWifiOnly: false,
-      isCellular: false,
-      isOffline: false,
-      isBangumi: false,
-      isLive: true,
-      bypassNetworkHold: false,
-      dataSaverReadMode: false,
-      cellularWarn: false
-    });
     this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(livePred, false);
     const initLiveCtrlVisible: boolean = resolveControlsVisibleOnSessionStart({
       showControlsOnAutoPlay: cfg.showControlsOnAutoPlay,

@@ -1177,7 +1177,7 @@ export class BiliMessageApi {
       return {
         ok: false,
         code: -101,
-        message: '未能获取 App 私信凭据，请重新登录后再试',
+        message: '当前登录未含 App 私信凭据，请通过「App 授权扫码」登录后重试',
         msgKey: '',
         via: 'grpc_no_ak'
       };

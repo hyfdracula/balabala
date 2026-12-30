@@ -245,6 +245,33 @@ export function playerBuildAudioHandoffQueue(
   return { cards: [currentCard], index: 0 };
 }
 
+export interface PlayerEntryAudioInterruptInput {
+  adoptedLive: boolean;
+  fromInAppPip: boolean;
+  fromBgListen: boolean;
+  willAutoPlay: boolean;
+  hasActiveAudioSession: boolean;
+}
+
+/**
+ * 判定进入视频详情页或直播间瞬间是否应暂缓打断当前全局听音频会话（#831）：
+ * - 从应用内小窗/竖屏连刷无缝接管（adoptedLive）、主动由小窗/后台听播控返回（fromInAppPip / fromBgListen），
+ *   或本次进入将立即自动起播（willAutoPlay=true）时，立即打断并清理旧音频防止双轨混音；
+ * - 若本次进入不会自动起播（如关闭进入页自动播放、蜂窝网命中仅 Wi-Fi 自动播放、省流阅读/流量确认拦截）
+ *   且全局音频引擎当前存在活跃会话，则在用户真正开始播放新内容前不打断当前音频，方便先看简介与评论。
+ */
+export function playerShouldDeferAudioInterruptOnEntry(
+  input: PlayerEntryAudioInterruptInput
+): boolean {
+  if (!input.hasActiveAudioSession) {
+    return false;
+  }
+  if (input.adoptedLive || input.fromInAppPip || input.fromBgListen || input.willAutoPlay) {
+    return false;
+  }
+  return true;
+}
+
 export type AutoBgListenLeaveAction = 'none' | 'handoff_playing' | 'handoff_paused';
 
 export interface AutoBgListenLeaveInput {
@@ -258,11 +285,15 @@ export interface AutoBgListenLeaveInput {
   wasPlaying: boolean;
   completedAtEnd: boolean;
   hasLoadedProgressOrMedia: boolean;
+  awaitingManualStart?: boolean;
+  externalAudioPlaying?: boolean;
 }
 
 /**
- * 离开视频详情页返回应用内其他界面时的「自动后台听视频」仲裁（#617）：
+ * 离开视频详情页返回应用内其他界面时的「自动后台听视频」仲裁（#617 / #831）：
  * - 默认关闭（autoBgListenOnLeave=false）严格维持既有退页行为；
+ * - 若处于手动播放待播态（awaitingManualStart=true）或全局听引擎仍在播放其他内容（externalAudioPlaying=true）且本页未起播，
+ *   直接返回 `'none'` 保留原有后台听音频且绝不弹出幽灵播控条；
  * - 开启且具备可交接媒体、非直播/非投屏/非阻断/非已播完状态时，自动移交全局「听」引擎并拉起听视频播控；
  * - 是否继续播放严格受原有「后台播放」（bgPlayEnabled）开关与离开前播放态联合控制：
  *   bgPlay=true 且离开前在播 -> handoff_playing（无缝续听）；
@@ -278,6 +309,9 @@ export function playerResolveAutoBgListenOnLeave(input: AutoBgListenLeaveInput):
     input.hasPlayError ||
     !input.hasLoadedProgressOrMedia
   ) {
+    return 'none';
+  }
+  if ((input.awaitingManualStart === true || input.externalAudioPlaying === true) && !input.wasPlaying) {
     return 'none';
   }
   if (input.completedAtEnd && !input.wasPlaying) {
@@ -512,11 +546,15 @@ export interface AutoBgListenSystemBgInput {
   hasMediaSource: boolean;
   hasSeparateAudioStream: boolean;
   wasPlaying: boolean;
+  awaitingManualStart?: boolean;
+  externalAudioPlaying?: boolean;
 }
 
 /**
- * 视频详情页与竖屏连刷直接上滑切入系统后台时的「自动后台听视频」状态转移（#617 / #706 / #767）：
+ * 视频详情页与竖屏连刷直接上滑切入系统后台时的「自动后台听视频」状态转移（#617 / #706 / #767 / #831）：
  * - 用户已手动切入页内「听视频」、已激活/就绪系统画中画、正在投屏或处于直播/阻断/报错态时绝不越权干预；
+ * - 本页处于手动待播态（awaitingManualStart=true）或全局听音频仍在播放其他内容（externalAudioPlaying=true）且本页未起播时，
+ *   返回 `'none'` 避免误接管系统后台待命态与释放当前听音频后台任务；
  * - 与离页返回应用内（playerResolveAutoBgListenOnLeave）保持完全一致的播放逻辑：
  *   1) 已开启「后台播放」（bgPlayEnabled=true）且退后台前正在播放：
  *      具备独立 DASH 音轨或本地离线文件 -> 切至纯音频流低功耗后台续听（switch_audio_playing）；
@@ -536,6 +574,9 @@ export function playerResolveAutoBgListenOnSystemBg(input: AutoBgListenSystemBgI
     input.holdOrError ||
     !input.hasMediaSource
   ) {
+    return 'none';
+  }
+  if ((input.awaitingManualStart === true || input.externalAudioPlaying === true) && !input.wasPlaying) {
     return 'none';
   }
   if (input.bgPlayEnabled && input.wasPlaying) {

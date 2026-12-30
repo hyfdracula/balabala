@@ -60,6 +60,7 @@ import {
   shouldDeferPrefsFlushForBusyUi
 } from '../../common/ScrollPerfRules';
 import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
+import { AppCredentialSnapshot, mergeSavedAccountAppCredentials } from '../api/BiliAppAuthRules';
 import {
   PlayerControlLayoutConfig,
   defaultPlayerControlLayout,
@@ -613,6 +614,10 @@ interface AuthBackupPayload {
   savedAccounts?: SavedAccountEntry[];
   cachedProfile?: AccountProfile;
   refreshToken?: string;
+  appAccessKeyMid?: number;
+  appAccessKey?: string;
+  appAccessKeyIssuer?: string;
+  appRefreshToken?: string;
 }
 
 export interface CloudBackupImportResult {
@@ -2024,7 +2029,9 @@ export class PrefsStore {
     explicitLogout: boolean,
     savedAccounts?: SavedAccountEntry[],
     cachedProfile?: AccountProfile | null,
-    refreshToken?: string
+    refreshToken?: string,
+    appCredOverride?: AppCredentialSnapshot | null,
+    appCredMid?: number
   ): void {
     if (PrefsStore.authBackupPath === '') {
       return;
@@ -2038,12 +2045,36 @@ export class PrefsStore {
     const resolvedProfile: AccountProfile | undefined = cachedProfile === null
       ? undefined
       : (cachedProfile !== undefined ? cachedProfile : (existing !== null ? existing.cachedProfile : undefined));
+    const resolvedAppMid: number | undefined = appCredOverride === null
+      ? undefined
+      : (appCredOverride !== undefined
+        ? (appCredMid !== undefined && appCredMid > 0 ? Math.floor(appCredMid) : undefined)
+        : (existing !== null ? existing.appAccessKeyMid : undefined));
+    const resolvedAppKey: string | undefined = appCredOverride === null
+      ? undefined
+      : (appCredOverride !== undefined
+        ? (appCredOverride.appAccessKey !== '' ? appCredOverride.appAccessKey : undefined)
+        : (existing !== null ? existing.appAccessKey : undefined));
+    const resolvedAppIssuer: string | undefined = appCredOverride === null
+      ? undefined
+      : (appCredOverride !== undefined
+        ? (appCredOverride.appAccessKeyIssuer !== '' ? appCredOverride.appAccessKeyIssuer : undefined)
+        : (existing !== null ? existing.appAccessKeyIssuer : undefined));
+    const resolvedAppRefresh: string | undefined = appCredOverride === null
+      ? undefined
+      : (appCredOverride !== undefined
+        ? (appCredOverride.appRefreshToken !== '' ? appCredOverride.appRefreshToken : undefined)
+        : (existing !== null ? existing.appRefreshToken : undefined));
     const payload: AuthBackupPayload = {
       cookies: cookiesObj,
       explicitLogout: explicitLogout,
       savedAccounts: savedAccounts !== undefined ? savedAccounts : (existing !== null ? existing.savedAccounts : undefined),
       cachedProfile: resolvedProfile,
-      refreshToken: refreshToken !== undefined ? refreshToken : (existing !== null ? existing.refreshToken : undefined)
+      refreshToken: refreshToken !== undefined ? refreshToken : (existing !== null ? existing.refreshToken : undefined),
+      appAccessKeyMid: resolvedAppMid,
+      appAccessKey: resolvedAppKey,
+      appAccessKeyIssuer: resolvedAppIssuer,
+      appRefreshToken: resolvedAppRefresh
     };
     const json: string = JSON.stringify(payload);
     const enc: string | null = SecretVault.encryptString(json, VAULT_AAD_AUTH_BACKUP);
@@ -4262,7 +4293,11 @@ export class PrefsStore {
     if (flag) {
       PrefsStore.putAuthStr('cached_profile_v1', '');
       PrefsStore.putAuthSecret('bili_refresh_token', VAULT_AAD_REFRESH_TOKEN, '');
-      PrefsStore.writeAuthBackupFile(cookiesObj, true, undefined, null, '');
+      PrefsStore.putAuthStr('bili_app_ak_mid', '');
+      PrefsStore.putAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, '');
+      PrefsStore.putAuthStr('bili_app_ak_appkey', '');
+      PrefsStore.putAuthSecret('bili_app_ak_refresh', VAULT_AAD_REFRESH_TOKEN, '');
+      PrefsStore.writeAuthBackupFile(cookiesObj, true, undefined, null, '', null);
     } else {
       PrefsStore.writeAuthBackupFile(cookiesObj, false);
     }
@@ -4428,44 +4463,216 @@ export class PrefsStore {
     return bak !== null && typeof bak.refreshToken === 'string' ? bak.refreshToken : '';
   }
 
+  private static recoverAppCredForMid(mid: number): AppCredentialSnapshot | null {
+    if (mid <= 0) {
+      return null;
+    }
+    const bak: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    if (bak !== null && bak.appAccessKeyMid === Math.floor(mid) &&
+      typeof bak.appAccessKey === 'string' && bak.appAccessKey.trim() !== '') {
+      return {
+        appAccessKey: bak.appAccessKey.trim(),
+        appAccessKeyIssuer: typeof bak.appAccessKeyIssuer === 'string' ? bak.appAccessKeyIssuer.trim() : '',
+        appRefreshToken: typeof bak.appRefreshToken === 'string' ? bak.appRefreshToken.trim() : ''
+      };
+    }
+    if (!PrefsStore.isExplicitLogout()) {
+      const saved: SavedAccountEntry[] = PrefsStore.loadSavedAccounts();
+      for (let i = 0; i < saved.length; i++) {
+        const entry: SavedAccountEntry = saved[i];
+        if (Math.floor(entry.mid) === Math.floor(mid) &&
+          entry.appAccessKey !== undefined && entry.appAccessKey.trim() !== '') {
+          return {
+            appAccessKey: entry.appAccessKey.trim(),
+            appAccessKeyIssuer: entry.appAccessKeyIssuer !== undefined ? entry.appAccessKeyIssuer.trim() : '',
+            appRefreshToken: entry.appRefreshToken !== undefined ? entry.appRefreshToken.trim() : ''
+          };
+        }
+      }
+    }
+    return null;
+  }
+
   static loadAppAccessKey(mid: number): string {
     if (mid <= 0) {
       return '';
     }
+    const midStr: string = String(Math.floor(mid));
     const savedMid: string = PrefsStore.getAuthStr('bili_app_ak_mid', '');
-    if (savedMid !== String(mid)) {
-      return '';
+    if (savedMid === midStr) {
+      const ak: string = PrefsStore.getAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, '').trim();
+      if (ak !== '') {
+        return ak;
+      }
     }
-    return PrefsStore.getAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, '').trim();
+    const recovered: AppCredentialSnapshot | null = PrefsStore.recoverAppCredForMid(mid);
+    if (recovered !== null && recovered.appAccessKey !== '') {
+      PrefsStore.putAuthStr('bili_app_ak_mid', midStr);
+      PrefsStore.putAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, recovered.appAccessKey);
+      PrefsStore.putAuthStr('bili_app_ak_appkey', recovered.appAccessKeyIssuer);
+      if (recovered.appRefreshToken !== '') {
+        PrefsStore.putAuthSecret('bili_app_ak_refresh', VAULT_AAD_REFRESH_TOKEN, recovered.appRefreshToken);
+      }
+      return recovered.appAccessKey;
+    }
+    return '';
   }
 
   static loadAppAccessKeyIssuer(mid: number): string {
     if (mid <= 0) {
       return '';
     }
+    const midStr: string = String(Math.floor(mid));
     const savedMid: string = PrefsStore.getAuthStr('bili_app_ak_mid', '');
-    if (savedMid !== String(mid)) {
-      return '';
+    if (savedMid === midStr) {
+      const issuer: string = PrefsStore.getAuthStr('bili_app_ak_appkey', '').trim();
+      if (issuer !== '') {
+        return issuer;
+      }
     }
-    return PrefsStore.getAuthStr('bili_app_ak_appkey', '').trim();
+    const recovered: AppCredentialSnapshot | null = PrefsStore.recoverAppCredForMid(mid);
+    return recovered !== null ? recovered.appAccessKeyIssuer : '';
   }
 
-  static saveAppAccessKey(mid: number, accessKey: string, issuerAppKey: string = ''): void {
+  static loadAppRefreshToken(mid: number): string {
+    if (mid <= 0) {
+      return '';
+    }
+    const midStr: string = String(Math.floor(mid));
+    const savedMid: string = PrefsStore.getAuthStr('bili_app_ak_mid', '');
+    if (savedMid === midStr) {
+      const rt: string = PrefsStore.getAuthSecret('bili_app_ak_refresh', VAULT_AAD_REFRESH_TOKEN, '').trim();
+      if (rt !== '') {
+        return rt;
+      }
+    }
+    const recovered: AppCredentialSnapshot | null = PrefsStore.recoverAppCredForMid(mid);
+    if (recovered !== null && recovered.appRefreshToken !== '') {
+      return recovered.appRefreshToken;
+    }
+    if (PrefsStore.loadAppAccessKey(mid) !== '') {
+      return PrefsStore.loadRefreshToken().trim();
+    }
+    return '';
+  }
+
+  static saveAppAccessKey(
+    mid: number,
+    accessKey: string,
+    issuerAppKey: string = '',
+    appRefreshToken: string = ''
+  ): void {
     const clean: string = accessKey.trim();
     if (mid <= 0 || clean === '') {
       return;
     }
-    PrefsStore.putAuthStr('bili_app_ak_mid', String(mid));
+    const cleanMid: number = Math.floor(mid);
+    const cleanIssuer: string = issuerAppKey.trim();
+    const cleanRefresh: string = appRefreshToken.trim() !== ''
+      ? appRefreshToken.trim()
+      : (PrefsStore.getAuthStr('bili_app_ak_mid', '') === String(cleanMid)
+        ? PrefsStore.getAuthSecret('bili_app_ak_refresh', VAULT_AAD_REFRESH_TOKEN, '').trim()
+        : '');
+    PrefsStore.putAuthStr('bili_app_ak_mid', String(cleanMid));
     PrefsStore.putAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, clean);
-    PrefsStore.putAuthStr('bili_app_ak_appkey', issuerAppKey.trim());
+    PrefsStore.putAuthStr('bili_app_ak_appkey', cleanIssuer);
+    if (cleanRefresh !== '') {
+      PrefsStore.putAuthSecret('bili_app_ak_refresh', VAULT_AAD_REFRESH_TOKEN, cleanRefresh);
+    }
+    const snap: AppCredentialSnapshot = {
+      appAccessKey: clean,
+      appAccessKeyIssuer: cleanIssuer,
+      appRefreshToken: cleanRefresh
+    };
+    const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    const cookiesObj: Record<string, string> = existing !== null && existing.cookies !== undefined ? existing.cookies : {};
+    const saved: SavedAccountEntry[] = PrefsStore.loadSavedAccounts();
+    let savedUpdated: boolean = false;
+    const nextSaved: SavedAccountEntry[] = [];
+    for (let i = 0; i < saved.length; i++) {
+      const a: SavedAccountEntry = saved[i];
+      if (Math.floor(a.mid) === cleanMid) {
+        nextSaved.push({
+          mid: a.mid,
+          uname: a.uname,
+          face: a.face,
+          cookieStr: a.cookieStr,
+          updatedAt: a.updatedAt,
+          appAccessKey: clean,
+          appAccessKeyIssuer: cleanIssuer,
+          appRefreshToken: cleanRefresh !== '' ? cleanRefresh : a.appRefreshToken
+        });
+        savedUpdated = true;
+      } else {
+        nextSaved.push(a);
+      }
+    }
+    if (savedUpdated) {
+      const savedJson: string = JSON.stringify(nextSaved);
+      PrefsStore.putAuthSecret('saved_accounts_v1', VAULT_AAD_SAVED_ACCOUNTS, savedJson);
+      if (PrefsStore.getStr('saved_accounts_v1', '') !== '') {
+        PrefsStore.putStr('saved_accounts_v1', '');
+      }
+    }
+    PrefsStore.writeAuthBackupFile(
+      cookiesObj,
+      false,
+      savedUpdated ? nextSaved : undefined,
+      undefined,
+      undefined,
+      snap,
+      cleanMid
+    );
   }
 
-  static clearAppAccessKey(): void {
+  static clearAppAccessKey(purgeFromSavedMid: number = 0): void {
     PrefsStore.putAuthStr('bili_app_ak_mid', '');
     PrefsStore.putAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, '');
     PrefsStore.putAuthStr('bili_app_ak_appkey', '');
+    PrefsStore.putAuthSecret('bili_app_ak_refresh', VAULT_AAD_REFRESH_TOKEN, '');
+    let nextSavedOverride: SavedAccountEntry[] | undefined = undefined;
+    if (purgeFromSavedMid > 0) {
+      const cleanMid: number = Math.floor(purgeFromSavedMid);
+      const saved: SavedAccountEntry[] = PrefsStore.loadSavedAccounts();
+      let changed: boolean = false;
+      const nextSaved: SavedAccountEntry[] = [];
+      for (let i = 0; i < saved.length; i++) {
+        const a: SavedAccountEntry = saved[i];
+        if (Math.floor(a.mid) === cleanMid && (a.appAccessKey !== undefined || a.appRefreshToken !== undefined)) {
+          nextSaved.push({
+            mid: a.mid,
+            uname: a.uname,
+            face: a.face,
+            cookieStr: a.cookieStr,
+            updatedAt: a.updatedAt
+          });
+          changed = true;
+        } else {
+          nextSaved.push(a);
+        }
+      }
+      if (changed) {
+        const savedJson: string = JSON.stringify(nextSaved);
+        PrefsStore.putAuthSecret('saved_accounts_v1', VAULT_AAD_SAVED_ACCOUNTS, savedJson);
+        if (PrefsStore.getStr('saved_accounts_v1', '') !== '') {
+          PrefsStore.putStr('saved_accounts_v1', '');
+        }
+        nextSavedOverride = nextSaved;
+      }
+    }
+    const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    if (existing !== null) {
+      const cookiesObj: Record<string, string> = existing.cookies !== undefined ? existing.cookies : {};
+      PrefsStore.writeAuthBackupFile(
+        cookiesObj,
+        existing.explicitLogout === true,
+        nextSavedOverride,
+        undefined,
+        undefined,
+        null
+      );
+    }
   }
-
   static loadAppBuvid(): string {
     return PrefsStore.getStr('bili_app_buvid_v1', '').trim();
   }
@@ -5917,7 +6124,37 @@ export class PrefsStore {
       return PrefsStore.loadSavedAccounts();
     }
     const list: SavedAccountEntry[] = PrefsStore.loadSavedAccounts();
-    const next: SavedAccountEntry[] = [entry];
+    let prevMatch: SavedAccountEntry | null = null;
+    for (let i = 0; i < list.length; i++) {
+      if (Math.floor(list[i].mid) === Math.floor(entry.mid)) {
+        prevMatch = list[i];
+        break;
+      }
+    }
+    const savedMid: string = PrefsStore.getAuthStr('bili_app_ak_mid', '');
+    const sameMidInStore: boolean = savedMid === String(Math.floor(entry.mid));
+    const mergedCred: AppCredentialSnapshot = mergeSavedAccountAppCredentials(
+      entry.appAccessKey,
+      entry.appAccessKeyIssuer,
+      entry.appRefreshToken,
+      sameMidInStore ? PrefsStore.getAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, '') : '',
+      sameMidInStore ? PrefsStore.getAuthStr('bili_app_ak_appkey', '') : '',
+      sameMidInStore ? PrefsStore.getAuthSecret('bili_app_ak_refresh', VAULT_AAD_REFRESH_TOKEN, '') : '',
+      prevMatch !== null ? prevMatch.appAccessKey : undefined,
+      prevMatch !== null ? prevMatch.appAccessKeyIssuer : undefined,
+      prevMatch !== null ? prevMatch.appRefreshToken : undefined
+    );
+    const enriched: SavedAccountEntry = {
+      mid: entry.mid,
+      uname: entry.uname,
+      face: entry.face,
+      cookieStr: entry.cookieStr,
+      updatedAt: entry.updatedAt,
+      appAccessKey: mergedCred.appAccessKey !== '' ? mergedCred.appAccessKey : undefined,
+      appAccessKeyIssuer: mergedCred.appAccessKeyIssuer !== '' ? mergedCred.appAccessKeyIssuer : undefined,
+      appRefreshToken: mergedCred.appRefreshToken !== '' ? mergedCred.appRefreshToken : undefined
+    };
+    const next: SavedAccountEntry[] = [enriched];
     for (let i = 0; i < list.length && next.length < 8; i++) {
       if (list[i].mid !== entry.mid) {
         next.push(list[i]);

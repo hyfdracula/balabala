@@ -3958,7 +3958,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '竖屏视频下拉放大视频区域',
-                  subtitle: '在普通播放页观看竖屏视频时，下拉信息区或轻点顶缘拉手可平滑放大视频区域，上滑恢复 16:9 高度（默认开启）',
+                  subtitle: '观看竖屏视频时，拖动顶缘拉手或下拉信息区可平滑放大至满宽（左右顶边），继续下拉可进入 Story，上滑恢复 16:9（默认开启）',
                   isOn: this.cfg.portraitVideoPullExpand,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -4716,7 +4716,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '竖屏视频下拉放大视频区域',
-                  subtitle: '在普通播放页观看竖屏/方形视频时，可在信息区顶部下拉或轻点顶缘拉手实时平滑放大视频区域，上滑恢复 16:9 高度（默认开启，对齐官方体验）',
+                  subtitle: '在普通播放页观看竖屏/方形视频时，拖动顶缘拉手或下拉信息区可平滑放大至满宽（左右顶边），继续下拉可直入 Story，上滑恢复 16:9（默认开启）',
                   isOn: this.cfg.portraitVideoPullExpand,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_panel', 400),

@@ -196,6 +196,14 @@ export class AvPlayerController implements SystemMediaHost {
   private static warmPoolDeferCount: number = 0;
   private static appInBackground: boolean = false;
   private static bridgeBound: boolean = false;
+  private static audioFocusClaimListener: ((nextOwner: AvPlayerController, prevOwner: AvPlayerController | null) => void) | null = null;
+
+  /** 注册全局播放焦点接管监听（供全局音频引擎在任意新视频/直播/Story 真正起播时同步打断并替换后台听会话，#831） */
+  static setAudioFocusClaimListener(
+    listener: ((nextOwner: AvPlayerController, prevOwner: AvPlayerController | null) => void) | null
+  ): void {
+    AvPlayerController.audioFocusClaimListener = listener;
+  }
 
   private static ensureBridgeBound(): void {
     if (!AvPlayerController.bridgeBound) {
@@ -2916,6 +2924,13 @@ export class AvPlayerController implements SystemMediaHost {
       SystemMediaBridge.transferSessionOwner(prev, this.avSessionEnabled ? this : null);
     }
     AvPlayerController.activeOwner = this;
+    const claimListener = AvPlayerController.audioFocusClaimListener;
+    if (claimListener !== null) {
+      try {
+        claimListener(this, prev);
+      } catch (_clErr) {
+      }
+    }
   }
 
   private getNativeState(av: media.AVPlayer): string {
@@ -4167,7 +4182,9 @@ export class AvPlayerController implements SystemMediaHost {
             this.currentState = 'paused';
             this.callbacks.onStateChange('paused');
           }
-          this.flushDeferredAvSession(boundGen);
+          if (AvPlayerController.activeOwner === this || this.remoteCastActive) {
+            this.flushDeferredAvSession(boundGen);
+          }
         }
       } else if (state === 'playing') {
         this.lastPosWallTs = Date.now();
@@ -4465,7 +4482,8 @@ export class AvPlayerController implements SystemMediaHost {
           this.lastPosWallTs = Date.now();
           syncedDonePos = true;
         }
-        if (this.pendingNextSeekMs < 0 && SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
+        if (this.pendingNextSeekMs < 0 && SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled &&
+          AvPlayerController.isActiveOrSessionOwner(this)) {
           void this.syncAvSessionState(this.currentState === 'playing', this.lastKnownPosMs);
         }
       }
@@ -5129,7 +5147,8 @@ export class AvPlayerController implements SystemMediaHost {
     this.clearPauseVerifyWatchdog();
     this.bgAutoRecoverCount = 0;
     this.bgRecovering = false;
-    if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
+    if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled &&
+      AvPlayerController.isActiveOrSessionOwner(this)) {
       void this.syncAvSessionBackgroundMode();
       void this.syncAvSessionCommands();
     }
@@ -5762,7 +5781,8 @@ export class AvPlayerController implements SystemMediaHost {
     const initLiveGainDb: number = this.loudnessCtrl.resetForSource(true, PrefsStore.settings().liveAudioBoostMode);
     this.syncAmplitudeSubscription(this.player);
     this.notifyLiveLoudnessGain(initLiveGainDb);
-    if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
+    if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled &&
+      AvPlayerController.isActiveOrSessionOwner(this)) {
       void this.syncAvSessionCommands();
     }
     this.liveCandidateIdx = 0;
@@ -5869,7 +5889,8 @@ export class AvPlayerController implements SystemMediaHost {
     this.loudnessCtrl.resetForSource(false, PrefsStore.settings().liveAudioBoostMode);
     this.syncAmplitudeSubscription(this.player);
     this.notifyLiveLoudnessGain(0.0);
-    if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
+    if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled &&
+      AvPlayerController.isActiveOrSessionOwner(this)) {
       void this.syncAvSessionCommands();
     }
     this.liveCandidateIdx = 0;

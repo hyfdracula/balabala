@@ -308,7 +308,7 @@ export class BiliUpSpaceApi {
       if (authErrorFirst || guestDegraded) {
         BiliAuthApi.invalidateAppAccessKey(guestDegraded ? 'up_space_guest_degraded' : ('up_space_' + String(appRes.code)));
         const refreshed: string = await BiliAuthApi.ensureAppAccessKey(true);
-        if (refreshed !== '') {
+        if (refreshed !== '' && refreshed !== accessKey) {
           accessKey = refreshed;
           appRes = await sendReq(accessKey);
           ad = (appRes.ok && appRes.raw !== null) ? asObj(appRes.raw['data']) : null;
