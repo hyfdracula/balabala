@@ -26,7 +26,10 @@ import {
   createHiddenRefreshContent,
   disposeHiddenRefreshContent
 } from '../../common/FloatingRefreshIndicator';
-import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
+import {
+  PULL_REFRESH_TRIGGER_OFFSET_VP,
+  shouldSuppressDuplicateOnRefreshing
+} from '../../common/PullRefreshIndicatorPolicy';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
   TABLET_NAV_MODE_BOTTOM,
@@ -412,6 +415,7 @@ export struct DynamicTabPage {
   private scroller: Scroller = new Scroller();
   private pullRefreshCtrl: FloatingRefreshController = new FloatingRefreshController();
   private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
+  private refreshInFlight: boolean = false;
   private upListScroller: ListScroller = new ListScroller();
   private topBarTracker: TopBarScrollTracker = new TopBarScrollTracker();
   private scrollViewportH: number = 0;
@@ -2914,8 +2918,10 @@ export struct DynamicTabPage {
   private async refreshPortalAndFeed(): Promise<void> {
     if (!BiliHttp.hasLoginCookie()) {
       this.refreshing = false;
+      this.refreshInFlight = false;
       return;
     }
+    this.refreshInFlight = true;
     DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
     this.clearFeedCache();
     this.portalLoading = true;
@@ -2934,6 +2940,7 @@ export struct DynamicTabPage {
       this.syncTopBarState();
     } finally {
       this.portalLoading = false;
+      this.refreshInFlight = false;
       if (!this.pageDisposed) {
         this.refreshing = false;
       }
@@ -5632,6 +5639,9 @@ export struct DynamicTabPage {
           this.pullRefreshCtrl.notifyState(state);
         })
         .onRefreshing(() => {
+          if (shouldSuppressDuplicateOnRefreshing(this.refreshInFlight, false)) {
+            return;
+          }
           Haptics.soft();
           this.topBarTracker.reset(0);
           setTopBarHidden(false);

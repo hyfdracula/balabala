@@ -24,6 +24,7 @@ import {
 } from './DynamicLotteryRules';
 import {
   SyncedHomeFilterProfilesResult,
+  buildDuplicatedProfileName,
   cloneHomeFilterProfile,
   cloneHomeFilterProfiles,
   homeFilterTierLabel,
@@ -383,6 +384,31 @@ export class HomeFilterEngine {
   static deactivateProfile(cfg: HomeFilterConfig): HomeFilterConfig {
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(cfg);
     next.activeProfileId = '';
+    return next;
+  }
+
+  /** 深拷贝指定方案为独立新副本（插入源方案之后，不切换当前启用方案与实时生效规则） */
+  static duplicateProfile(cfg: HomeFilterConfig, sourceId: string, newId: string): HomeFilterConfig {
+    const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(cfg);
+    const cleanSrcId: string = sourceId.trim();
+    const cleanNewId: string = newId.trim();
+    if (cleanSrcId === '' || cleanNewId === '') {
+      return next;
+    }
+    let srcIdx: number = -1;
+    for (let i = 0; i < next.savedProfiles.length; i++) {
+      if (next.savedProfiles[i].id === cleanSrcId) {
+        srcIdx = i;
+        break;
+      }
+    }
+    if (srcIdx < 0) {
+      return next;
+    }
+    const copy: HomeFilterProfile = cloneHomeFilterProfile(next.savedProfiles[srcIdx]);
+    copy.id = cleanNewId;
+    copy.name = buildDuplicatedProfileName(copy.name, next.savedProfiles);
+    next.savedProfiles.splice(srcIdx + 1, 0, copy);
     return next;
   }
 

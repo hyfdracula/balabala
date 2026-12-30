@@ -176,6 +176,7 @@ export class StorageKeys {
   static readonly IN_APP_PIP_SHOW_TIME_INFO: string = 'inAppPipShowTimeInfo';
   static readonly HOME_TABS_KEY: string = 'homeTabsKey';
   static readonly HOME_ZONE_PINNED_KEY: string = 'homeZonePinnedKey';
+  static readonly HOME_LIVE_AREA_ORDER_KEY: string = 'homeLiveAreaOrderKey';
   static readonly HOME_REFRESH_ROWS: string = 'homeRefreshRows';
   static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
   static readonly SHOW_COVER_VIEW_COUNT: string = 'showCoverViewCount';

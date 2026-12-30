@@ -8,21 +8,34 @@ import { COMMON_BILI_ZONES, HomeFilterEngine } from '../../core/filter/HomeFilte
 import {
   addRuleItemsToProfileList,
   applyTierPresetToProfile,
+  buildDuplicatedProfileName,
   cloneHomeFilterProfile,
   cloneHomeFilterProfiles,
+  extractSlashPackedKeywordsFromName,
   formatHomeFilterProfilePreview,
   formatHomeFilterProfileStatsLine,
   formatHomeFilterProfileThresholdLine,
+  HOME_FILTER_LIKE_RATE_OPTIONS,
+  HOME_FILTER_MAX_DUR_OPTIONS,
+  HOME_FILTER_MIN_DUR_OPTIONS,
+  HOME_FILTER_MIN_VIEW_OPTIONS,
   HOME_FILTER_PROFILE_NAME_MAX_LEN,
   HOME_FILTER_PROFILE_TIERS,
+  HOME_FILTER_PUB_AGE_OPTIONS,
   homeFilterTierLabel,
   HomeFilterProfile,
   HomeFilterProfileTierOption,
+  HomeFilterThresholdField,
+  HomeFilterThresholdOption,
+  parseProfileBatchRuleInputs,
   parseProfileQuickRuleInputs,
   ProfileRuleMutationResult,
+  ProfileRuleReplaceResult,
   removeRuleItemFromProfileList,
+  replaceRuleItemInProfileList,
   resolveProfileSheetScrollMaxHeightVp,
-  summarizeHomeFilterProfile
+  summarizeHomeFilterProfile,
+  updateProfileThreshold
 } from '../../core/filter/HomeFilterProfileRules';
 import { HomeFilterConfig, PrefsStore } from '../../core/storage/PrefsStore';
 import { SettingsSwitch } from './SettingsWidgets';
@@ -53,10 +66,12 @@ import {
  */
 @Component
 export struct HomeFilterProfileSheet {
-  @Prop initialMode: string = 'pick'; // 'pick' | 'create'
+  @Prop initialMode: string = 'pick'; // 'pick' | 'create' | 'edit'
+  @Prop initialEditProfileId: string = '';
   @Prop @Watch('onOpenSeqChanged') openSeq: number = 0;
 
   onCommitFilter: (next: HomeFilterConfig) => void = () => {};
+  onOpenUpSpace: (mid: number, name: string) => void = () => {};
   onClose: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -68,6 +83,7 @@ export struct HomeFilterProfileSheet {
   @State private profiles: HomeFilterProfile[] = [];
   @State private activeProfileId: string = '';
   @State private filterEnabled: boolean = false;
+  @State private confirmDeleteId: string = '';
 
   // 新建方案草稿
   @State private createNameDraft: string = '';
@@ -98,10 +114,15 @@ export struct HomeFilterProfileSheet {
 
   @State private editRuleDraft: string = '';
   @State private editInputFocused: boolean = false;
+  @State private batchInputOpen: boolean = false;
+  @State private editingRuleTarget: string = ''; // '' | 'only_kw' | 'blocked_kw' | 'only_up' | 'blocked_zone' | 'only_zone'
+  @State private editingRuleOriginal: string = '';
   @State private editSearchOpen: boolean = false;
   @State private editSearchQuery: string = '';
   @State private zonePickerOpen: boolean = false;
   @State private zonePickerTarget: string = 'blocked'; // 'blocked' | 'only'
+  @State private zoneCustomDraft: string = '';
+  @State private thresholdExpanded: boolean = false;
 
   private readonly inputFocusToken: string = KeyboardShortcuts.allocId('home_filter_profile_sheet');
   private lastOpenSeq: number = -1;
@@ -129,14 +150,29 @@ export struct HomeFilterProfileSheet {
     this.lastOpenSeq = this.openSeq;
     KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
     this.syncListFromStore();
+    this.confirmDeleteId = '';
     this.createNameDraft = '';
     this.editRuleDraft = '';
     this.editInputFocused = false;
+    this.batchInputOpen = false;
+    this.editingRuleTarget = '';
+    this.editingRuleOriginal = '';
     this.editSearchOpen = false;
     this.editSearchQuery = '';
     this.zonePickerOpen = false;
     this.zonePickerTarget = 'blocked';
+    this.zoneCustomDraft = '';
+    this.thresholdExpanded = false;
     this.editingId = '';
+    if (this.initialMode === 'edit' && this.initialEditProfileId !== '') {
+      for (let i = 0; i < this.profiles.length; i++) {
+        if (this.profiles[i].id === this.initialEditProfileId) {
+          this.loadProfileIntoEditor(this.profiles[i]);
+          this.viewMode = 'edit';
+          return;
+        }
+      }
+    }
     this.viewMode = this.initialMode === 'create' ? 'create' : 'pick';
   }
 
@@ -181,6 +217,7 @@ export struct HomeFilterProfileSheet {
   }
 
   private applyProfileById(id: string): void {
+    this.clearConfirmDelete();
     const hf: HomeFilterConfig = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
     let target: HomeFilterProfile | null = null;
     for (let i = 0; i < hf.savedProfiles.length; i++) {
@@ -198,7 +235,29 @@ export struct HomeFilterProfileSheet {
     this.onClose();
   }
 
+  private requestDeleteProfileById(id: string): void {
+    if (id === '') {
+      return;
+    }
+    if (this.confirmDeleteId !== id) {
+      this.confirmDeleteId = id;
+      this.profiles = this.profiles.slice();
+      Haptics.tick();
+      Toast.info('再次点击确认删除该筛选方案');
+      return;
+    }
+    this.deleteProfileById(id);
+  }
+
+  private clearConfirmDelete(): void {
+    if (this.confirmDeleteId !== '') {
+      this.confirmDeleteId = '';
+      this.profiles = this.profiles.slice();
+    }
+  }
+
   private deleteProfileById(id: string): void {
+    this.confirmDeleteId = '';
     const hf: HomeFilterConfig = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
     let removedName: string = '';
     for (let i = 0; i < hf.savedProfiles.length; i++) {
@@ -218,7 +277,45 @@ export struct HomeFilterProfileSheet {
     }
   }
 
+  private duplicateProfileById(id: string): void {
+    this.clearConfirmDelete();
+    const hf: HomeFilterConfig = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
+    const newId: string = this.allocUniqueProfileId(hf.savedProfiles);
+    const next: HomeFilterConfig = HomeFilterEngine.duplicateProfile(hf, id, newId);
+    let created: HomeFilterProfile | null = null;
+    for (let i = 0; i < next.savedProfiles.length; i++) {
+      if (next.savedProfiles[i].id === newId) {
+        created = next.savedProfiles[i];
+        break;
+      }
+    }
+    if (created === null) {
+      return;
+    }
+    this.commitNext(next);
+    this.loadProfileIntoEditor(created);
+    this.viewMode = 'edit';
+    Haptics.success();
+    Toast.ok('已复制为新方案「' + created.name + '」，可直接修改');
+  }
+
+  private saveDraftAsCopy(): void {
+    const cleanName: string = this.draftName.trim() !== '' ? this.draftName.trim() : '未命名方案';
+    const hf: HomeFilterConfig = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
+    const newId: string = this.allocUniqueProfileId(hf.savedProfiles);
+    const finalProf: HomeFilterProfile = cloneHomeFilterProfile(this.buildDraftProfile());
+    finalProf.id = newId;
+    finalProf.name = buildDuplicatedProfileName(cleanName, hf.savedProfiles);
+    const next: HomeFilterConfig = HomeFilterEngine.upsertProfile(hf, finalProf, false);
+    this.commitNext(next);
+    this.loadProfileIntoEditor(finalProf);
+    this.viewMode = 'edit';
+    Haptics.success();
+    Toast.ok('已另存为副本「' + finalProf.name + '」');
+  }
+
   private deactivateCurrentProfile(): void {
+    this.clearConfirmDelete();
     const hf: HomeFilterConfig = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
     this.commitNext(HomeFilterEngine.deactivateProfile(hf));
     Haptics.soft();
@@ -226,6 +323,7 @@ export struct HomeFilterProfileSheet {
   }
 
   private enterCreateMode(): void {
+    this.clearConfirmDelete();
     KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
     this.syncListFromStore();
     this.createNameDraft = '';
@@ -282,6 +380,7 @@ export struct HomeFilterProfileSheet {
   }
 
   private loadProfileIntoEditor(src: HomeFilterProfile): void {
+    this.confirmDeleteId = '';
     KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
     const clean: HomeFilterProfile = cloneHomeFilterProfile(src);
     this.editingId = clean.id;
@@ -300,10 +399,18 @@ export struct HomeFilterProfileSheet {
     this.draftOnlyZones = clean.onlyZones.slice();
     this.editRuleDraft = '';
     this.editInputFocused = false;
+    this.batchInputOpen = false;
+    this.editingRuleTarget = '';
+    this.editingRuleOriginal = '';
     this.editSearchOpen = false;
     this.editSearchQuery = '';
     this.zonePickerOpen = false;
     this.zonePickerTarget = 'blocked';
+    this.zoneCustomDraft = '';
+    this.thresholdExpanded = clean.presetTier === 'custom' ||
+      clean.minDurationSec > 0 ||
+      clean.maxDurationSec > 0 ||
+      clean.maxPubAgeDays > 0;
     this.rebuildDraftRows();
   }
 
@@ -370,8 +477,138 @@ export struct HomeFilterProfileSheet {
     Haptics.tick();
   }
 
+  private applyDraftThreshold(field: HomeFilterThresholdField, value: number): void {
+    const next: HomeFilterProfile = updateProfileThreshold(this.buildDraftProfile(), field, value);
+    this.draftPresetTier = next.presetTier;
+    this.draftMinViews = next.minViews;
+    this.draftMinLikeRatePct = next.minLikeRatePct;
+    this.draftMinDurationSec = next.minDurationSec;
+    this.draftMaxDurationSec = next.maxDurationSec;
+    this.draftMaxPubAgeDays = next.maxPubAgeDays;
+    Haptics.tick();
+  }
+
+  private slashRescueCandidates(): string[] {
+    return extractSlashPackedKeywordsFromName(
+      this.draftName,
+      this.draftOnlyKeywords.length,
+      this.draftBlockedKeywords.length
+    );
+  }
+
+  private rescueSlashPackedNameTo(target: string): void {
+    const items: string[] = this.slashRescueCandidates();
+    if (items.length === 0) {
+      return;
+    }
+    let res: ProfileRuleMutationResult;
+    if (target === 'only_kw') {
+      res = addRuleItemsToProfileList(this.draftOnlyKeywords, items, false);
+      this.draftOnlyKeywords = res.next;
+    } else {
+      res = addRuleItemsToProfileList(this.draftBlockedKeywords, items, false);
+      this.draftBlockedKeywords = res.next;
+    }
+    this.rebuildDraftRows();
+    Haptics.success();
+    Toast.ok('已将 ' + String(res.addedCount) + ' 个词拆入' + (target === 'only_kw' ? '仅看关键词' : '屏蔽关键词') + '，可按需修改方案名');
+  }
+
+  private editingRuleLabel(): string {
+    if (this.editingRuleTarget === 'only_kw') {
+      return '仅看词';
+    }
+    if (this.editingRuleTarget === 'blocked_kw') {
+      return '屏蔽词';
+    }
+    if (this.editingRuleTarget === 'only_up') {
+      return '仅看 UP';
+    }
+    if (this.editingRuleTarget === 'blocked_zone') {
+      return '屏蔽分区';
+    }
+    if (this.editingRuleTarget === 'only_zone') {
+      return '仅看分区';
+    }
+    return '条目';
+  }
+
+  private isEditingRuleRow(target: string, rawVal: string): boolean {
+    return this.editingRuleTarget === target && this.editingRuleOriginal === rawVal;
+  }
+
+  private beginEditRule(target: string, original: string): void {
+    this.batchInputOpen = false;
+    this.editingRuleTarget = target;
+    this.editingRuleOriginal = original;
+    this.editRuleDraft = original;
+    this.rebuildDraftRows();
+    Haptics.tap();
+  }
+
+  private cancelRuleEdit(): void {
+    this.editingRuleTarget = '';
+    this.editingRuleOriginal = '';
+    this.editRuleDraft = '';
+    this.rebuildDraftRows();
+    Haptics.soft();
+  }
+
+  private commitRuleEdit(): void {
+    if (this.editingRuleTarget === '' || this.editingRuleOriginal === '') {
+      return;
+    }
+    let res: ProfileRuleReplaceResult;
+    if (this.editingRuleTarget === 'only_kw') {
+      res = replaceRuleItemInProfileList(this.draftOnlyKeywords, this.editingRuleOriginal, this.editRuleDraft, false);
+      if (res.status === 'updated') {
+        this.draftOnlyKeywords = res.next;
+      }
+    } else if (this.editingRuleTarget === 'blocked_kw') {
+      res = replaceRuleItemInProfileList(this.draftBlockedKeywords, this.editingRuleOriginal, this.editRuleDraft, false);
+      if (res.status === 'updated') {
+        this.draftBlockedKeywords = res.next;
+      }
+    } else if (this.editingRuleTarget === 'only_up') {
+      res = replaceRuleItemInProfileList(this.draftOnlyUps, this.editingRuleOriginal, this.editRuleDraft, true);
+      if (res.status === 'updated') {
+        this.draftOnlyUps = res.next;
+      }
+    } else if (this.editingRuleTarget === 'blocked_zone') {
+      res = replaceRuleItemInProfileList(this.draftBlockedZones, this.editingRuleOriginal, this.editRuleDraft, false);
+      if (res.status === 'updated') {
+        this.draftBlockedZones = res.next;
+      }
+    } else {
+      res = replaceRuleItemInProfileList(this.draftOnlyZones, this.editingRuleOriginal, this.editRuleDraft, false);
+      if (res.status === 'updated') {
+        this.draftOnlyZones = res.next;
+      }
+    }
+    if (res.status === 'empty') {
+      Haptics.error();
+      Toast.info('修改内容不能为空，若要删除请点「移除」');
+      return;
+    }
+    if (res.status === 'duplicate') {
+      Haptics.error();
+      Toast.info('修改后的条目与列表中已有规则重复');
+      return;
+    }
+    this.editingRuleTarget = '';
+    this.editingRuleOriginal = '';
+    this.editRuleDraft = '';
+    this.rebuildDraftRows();
+    if (res.status === 'updated') {
+      Haptics.success();
+      Toast.ok('已更新该条规则');
+    }
+  }
+
   private addDraftRuleTo(target: string): void {
-    const inputs: string[] = parseProfileQuickRuleInputs(this.editRuleDraft);
+    const inputs: string[] = this.batchInputOpen
+      ? parseProfileBatchRuleInputs(this.editRuleDraft)
+      : parseProfileQuickRuleInputs(this.editRuleDraft);
     if (inputs.length === 0) {
       Haptics.error();
       Toast.info('请先输入要添加的关键词或 UP');
@@ -394,25 +631,62 @@ export struct HomeFilterProfileSheet {
       Haptics.tick();
       if (res.duplicateCount > 0) {
         Toast.ok('已添加 ' + String(res.addedCount) + ' 项（跳过 ' + String(res.duplicateCount) + ' 项重复）');
+      } else if (res.addedCount > 1) {
+        Toast.ok('已批量添加 ' + String(res.addedCount) + ' 项');
       }
     } else {
       Toast.info('该条目已存在于对应列表中');
     }
   }
 
+  private addCustomDraftZone(): void {
+    const inputs: string[] = parseProfileBatchRuleInputs(this.zoneCustomDraft);
+    if (inputs.length === 0) {
+      Haptics.error();
+      Toast.info('请输入自定义分区名称');
+      return;
+    }
+    let res: ProfileRuleMutationResult;
+    if (this.zonePickerTarget === 'blocked') {
+      res = addRuleItemsToProfileList(this.draftBlockedZones, inputs, false);
+      this.draftBlockedZones = res.next;
+    } else {
+      res = addRuleItemsToProfileList(this.draftOnlyZones, inputs, false);
+      this.draftOnlyZones = res.next;
+    }
+    this.zoneCustomDraft = '';
+    this.rebuildDraftRows();
+    if (res.addedCount > 0) {
+      Haptics.tick();
+    } else {
+      Toast.info('该分区已在对应列表中');
+    }
+  }
+
+  private clearEditingIfMatches(target: string, rawVal: string): void {
+    if (this.editingRuleTarget === target && this.editingRuleOriginal === rawVal) {
+      this.editingRuleTarget = '';
+      this.editingRuleOriginal = '';
+      this.editRuleDraft = '';
+    }
+  }
+
   private removeDraftOnlyKw(text: string): void {
+    this.clearEditingIfMatches('only_kw', text);
     this.draftOnlyKeywords = removeRuleItemFromProfileList(this.draftOnlyKeywords, text, false);
     this.rebuildDraftRows();
     Haptics.soft();
   }
 
   private removeDraftBlockedKw(text: string): void {
+    this.clearEditingIfMatches('blocked_kw', text);
     this.draftBlockedKeywords = removeRuleItemFromProfileList(this.draftBlockedKeywords, text, false);
     this.rebuildDraftRows();
     Haptics.soft();
   }
 
   private removeDraftOnlyUp(row: UnifiedUpRowItem): void {
+    this.clearEditingIfMatches('only_up', row.rawValue);
     this.draftOnlyUps = removeRuleItemFromProfileList(this.draftOnlyUps, row.rawValue, true);
     this.rebuildDraftRows();
     Haptics.soft();
@@ -426,12 +700,14 @@ export struct HomeFilterProfileSheet {
   private toggleDraftZone(z: string): void {
     if (this.zonePickerTarget === 'blocked') {
       if (this.draftBlockedZones.indexOf(z) >= 0) {
+        this.clearEditingIfMatches('blocked_zone', z);
         this.draftBlockedZones = removeRuleItemFromProfileList(this.draftBlockedZones, z, false);
       } else {
         this.draftBlockedZones = addRuleItemsToProfileList(this.draftBlockedZones, [z], false).next;
       }
     } else {
       if (this.draftOnlyZones.indexOf(z) >= 0) {
+        this.clearEditingIfMatches('only_zone', z);
         this.draftOnlyZones = removeRuleItemFromProfileList(this.draftOnlyZones, z, false);
       } else {
         this.draftOnlyZones = addRuleItemsToProfileList(this.draftOnlyZones, [z], false).next;
@@ -443,8 +719,10 @@ export struct HomeFilterProfileSheet {
 
   private removeDraftZone(kind: string, z: string): void {
     if (kind === 'blocked') {
+      this.clearEditingIfMatches('blocked_zone', z);
       this.draftBlockedZones = removeRuleItemFromProfileList(this.draftBlockedZones, z, false);
     } else {
+      this.clearEditingIfMatches('only_zone', z);
       this.draftOnlyZones = removeRuleItemFromProfileList(this.draftOnlyZones, z, false);
     }
     this.rebuildDraftRows();
@@ -466,6 +744,7 @@ export struct HomeFilterProfileSheet {
   }
 
   private saveEditedProfile(activate: boolean): void {
+    this.confirmDeleteId = '';
     const cleanName: string = this.draftName.trim();
     if (cleanName === '') {
       Haptics.error();
@@ -703,7 +982,7 @@ export struct HomeFilterProfileSheet {
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
-              this.saveEditedProfile(this.needsSaveAndEnableChoice());
+              this.saveEditedProfile(false);
             })
         }
         .width('100%')
@@ -723,85 +1002,202 @@ export struct HomeFilterProfileSheet {
           })
         }
 
-        // 顶部常驻快捷输入与分组追加栏（置于滚动区上方，软键盘弹起时输入框与三枚按钮始终完整可见）
-        Column({ space: 7 }) {
-          TextInput({ text: this.editRuleDraft, placeholder: '输入关键词、/正则/ 或 UP 昵称/UID，再点下方列表添加' })
-            .id('home_filter_profile_edit_rule_input')
+        // 顶部常驻快捷输入栏：支持单条原位修改、单行快捷追加与多行批量导入（位于滚动区上方，软键盘弹起时零遮挡）
+        if (this.editingRuleTarget !== '') {
+          Column({ space: 7 }) {
+            Row({ space: 6 }) {
+              Text('正在修改「' + this.editingRuleLabel() + '」')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.accent)
+                .layoutWeight(1)
+              Text('取消')
+                .id('home_filter_profile_cancel_rule_edit_btn')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.dim)
+                .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.cancelRuleEdit();
+                })
+            }
             .width('100%')
-            .height(38)
-            .fontSize(Tokens.fsFoot)
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(this.pal.surface2)
-            .fontColor(this.pal.fg)
-            .placeholderColor(this.pal.dim2)
-            .padding({ left: 14, right: 14 })
-            .onFocus(() => {
-              this.editInputFocused = true;
-              KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true);
-            })
-            .onBlur(() => {
-              this.editInputFocused = false;
-              KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
-            })
-            .onChange((v: string) => {
-              this.editRuleDraft = v;
-            })
-            .onSubmit(() => {
-              this.addDraftRuleTo('only_kw');
-            })
+            .alignItems(VerticalAlign.Center)
 
-          Row({ space: 8 }) {
-            Text(this.onlyKwRows.length > 0 ? ('+ 仅看词 (' + String(this.onlyKwRows.length) + ')') : '+ 仅看词')
-              .id('home_filter_profile_add_only_kw_btn')
-              .fontSize(Tokens.fsCaption)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.pal.accent)
-              .maxLines(1)
-              .textAlign(TextAlign.Center)
-              .layoutWeight(1)
-              .padding({ top: 7.5, bottom: 7.5 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.pal.accentSoft)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-              .onClick(() => {
-                this.addDraftRuleTo('only_kw');
-              })
+            Row({ space: 8 }) {
+              TextInput({ text: this.editRuleDraft, placeholder: '修改规则内容...' })
+                .id('home_filter_profile_modify_rule_input')
+                .layoutWeight(1)
+                .height(38)
+                .fontSize(Tokens.fsFoot)
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.isDark ? this.pal.surface3 : this.pal.surface)
+                .fontColor(this.pal.fg)
+                .placeholderColor(this.pal.dim2)
+                .padding({ left: 14, right: 14 })
+                .onFocus(() => {
+                  this.editInputFocused = true;
+                  KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true);
+                })
+                .onBlur(() => {
+                  this.editInputFocused = false;
+                  KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
+                })
+                .onChange((v: string) => {
+                  this.editRuleDraft = v;
+                })
+                .onSubmit(() => {
+                  this.commitRuleEdit();
+                })
 
-            Text(this.blockedKwRows.length > 0 ? ('+ 屏蔽词 (' + String(this.blockedKwRows.length) + ')') : '+ 屏蔽词')
-              .id('home_filter_profile_add_blk_kw_btn')
-              .fontSize(Tokens.fsCaption)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.pal.fg)
-              .maxLines(1)
-              .textAlign(TextAlign.Center)
-              .layoutWeight(1)
-              .padding({ top: 7.5, bottom: 7.5 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.pal.surface2)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-              .onClick(() => {
-                this.addDraftRuleTo('blocked_kw');
-              })
+              Text('更新')
+                .id('home_filter_profile_apply_rule_edit_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.pal.accentInk)
+                .padding({ left: 15, right: 15, top: 9, bottom: 9 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.accent)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.commitRuleEdit();
+                })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+          .width('100%')
+          .padding(10)
+          .borderRadius(Tokens.rLg)
+          .backgroundColor(this.pal.accentSoft)
+          .border({ width: 0.8, color: this.pal.accent })
+        } else {
+          Column({ space: 7 }) {
+            Row({ space: 6 }) {
+              if (this.batchInputOpen) {
+                TextArea({ text: this.editRuleDraft, placeholder: '每行一条，或用「、」「；」批量分隔多词（/正则/ 整行保留）' })
+                  .id('home_filter_profile_batch_input')
+                  .layoutWeight(1)
+                  .height(74)
+                  .fontSize(Tokens.fsFoot)
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(this.pal.surface2)
+                  .fontColor(this.pal.fg)
+                  .placeholderColor(this.pal.dim2)
+                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .onFocus(() => {
+                    this.editInputFocused = true;
+                    KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true);
+                  })
+                  .onBlur(() => {
+                    this.editInputFocused = false;
+                    KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
+                  })
+                  .onChange((v: string) => {
+                    this.editRuleDraft = v;
+                  })
+              } else {
+                TextInput({ text: this.editRuleDraft, placeholder: '输入关键词、/正则/ 或 UP 昵称/UID，再点下方列表添加' })
+                  .id('home_filter_profile_edit_rule_input')
+                  .layoutWeight(1)
+                  .height(38)
+                  .fontSize(Tokens.fsFoot)
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.surface2)
+                  .fontColor(this.pal.fg)
+                  .placeholderColor(this.pal.dim2)
+                  .padding({ left: 14, right: 14 })
+                  .onFocus(() => {
+                    this.editInputFocused = true;
+                    KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true);
+                  })
+                  .onBlur(() => {
+                    this.editInputFocused = false;
+                    KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
+                  })
+                  .onChange((v: string) => {
+                    this.editRuleDraft = v;
+                  })
+                  .onSubmit(() => {
+                    this.addDraftRuleTo('only_kw');
+                  })
+              }
 
-            Text(this.onlyUpRows.length > 0 ? ('+ 仅看UP (' + String(this.onlyUpRows.length) + ')') : '+ 仅看UP')
-              .id('home_filter_profile_add_only_up_btn')
-              .fontSize(Tokens.fsCaption)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.pal.fg)
-              .maxLines(1)
-              .textAlign(TextAlign.Center)
-              .layoutWeight(1)
-              .padding({ top: 7.5, bottom: 7.5 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.pal.surface2)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-              .onClick(() => {
-                this.addDraftRuleTo('only_up');
-              })
+              Text(this.batchInputOpen ? '单行' : '批量')
+                .id('home_filter_profile_batch_toggle_btn')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.batchInputOpen ? this.pal.accent : this.pal.dim)
+                .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.batchInputOpen ? this.pal.accentSoft : this.pal.surface2)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.batchInputOpen = !this.batchInputOpen;
+                })
+            }
+            .width('100%')
+            .alignItems(this.batchInputOpen ? VerticalAlign.Top : VerticalAlign.Center)
+
+            Row({ space: 8 }) {
+              Text(this.onlyKwRows.length > 0 ? ('+ 仅看词 (' + String(this.onlyKwRows.length) + ')') : '+ 仅看词')
+                .id('home_filter_profile_add_only_kw_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.pal.accent)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .layoutWeight(1)
+                .padding({ top: 7.5, bottom: 7.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.accentSoft)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  this.addDraftRuleTo('only_kw');
+                })
+
+              Text(this.blockedKwRows.length > 0 ? ('+ 屏蔽词 (' + String(this.blockedKwRows.length) + ')') : '+ 屏蔽词')
+                .id('home_filter_profile_add_blk_kw_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .layoutWeight(1)
+                .padding({ top: 7.5, bottom: 7.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  this.addDraftRuleTo('blocked_kw');
+                })
+
+              Text(this.onlyUpRows.length > 0 ? ('+ 仅看UP (' + String(this.onlyUpRows.length) + ')') : '+ 仅看UP')
+                .id('home_filter_profile_add_only_up_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .layoutWeight(1)
+                .padding({ top: 7.5, bottom: 7.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  this.addDraftRuleTo('only_up');
+                })
+            }
+            .width('100%')
           }
           .width('100%')
         }
-        .width('100%')
 
         Scroll() {
           Column({ space: 10 }) {
@@ -841,6 +1237,49 @@ export struct HomeFilterProfileSheet {
                 .onChange((v: string) => {
                   this.draftName = v;
                 })
+
+              if (this.slashRescueCandidates().length >= 3) {
+                Column({ space: 6 }) {
+                  Text('检测到方案名包含 ' + String(this.slashRescueCandidates().length) + ' 个「/」分隔词且当前关键词为空，可一键拆入规则列表')
+                    .fontSize(11)
+                    .fontColor(this.pal.accent)
+                    .lineHeight(16)
+                    .width('100%')
+                  Row({ space: 8 }) {
+                    Text('拆入仅看词')
+                      .id('home_filter_profile_rescue_only_kw_btn')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.pal.accentInk)
+                      .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.pal.accent)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.rescueSlashPackedNameTo('only_kw');
+                      })
+                    Text('拆入屏蔽词')
+                      .id('home_filter_profile_rescue_blk_kw_btn')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accent)
+                      .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.pal.isDark ? this.pal.surface3 : this.pal.surface)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.rescueSlashPackedNameTo('blocked_kw');
+                      })
+                  }
+                  .width('100%')
+                }
+                .id('home_filter_profile_slash_rescue_banner')
+                .width('100%')
+                .padding(9)
+                .margin({ top: 3 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(this.pal.accentSoft)
+              }
             }
             .width('100%')
             .padding(11)
@@ -902,8 +1341,14 @@ export struct HomeFilterProfileSheet {
                       text: row.text,
                       isRegex: row.isRegex,
                       inSheet: true,
+                      showEdit: true,
+                      isEditing: this.isEditingRuleRow('only_kw', row.text),
+                      editBtnId: 'home_filter_profile_edit_only_kw_' + row.text,
                       actionLabel: '移除',
                       removeBtnId: 'home_filter_profile_rm_only_kw_' + row.text,
+                      onEdit: () => {
+                        this.beginEditRule('only_kw', row.text);
+                      },
                       onRemove: () => {
                         this.removeDraftOnlyKw(row.text);
                       }
@@ -974,8 +1419,14 @@ export struct HomeFilterProfileSheet {
                       text: row.text,
                       isRegex: row.isRegex,
                       inSheet: true,
+                      showEdit: true,
+                      isEditing: this.isEditingRuleRow('blocked_kw', row.text),
+                      editBtnId: 'home_filter_profile_edit_blk_kw_' + row.text,
                       actionLabel: '移除',
                       removeBtnId: 'home_filter_profile_rm_blk_kw_' + row.text,
+                      onEdit: () => {
+                        this.beginEditRule('blocked_kw', row.text);
+                      },
                       onRemove: () => {
                         this.removeDraftBlockedKw(row.text);
                       }
@@ -1047,14 +1498,28 @@ export struct HomeFilterProfileSheet {
                       mid: row.mid,
                       primaryText: row.primaryText,
                       secondaryText: row.secondaryText,
-                      canOpenSpace: false,
+                      canOpenSpace: row.canOpenSpace,
+                      rowClickable: !row.canOpenSpace,
                       inSheet: true,
                       loggedIn: false,
                       showAccountSync: false,
+                      showEditRule: true,
+                      isEditingRule: this.isEditingRuleRow('only_up', row.rawValue),
+                      editRuleBtnId: 'home_filter_profile_edit_only_up_' + row.stableKey,
                       actionLabel: '移除',
                       accentAction: false,
                       rowId: 'home_filter_profile_up_row_' + row.stableKey,
                       removeBtnId: 'home_filter_profile_rm_only_up_' + row.stableKey,
+                      onOpenSpace: () => {
+                        if (row.canOpenSpace) {
+                          this.onOpenUpSpace(row.mid, row.name);
+                        } else {
+                          this.beginEditRule('only_up', row.rawValue);
+                        }
+                      },
+                      onEditRule: () => {
+                        this.beginEditRule('only_up', row.rawValue);
+                      },
                       onRemove: () => {
                         this.removeDraftOnlyUp(row);
                       }
@@ -1142,6 +1607,54 @@ export struct HomeFilterProfileSheet {
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
 
+                  Row({ space: 8 }) {
+                    TextInput({
+                      text: this.zoneCustomDraft,
+                      placeholder: this.zonePickerTarget === 'blocked'
+                        ? '输入自定义屏蔽分区（如 单机游戏）...'
+                        : '输入自定义仅看分区（如 人文历史）...'
+                    })
+                      .id('home_filter_profile_custom_zone_input')
+                      .layoutWeight(1)
+                      .height(34)
+                      .fontSize(Tokens.fsCaption)
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.pal.isDark ? this.pal.surface3 : this.pal.surface)
+                      .fontColor(this.pal.fg)
+                      .placeholderColor(this.pal.dim2)
+                      .padding({ left: 12, right: 12 })
+                      .onFocus(() => {
+                        this.editInputFocused = true;
+                        KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true);
+                      })
+                      .onBlur(() => {
+                        this.editInputFocused = false;
+                        KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
+                      })
+                      .onChange((v: string) => {
+                        this.zoneCustomDraft = v;
+                      })
+                      .onSubmit(() => {
+                        this.addCustomDraftZone();
+                      })
+
+                    Text('添加')
+                      .id('home_filter_profile_custom_zone_add_btn')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.pal.accentInk)
+                      .padding({ left: 12, right: 12, top: 7.5, bottom: 7.5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.pal.accent)
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.addCustomDraftZone();
+                      })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
                   Flex({ wrap: FlexWrap.Wrap }) {
                     ForEach(COMMON_BILI_ZONES, (z: string) => {
                       Row({ space: 4 }) {
@@ -1189,8 +1702,14 @@ export struct HomeFilterProfileSheet {
                       text: row.text,
                       badgeLabel: '屏蔽分区',
                       inSheet: true,
+                      showEdit: true,
+                      isEditing: this.isEditingRuleRow('blocked_zone', row.text),
+                      editBtnId: 'home_filter_profile_edit_blk_zone_' + row.text,
                       actionLabel: '移除',
                       removeBtnId: 'home_filter_profile_rm_blk_zone_' + row.text,
+                      onEdit: () => {
+                        this.beginEditRule('blocked_zone', row.text);
+                      },
                       onRemove: () => {
                         this.removeDraftZone('blocked', row.text);
                       }
@@ -1206,8 +1725,14 @@ export struct HomeFilterProfileSheet {
                       text: row.text,
                       badgeLabel: '仅看分区',
                       inSheet: true,
+                      showEdit: true,
+                      isEditing: this.isEditingRuleRow('only_zone', row.text),
+                      editBtnId: 'home_filter_profile_edit_only_zone_' + row.text,
                       actionLabel: '移除',
                       removeBtnId: 'home_filter_profile_rm_only_zone_' + row.text,
+                      onEdit: () => {
+                        this.beginEditRule('only_zone', row.text);
+                      },
                       onRemove: () => {
                         this.removeDraftZone('only', row.text);
                       }
@@ -1224,10 +1749,10 @@ export struct HomeFilterProfileSheet {
             .border({ width: 0.5, color: this.pal.line })
             .clip(true)
 
-            // 6. 质量档位与严格模式卡片
+            // 6. 质量档位、精细数值阈值与严格模式卡片
             Column({ space: 8 }) {
-              Row() {
-                Text('质量档位')
+              Row({ space: 8 }) {
+                Text('质量档位与阈值')
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.pal.dim)
@@ -1236,8 +1761,23 @@ export struct HomeFilterProfileSheet {
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.pal.accent)
+                Text(this.thresholdExpanded ? '收起阈值' : '精细阈值')
+                  .id('home_filter_profile_thresholds_toggle_btn')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.pal.accent)
+                  .padding({ left: 9, right: 9, top: 3.5, bottom: 3.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.accentSoft)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.thresholdExpanded = !this.thresholdExpanded;
+                  })
               }
               .width('100%')
+              .alignItems(VerticalAlign.Center)
 
               Row({ space: 6 }) {
                 ForEach(HOME_FILTER_PROFILE_TIERS, (opt: HomeFilterProfileTierOption) => {
@@ -1265,6 +1805,147 @@ export struct HomeFilterProfileSheet {
                 .fontSize(11)
                 .fontColor(this.pal.dim2)
                 .width('100%')
+
+              if (this.thresholdExpanded) {
+                Column({ space: 8 }) {
+                  Row()
+                    .width('100%')
+                    .height(0.5)
+                    .backgroundColor(this.pal.line)
+
+                  Text('最少播放数')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.dim)
+                    .width('100%')
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(HOME_FILTER_MIN_VIEW_OPTIONS, (opt: HomeFilterThresholdOption) => {
+                      Text(opt.label)
+                        .id('home_filter_profile_min_views_' + String(opt.value))
+                        .fontSize(11.5)
+                        .fontWeight(this.draftMinViews === opt.value ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.draftMinViews === opt.value ? this.pal.accent : this.pal.dim)
+                        .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.draftMinViews === opt.value
+                          ? this.pal.accentSoft
+                          : (this.pal.isDark ? this.pal.surface3 : this.pal.surface))
+                        .margin({ right: 6, bottom: 6 })
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          this.applyDraftThreshold('minViews', opt.value);
+                        })
+                    }, (opt: HomeFilterThresholdOption) => String(opt.value))
+                  }
+                  .width('100%')
+
+                  Text('赞率下限')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.dim)
+                    .width('100%')
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(HOME_FILTER_LIKE_RATE_OPTIONS, (opt: HomeFilterThresholdOption) => {
+                      Text(opt.label)
+                        .id('home_filter_profile_like_rate_' + String(opt.value))
+                        .fontSize(11.5)
+                        .fontWeight(this.draftMinLikeRatePct === opt.value ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.draftMinLikeRatePct === opt.value ? this.pal.accent : this.pal.dim)
+                        .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.draftMinLikeRatePct === opt.value
+                          ? this.pal.accentSoft
+                          : (this.pal.isDark ? this.pal.surface3 : this.pal.surface))
+                        .margin({ right: 6, bottom: 6 })
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          this.applyDraftThreshold('minLikeRatePct', opt.value);
+                        })
+                    }, (opt: HomeFilterThresholdOption) => String(opt.value))
+                  }
+                  .width('100%')
+
+                  Text('最短时长')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.dim)
+                    .width('100%')
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(HOME_FILTER_MIN_DUR_OPTIONS, (opt: HomeFilterThresholdOption) => {
+                      Text(opt.label)
+                        .id('home_filter_profile_min_dur_' + String(opt.value))
+                        .fontSize(11.5)
+                        .fontWeight(this.draftMinDurationSec === opt.value ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.draftMinDurationSec === opt.value ? this.pal.accent : this.pal.dim)
+                        .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.draftMinDurationSec === opt.value
+                          ? this.pal.accentSoft
+                          : (this.pal.isDark ? this.pal.surface3 : this.pal.surface))
+                        .margin({ right: 6, bottom: 6 })
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          this.applyDraftThreshold('minDurationSec', opt.value);
+                        })
+                    }, (opt: HomeFilterThresholdOption) => String(opt.value))
+                  }
+                  .width('100%')
+
+                  Text('最长时长')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.dim)
+                    .width('100%')
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(HOME_FILTER_MAX_DUR_OPTIONS, (opt: HomeFilterThresholdOption) => {
+                      Text(opt.label)
+                        .id('home_filter_profile_max_dur_' + String(opt.value))
+                        .fontSize(11.5)
+                        .fontWeight(this.draftMaxDurationSec === opt.value ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.draftMaxDurationSec === opt.value ? this.pal.accent : this.pal.dim)
+                        .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.draftMaxDurationSec === opt.value
+                          ? this.pal.accentSoft
+                          : (this.pal.isDark ? this.pal.surface3 : this.pal.surface))
+                        .margin({ right: 6, bottom: 6 })
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          this.applyDraftThreshold('maxDurationSec', opt.value);
+                        })
+                    }, (opt: HomeFilterThresholdOption) => String(opt.value))
+                  }
+                  .width('100%')
+
+                  Text('发布时间窗')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.dim)
+                    .width('100%')
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(HOME_FILTER_PUB_AGE_OPTIONS, (opt: HomeFilterThresholdOption) => {
+                      Text(opt.label)
+                        .id('home_filter_profile_pub_age_' + String(opt.value))
+                        .fontSize(11.5)
+                        .fontWeight(this.draftMaxPubAgeDays === opt.value ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.draftMaxPubAgeDays === opt.value ? this.pal.accent : this.pal.dim)
+                        .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.draftMaxPubAgeDays === opt.value
+                          ? this.pal.accentSoft
+                          : (this.pal.isDark ? this.pal.surface3 : this.pal.surface))
+                        .margin({ right: 6, bottom: 6 })
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          this.applyDraftThreshold('maxPubAgeDays', opt.value);
+                        })
+                    }, (opt: HomeFilterThresholdOption) => String(opt.value))
+                  }
+                  .width('100%')
+                }
+                .id('home_filter_profile_thresholds_panel')
+                .width('100%')
+              }
 
               Row()
                 .width('100%')
@@ -1300,28 +1981,55 @@ export struct HomeFilterProfileSheet {
             .backgroundColor(this.pal.surface2)
             .border({ width: 0.5, color: this.pal.line })
 
-            // 7. 删除此方案
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.trash'))
-                .fontSize(14)
-                .fontColor([this.pal.err])
-              Text('删除此方案')
-                .fontSize(Tokens.fsFoot)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.pal.err)
-            }
-            .id('home_filter_profile_edit_delete_btn')
-            .width('100%')
-            .justifyContent(FlexAlign.Center)
-            .padding({ top: 10, bottom: 10 })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(this.pal.surface2)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-            .onClick(() => {
-              if (this.editingId !== '') {
-                this.deleteProfileById(this.editingId);
+            // 7. 另存副本与删除此方案（删除带二次点击防误触确认）
+            Row({ space: 8 }) {
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.plus_bookmark'))
+                  .fontSize(13.5)
+                  .fontColor([this.pal.dim])
+                Text('另存副本')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.pal.fg)
               }
-            })
+              .id('home_filter_profile_edit_duplicate_btn')
+              .layoutWeight(1)
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(this.pal.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .onClick(() => {
+                this.saveDraftAsCopy();
+              })
+
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.trash'))
+                  .fontSize(13.5)
+                  .fontColor([this.pal.err])
+                Text(this.confirmDeleteId === this.editingId ? '再次点确认删除' : '删除此方案')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.pal.err)
+              }
+              .id('home_filter_profile_edit_delete_btn')
+              .layoutWeight(1)
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(this.pal.surface2)
+              .border({
+                width: this.confirmDeleteId === this.editingId ? 0.8 : 0,
+                color: this.pal.err
+              })
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .onClick(() => {
+                if (this.editingId !== '') {
+                  this.requestDeleteProfileById(this.editingId);
+                }
+              })
+            }
+            .width('100%')
           }
           .width('100%')
         }
@@ -1512,12 +2220,12 @@ export struct HomeFilterProfileSheet {
                       })
 
                       Stack({ alignContent: Alignment.Center }) {
-                        SymbolGlyph($r('sys.symbol.trash'))
-                          .fontSize(14)
-                          .fontColor([this.pal.dim2])
+                        SymbolGlyph($r('sys.symbol.plus_bookmark'))
+                          .fontSize(13.5)
+                          .fontColor([this.pal.dim])
                       }
-                      .id('home_filter_profile_delete_' + p.id)
-                      .accessibilityText('删除方案')
+                      .id('home_filter_profile_copy_' + p.id)
+                      .accessibilityText('复制方案')
                       .width(30)
                       .height(30)
                       .borderRadius(15)
@@ -1525,8 +2233,43 @@ export struct HomeFilterProfileSheet {
                       .flexShrink(0)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
-                        this.deleteProfileById(p.id);
+                        this.duplicateProfileById(p.id);
                       })
+
+                      if (this.confirmDeleteId === p.id) {
+                        Text('确认删')
+                          .id('home_filter_profile_delete_' + p.id)
+                          .accessibilityText('确认删除方案')
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(this.pal.err)
+                          .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(this.pal.isDark ? this.pal.surface3 : this.pal.surface)
+                          .border({ width: 0.8, color: this.pal.err })
+                          .flexShrink(0)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                          .onClick(() => {
+                            this.requestDeleteProfileById(p.id);
+                          })
+                      } else {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.trash'))
+                            .fontSize(14)
+                            .fontColor([this.pal.dim2])
+                        }
+                        .id('home_filter_profile_delete_' + p.id)
+                        .accessibilityText('删除方案')
+                        .width(30)
+                        .height(30)
+                        .borderRadius(15)
+                        .backgroundColor(this.pal.isDark ? this.pal.surface3 : this.pal.surface)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                        .onClick(() => {
+                          this.requestDeleteProfileById(p.id);
+                        })
+                      }
                     }
                     .flexShrink(0)
                     .alignItems(VerticalAlign.Center)

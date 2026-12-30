@@ -52,6 +52,19 @@ export const PULL_REFRESH_DRAG_MAX_OPACITY: number = 0.84;
 /** 高频 onOffsetChange 派发过滤死区（vp） */
 export const PULL_REFRESH_OFFSET_DISPATCH_EPSILON_VP: number = 0.5;
 
+/**
+ * 判定 `Refresh.onRefreshing()` 回调是否属于程序式置位 `refreshing = true` 后的框架回声：
+ * - 点击底栏重刷、隔断条刷新或页内自动刷新时，宿主先置位 `refreshing = true` 并启动刷新任务；
+ * - 约 7~16ms 后 ArkUI `Refresh` 检测到 `$$refreshing` 翻转会再次派发 `onRefreshing`，
+ *   必须统一拦截，避免重复发起刷新请求或连耗两套预缓存池。
+ */
+export function shouldSuppressDuplicateOnRefreshing(
+  refreshInFlight: boolean,
+  finishSettlePending: boolean
+): boolean {
+  return refreshInFlight || finishSettlePending;
+}
+
 export interface PullRefreshVisualState {
   /** 是否应挂载指示器节点（静止态为 false，实现零空闲节点与零后台动画开销） */
   mounted: boolean;

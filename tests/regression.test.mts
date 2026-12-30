@@ -578,17 +578,36 @@ import {
 } from '../entry/src/main/ets/core/live/LiveGiftProtocol.ets';
 import {
   BANGUMI_SUB_SPECS,
+  buildLiveAreaEntries,
+  countLiveCustomAreas,
+  DEFAULT_LIVE_AREA_ORDER,
+  DEFAULT_LIVE_AREA_ORDER_KEY,
+  findLiveAreaGroup,
   HOT_SUB_SPECS,
   isHomeSubIndexMounted,
+  isDefaultLiveAreaOrder,
+  isLiveAreaNumAvailable,
+  isLiveCustomAreaSelected,
+  LIVE_AREA_MAX_CUSTOM,
   LIVE_SUB_SPECS,
+  liveSubSpecsFor,
   markHomeSubMountedMask,
+  moveLiveArea,
+  normalizeLiveAreaOrder,
+  parseLiveAreaGroups,
+  parseLiveAreaOrderKey,
+  parseLiveAreaToken,
   RANK_SUB_SPECS,
   resolveHomeSubChannelSyncPlan,
   resolveHomeSubIndex,
   resolveInitialHomeSubSelection,
+  searchLiveAreaGroups,
+  serializeLiveAreaOrder,
   shouldMountHomeChannelPane,
   shouldPrewarmHomeChannelPane,
-  subSpecsForTab
+  subSpecsForTab,
+  summarizeLiveAreaOrder,
+  toggleLiveCustomArea
 } from '../entry/src/main/ets/feature/home/HomeSubChannelRules.ets';
 import {
   buildWebLastShowlist,
@@ -1432,6 +1451,7 @@ import {
   computeAnchorIndexWithDivider,
   computeDividerY,
   computeGridSlotWithDivider,
+  computeVisibleFirstScreenEndIndex,
   computeWindowBoundsWithDivider,
   HOME_REFRESH_DEFAULT_BATCH_SIZE,
   HOME_REFRESH_DIVIDER_HEIGHT_VP,
@@ -1443,10 +1463,15 @@ import {
   homeRefreshRowsSubtitle,
   normalizeHomeRefreshRows,
   recomputeDividerCountAfterFilter,
+  resolveAppendEnterDistVp,
   resolveEffectiveDividerIndex,
   resolveHomeRefreshBatchCount,
+  resolveKeepOldMorphDelayRank,
   shouldAnimateKeepOldMerge,
+  shouldKeepMorphVisualOverride,
   shouldRunMorphPositionAnim
+  ,
+  shouldSuppressDuplicateOnRefreshing
 } from '../entry/src/main/ets/common/HomeRefreshPolicy.ets';
 import {
   buildTabReselectTick,
@@ -2475,18 +2500,30 @@ import {
 import {
   addRuleItemsToProfileList,
   applyTierPresetToProfile,
+  buildDuplicatedProfileName,
   cloneHomeFilterProfile,
+  extractSlashPackedKeywordsFromName,
   formatHomeFilterProfilePreview,
   formatHomeFilterProfileStatsLine,
   formatHomeFilterProfileThresholdLine,
+  formatThresholdOptionLabel,
+  HOME_FILTER_LIKE_RATE_OPTIONS,
+  HOME_FILTER_MAX_DUR_OPTIONS,
+  HOME_FILTER_MIN_DUR_OPTIONS,
+  HOME_FILTER_MIN_VIEW_OPTIONS,
+  HOME_FILTER_PUB_AGE_OPTIONS,
   normalizeHomeFilterProfile,
   normalizeHomeFilterProfiles,
+  parseProfileBatchRuleInputs,
   parseProfileQuickRuleInputs,
   removeRuleItemFromProfileList,
+  replaceRuleItemInProfileList,
   resolveProfileSheetScrollMaxHeightVp,
+  resolveTierForThresholds,
   resolveValidActiveProfileId,
   summarizeHomeFilterProfile,
-  syncActiveHomeFilterProfileInList
+  syncActiveHomeFilterProfileInList,
+  updateProfileThreshold
 } from '../entry/src/main/ets/core/filter/HomeFilterProfileRules.ets';
 import { avToBv, bvToAv } from '../entry/src/main/ets/core/net/Md5.ets';
 import { NetUtil } from '../entry/src/main/ets/core/net/NetUtil.ets';
@@ -3150,8 +3187,10 @@ import {
   HOME_LOAD_MORE_ERROR_COOLDOWN_MS,
   HOME_LOAD_MORE_FRAME_MIN_OFFSET_VP,
   HOME_LOAD_MORE_MAX_AUTO_ADVANCE_PAGES,
+  HOME_POOL_LOAD_MORE_BURST_GUARD_MS,
   evaluatePagedLoadMoreStep,
   isLoadMoreAutoCooldownActive,
+  isPoolLoadMoreBurstGuarded,
   resolveCachedPageNum,
   resolveFeedFooterState,
   resolveRcmdFallbackSource,
@@ -3457,7 +3496,12 @@ import {
   shouldCommitAudioRightOrbSwipeExpand,
   shouldKeepAudioMiniBarMounted
 } from '../entry/src/main/ets/feature/listen/AudioMiniBarRules.ets';
-import { shouldDeferBackgroundViewport } from '../entry/src/main/ets/common/Adaptive.ets';
+import {
+  columnsTemplateOf,
+  resolveBangumiColumns,
+  resolvePagePad,
+  shouldDeferBackgroundViewport
+} from '../entry/src/main/ets/common/Adaptive.ets';
 import { buildStableSeasonCarouselItems } from '../entry/src/main/ets/feature/player/PlayerIntroTab.ets';
 import {
   makePipSessionKey,
@@ -4312,6 +4356,23 @@ import {
 } from '../entry/src/main/ets/feature/mine/LoginQrAssistRules.ets';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
+
+// 只读源码断言在数百个套件中会反复读取同一批大文件；对仓库内文本读取做只读缓存，避免门禁 25s 超时。
+const ORIGINAL_READ_FILE_SYNC = fs.readFileSync.bind(fs);
+const SOURCE_TEXT_READ_CACHE: Map<string, string> = new Map<string, string>();
+fs.readFileSync = ((filePath: any, options?: any): any => {
+  if (typeof filePath === 'string' && typeof options === 'string' && filePath.startsWith(REPO_ROOT)) {
+    const cacheKey: string = options + '|' + filePath;
+    const cached: string | undefined = SOURCE_TEXT_READ_CACHE.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const content: string = ORIGINAL_READ_FILE_SYNC(filePath, options) as string;
+    SOURCE_TEXT_READ_CACHE.set(cacheKey, content);
+    return content;
+  }
+  return ORIGINAL_READ_FILE_SYNC(filePath, options);
+}) as typeof fs.readFileSync;
 
 function makeVideoCard(overrides: Record<string, unknown> = {}): any {
   return {
@@ -82882,6 +82943,736 @@ describe('Suite 438: Cross-Issue Synthesis & Sibling Reconciliation (#837 / #846
       'entry/src/main/ets/feature/story/StoryPage.ets',
       'entry/src/main/ets/feature/story/StorySlideAndHelpers.ets',
       'entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 375: Home Filter Profile Full Editing — In-Place Rule Edit, 5 Thresholds,
+// Batch Input, Slash-Name Rescue, Duplicate & Direct Active Entry (#810)
+// ============================================================================
+describe('Suite 439: Home Filter Profile Full Editing, Thresholds, Rule Replace & Rescue (#810)', () => {
+  it('updates all 5 thresholds cleanly, synchronizes presetTier, and formats custom fallback labels', () => {
+    const base = normalizeHomeFilterProfile({ id: 'p_th', name: '精细筛选' } as Object)!;
+    assert.equal(base.presetTier, 'off');
+
+    // Selecting custom views sets presetTier to custom
+    const v5k = updateProfileThreshold(base, 'minViews', 5000);
+    assert.equal(v5k.minViews, 5000);
+    assert.equal(v5k.presetTier, 'custom');
+
+    // Matching a preset pair recognizes the preset cleanly
+    const sift1 = updateProfileThreshold(base, 'minViews', 1000);
+    const sift2 = updateProfileThreshold(sift1, 'minLikeRatePct', 2);
+    assert.equal(sift2.presetTier, 'sift');
+
+    // Resetting both back to 0 returns to off instead of getting stuck on custom
+    const backZero = updateProfileThreshold(updateProfileThreshold(v5k, 'minViews', 0), 'minLikeRatePct', 0);
+    assert.equal(backZero.presetTier, 'off');
+
+    // Duration & publish age edits preserve existing presetTier and reject negative/NaN values
+    const withDur = updateProfileThreshold(
+      updateProfileThreshold(updateProfileThreshold(sift2, 'minDurationSec', 300), 'maxDurationSec', 1800),
+      'maxPubAgeDays',
+      7
+    );
+    assert.equal(withDur.presetTier, 'sift');
+    assert.equal(withDur.minDurationSec, 300);
+    assert.equal(withDur.maxDurationSec, 1800);
+    assert.equal(withDur.maxPubAgeDays, 7);
+    assert.equal(updateProfileThreshold(withDur, 'minViews', -100).minViews, 0);
+    assert.equal(updateProfileThreshold(withDur, 'maxPubAgeDays', Number.NaN).maxPubAgeDays, 0);
+
+    // Preset tier resolution table
+    assert.equal(resolveTierForThresholds(0, 0), 'off');
+    assert.equal(resolveTierForThresholds(500, 1), 'light');
+    assert.equal(resolveTierForThresholds(1000, 2), 'sift');
+    assert.equal(resolveTierForThresholds(10000, 4), 'strict');
+    assert.equal(resolveTierForThresholds(5000, 3), 'custom');
+
+    // Label formatting covers presets and custom imported numbers
+    assert.equal(formatThresholdOptionLabel(HOME_FILTER_MIN_VIEW_OPTIONS, 10000, '\u2265 ', ''), '\u2265 1 万');
+    assert.equal(formatThresholdOptionLabel(HOME_FILTER_MIN_VIEW_OPTIONS, 2500, '\u2265 ', ''), '\u2265 2500');
+    assert.equal(formatThresholdOptionLabel(HOME_FILTER_LIKE_RATE_OPTIONS, 4, '\u2265 ', '%'), '\u2265 4%');
+    assert.equal(formatThresholdOptionLabel(HOME_FILTER_MIN_DUR_OPTIONS, 180, '\u2265 ', ' 秒'), '\u2265 3 分钟');
+    assert.equal(formatThresholdOptionLabel(HOME_FILTER_MAX_DUR_OPTIONS, 900, '\u2264 ', ' 秒'), '\u2264 15 分钟');
+    assert.equal(formatThresholdOptionLabel(HOME_FILTER_PUB_AGE_OPTIONS, 30, '', ' 天内'), '30 天内');
+  });
+
+  it('replaces single rules in-place preserving order and preventing duplicates or empty overwrites', () => {
+    const src = ['中医', '国际热点', '/广告|推广/i', '番剧推荐'];
+    const ok = replaceRuleItemInProfileList(src, '国际热点', '国际时事', false);
+    assert.equal(ok.status, 'updated');
+    assert.deepEqual(ok.next, ['中医', '国际时事', '/广告|推广/i', '番剧推荐']);
+
+    // Duplicate against another item is rejected cleanly
+    const dup = replaceRuleItemInProfileList(src, '国际热点', '中医', false);
+    assert.equal(dup.status, 'duplicate');
+    assert.deepEqual(dup.next, src);
+
+    // Empty input is rejected cleanly
+    const empty = replaceRuleItemInProfileList(src, '国际热点', '   ', false);
+    assert.equal(empty.status, 'empty');
+    assert.deepEqual(empty.next, src);
+
+    // Unchanged & missing target statuses
+    assert.equal(replaceRuleItemInProfileList(src, '中医', '  中医  ', false).status, 'unchanged');
+    assert.equal(replaceRuleItemInProfileList(src, '不存在', '新词', false).status, 'not_found');
+
+    // Case-insensitive UP list allows updating self casing while rejecting duplicate with another UP
+    const ups = ['up_alpha', '影视飓风'];
+    const selfCase = replaceRuleItemInProfileList(ups, 'up_alpha', 'UP_Alpha', true);
+    assert.equal(selfCase.status, 'updated');
+    assert.deepEqual(selfCase.next, ['UP_Alpha', '影视飓风']);
+    assert.equal(replaceRuleItemInProfileList(selfCase.next, '影视飓风', 'up_alpha', true).status, 'duplicate');
+  });
+
+  it('parses batch multiline/Chinese-delimited inputs without corrupting regex literals and detects slash-packed legacy names', () => {
+    const batch = parseProfileBatchRuleInputs(
+      '中医、国际热点；新闻周刊\n/广告、推广；软广/i\r\n  番剧推荐  \n\n番剧解说'
+    );
+    assert.deepEqual(batch, ['中医', '国际热点', '新闻周刊', '/广告、推广；软广/i', '番剧推荐', '番剧解说']);
+
+    // Single-line quick parser contract stays unchanged for slashes
+    assert.deepEqual(parseProfileQuickRuleInputs('AI/ML'), ['AI/ML']);
+
+    // Slash-packed legacy name rescue triggers only when both keyword lists are empty and >= 3 segments exist
+    const packedName = '拉片/深度/小说解读/影视解说/深度';
+    assert.deepEqual(extractSlashPackedKeywordsFromName(packedName, 0, 0), ['拉片', '深度', '小说解读', '影视解说']);
+    assert.deepEqual(extractSlashPackedKeywordsFromName(packedName, 1, 0), []);
+    assert.deepEqual(extractSlashPackedKeywordsFromName(packedName, 0, 2), []);
+    assert.deepEqual(extractSlashPackedKeywordsFromName('影视/游戏', 0, 0), [], '2-part normal names must not trigger');
+    assert.deepEqual(extractSlashPackedKeywordsFromName('/a/b/c/i', 0, 0), [], 'regex literal must not trigger');
+  });
+
+  it('duplicates profiles with collision-free names and deep-cloned isolation without altering active profile', () => {
+    const cfg = defaultHomeFilterConfig();
+    const p1 = HomeFilterEngine.createProfileFromConfig(cfg, 'fp_src', '影视解说');
+    p1.onlyKeywords = ['拉片', '深度'];
+    p1.minViews = 5000;
+    p1.presetTier = 'custom';
+    cfg.savedProfiles = [p1];
+    cfg.activeProfileId = 'fp_src';
+    cfg.onlyKeywords = ['拉片', '深度'];
+
+    const afterDup1 = HomeFilterEngine.duplicateProfile(cfg, 'fp_src', 'fp_copy_1');
+    assert.equal(afterDup1.savedProfiles.length, 2);
+    assert.equal(afterDup1.activeProfileId, 'fp_src');
+    assert.equal(afterDup1.savedProfiles[1].id, 'fp_copy_1');
+    assert.equal(afterDup1.savedProfiles[1].name, '影视解说 副本');
+    assert.deepEqual(afterDup1.savedProfiles[1].onlyKeywords, ['拉片', '深度']);
+    assert.equal(afterDup1.savedProfiles[1].minViews, 5000);
+
+    // Mutating copy must not affect source
+    afterDup1.savedProfiles[1].onlyKeywords.push('悬疑');
+    assert.deepEqual(afterDup1.savedProfiles[0].onlyKeywords, ['拉片', '深度']);
+
+    const afterDup2 = HomeFilterEngine.duplicateProfile(afterDup1, 'fp_src', 'fp_copy_2');
+    assert.equal(afterDup2.savedProfiles[1].name, '影视解说 副本 2');
+    assert.equal(buildDuplicatedProfileName('影视解说', afterDup2.savedProfiles), '影视解说 副本 3');
+  });
+
+  it('guards #810 wiring across HomeFilterProfileSheet, SettingsFilterAiPages, UpListWidgets & zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rulesSrc = read('entry/src/main/ets/core/filter/HomeFilterProfileRules.ets');
+    const sheetSrc = read('entry/src/main/ets/feature/settings/HomeFilterProfileSheet.ets');
+    const filterPageSrc = read('entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets');
+    const widgetsSrc = read('entry/src/main/ets/feature/settings/UpListWidgets.ets');
+    const engineSrc = read('entry/src/main/ets/core/filter/HomeFilterEngine.ets');
+
+    // Top-right save in edit mode must not hijack an inactive profile into active
+    assert.equal(sheetSrc.includes('this.saveEditedProfile(false);'), true);
+    assert.equal(sheetSrc.includes('initialEditProfileId'), true);
+    assert.equal(sheetSrc.includes('onOpenUpSpace: (mid: number, name: string) => void'), true);
+    assert.equal(sheetSrc.includes('updateProfileThreshold('), true);
+    assert.equal(sheetSrc.includes('replaceRuleItemInProfileList('), true);
+    assert.equal(sheetSrc.includes('parseProfileBatchRuleInputs('), true);
+    assert.equal(sheetSrc.includes('extractSlashPackedKeywordsFromName('), true);
+    assert.equal(engineSrc.includes('static duplicateProfile('), true);
+
+    for (const anchor of [
+      'home_filter_profile_modify_rule_input',
+      'home_filter_profile_cancel_rule_edit_btn',
+      'home_filter_profile_apply_rule_edit_btn',
+      'home_filter_profile_batch_toggle_btn',
+      'home_filter_profile_batch_input',
+      'home_filter_profile_slash_rescue_banner',
+      'home_filter_profile_rescue_only_kw_btn',
+      'home_filter_profile_rescue_blk_kw_btn',
+      'home_filter_profile_custom_zone_input',
+      'home_filter_profile_custom_zone_add_btn',
+      'home_filter_profile_thresholds_toggle_btn',
+      'home_filter_profile_thresholds_panel',
+      'home_filter_profile_min_views_',
+      'home_filter_profile_like_rate_',
+      'home_filter_profile_min_dur_',
+      'home_filter_profile_max_dur_',
+      'home_filter_profile_pub_age_',
+      'home_filter_profile_edit_duplicate_btn',
+      'home_filter_profile_copy_'
+    ]) {
+      assert.equal(sheetSrc.includes(anchor), true, 'HomeFilterProfileSheet missing #810 anchor: ' + anchor);
+    }
+
+    for (const anchor of [
+      'home_filter_edit_active_profile_row',
+      'home_filter_sheet_edit_input',
+      'home_filter_sheet_cancel_edit_btn',
+      'home_filter_sheet_save_edit_btn',
+      'home_filter_rule_edit_',
+      'home_filter_edit_'
+    ]) {
+      assert.equal(filterPageSrc.includes(anchor), true, 'SettingsFilterAiPages missing #810 anchor: ' + anchor);
+    }
+
+    assert.equal(widgetsSrc.includes('@Prop showEdit: boolean = false;'), true);
+    assert.equal(widgetsSrc.includes('@Prop showEditRule: boolean = false;'), true);
+    assert.equal(filterPageSrc.includes('resolveTierForThresholds('), true);
+    assert.equal(filterPageSrc.includes('formatThresholdOptionLabel('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of [
+      ['HomeFilterProfileRules.ets', rulesSrc],
+      ['HomeFilterProfileSheet.ets', sheetSrc],
+      ['SettingsFilterAiPages.ets', filterPageSrc],
+      ['UpListWidgets.ets', widgetsSrc],
+      ['HomeFilterEngine.ets', engineSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, label + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+describe('Suite 440: Tablet Bangumi Grid Full-Width ColumnsTemplate & Viewport Window Sync (#823)', () => {
+  it('resolves bangumi column counts & equal 1fr Grid templates cleanly across phone, foldable, and tablet widths', () => {
+    const cases: Array<[number, number, string]> = [
+      [390, 3, '1fr 1fr 1fr'],
+      [599, 3, '1fr 1fr 1fr'],
+      [600, 4, '1fr 1fr 1fr 1fr'],
+      [739, 4, '1fr 1fr 1fr 1fr'],
+      [740, 5, '1fr 1fr 1fr 1fr 1fr'],
+      [1039, 5, '1fr 1fr 1fr 1fr 1fr'],
+      [1040, 6, '1fr 1fr 1fr 1fr 1fr 1fr'],
+      [1200, 6, '1fr 1fr 1fr 1fr 1fr 1fr'],
+      [1440, 6, '1fr 1fr 1fr 1fr 1fr 1fr']
+    ];
+    for (const [w, expectedCols, expectedTemplate] of cases) {
+      const cols = resolveBangumiColumns(w);
+      assert.equal(cols, expectedCols, `width ${w}vp should resolve to ${expectedCols} bangumi columns`);
+      assert.equal(columnsTemplateOf(cols), expectedTemplate, `cols=${cols} should map to exact 1fr template`);
+      assert.equal(resolvePagePad(w) >= 14, true);
+    }
+    // Verify the legacy Flex percentage formula (100/6).toFixed(4) indeed rounded up above 100%
+    const legacyPct6 = Number((100 / 6).toFixed(4));
+    assert.equal(legacyPct6 * 6 > 100, true, 'legacy 6-column toFixed(4) percent overflows 100% and forces Flex wrap');
+  });
+
+  it('wires HomeFeedCanvas bangumi feed to native Grid columnsTemplate, TopStart alignment, viewport resync, and zero Emoji (#823)', () => {
+    const canvasSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'),
+      'utf8'
+    );
+    const adaptiveSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/common/Adaptive.ets'),
+      'utf8'
+    );
+
+    // Must not regress to FlexWrap + percentage rounding that wraps the 6th tablet column onto the next line
+    assert.equal(canvasSrc.includes('bangumiItemWidthPercent'), false);
+    assert.equal(canvasSrc.includes('(100 / cols).toFixed('), false);
+
+    // Native Grid with 1fr columnsTemplate, equal gaps, non-intercepting scroll, unclipped bloom, and TopStart GridItem
+    const bgmSectionStart = canvasSrc.indexOf('} else if (this.isBangumiStyle()) {');
+    const bgmSectionEnd = canvasSrc.indexOf("if (this.tabId === 'rcmd' && this.rcmdDegradedHint)", bgmSectionStart);
+    assert.ok(bgmSectionStart > 0 && bgmSectionEnd > bgmSectionStart);
+    const bgmSection = canvasSrc.slice(bgmSectionStart, bgmSectionEnd);
+    assert.equal(bgmSection.includes('if (this.bangumis.length > 0 && this.bangumiWindow.endIdx > this.bangumiWindow.startIdx)'), true);
+    assert.equal(bgmSection.includes('Grid() {'), true);
+    assert.equal(bgmSection.includes('GridItem() {'), true);
+    assert.equal(bgmSection.includes('.align(Alignment.TopStart)'), true);
+    assert.equal(bgmSection.includes('.columnsTemplate(columnsTemplateOf(this.bangumiColsCount()))'), true);
+    assert.equal(bgmSection.includes('.columnsGap(8)'), true);
+    assert.equal(bgmSection.includes('.rowsGap(12)'), true);
+    assert.equal(bgmSection.includes('.enableScrollInteraction(false)'), true);
+    assert.equal(bgmSection.includes('.clip(false)'), true);
+    assert.equal(bgmSection.includes("home_bangumi_grid_"), true);
+    assert.equal(bgmSection.includes('Flex({ wrap: FlexWrap.Wrap'), false);
+
+    // Upstream width change must resync bangumi virtualization window for the new column count
+    const syncStart = canvasSrc.indexOf('private syncViewportFromUpstream(): void {');
+    const syncEnd = canvasSrc.indexOf('private onUpstreamViewportChange(): void {', syncStart);
+    assert.ok(syncStart > 0 && syncEnd > syncStart);
+    const syncBody = canvasSrc.slice(syncStart, syncEnd);
+    assert.equal(syncBody.includes('this.syncBangumiWindow(this.lastScrollY, true)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(canvasSrc), false, 'HomeFeedCanvas.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(adaptiveSrc), false, 'Adaptive.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 398: Home Pull-to-Refresh First-Screen Morph Scope, Sibling Z-Order,
+//            Uniform KeepOld Push-Down & Programmatic Refresh Echo Guard (#834)
+// ============================================================================
+describe('Suite 441: Home Pull-to-Refresh Card Update Stability & Anti-Overlap (#834)', () => {
+  it('computes strict first-screen visible end index without overscan so full 20-item keepOld refresh never animates off-screen old cards', () => {
+    // Reproduces Mate 80 Pro (366x809, grid2, rowStep=185, visibleGridH~710) & Pura 90 Pro Max (402x886, rowStep=195, visibleGridH~780)
+    const mateEnd = computeVisibleFirstScreenEndIndex(710, 44, 2, 175, 10, 20);
+    assert.equal(mateEnd, 8, 'Mate 80 Pro grid2 default 20-item refresh must see only 8 visible first-screen fresh cards');
+
+    const puraEnd = computeVisibleFirstScreenEndIndex(780, 44, 2, 185, 10, 20);
+    assert.equal(puraEnd, 8, 'Pura 90 Pro Max grid2 default 20-item refresh must not include off-screen old cards at index 20..21');
+
+    // Phone grid3 (3 cols, rowStep=140, visibleGridH=710): 20 fresh items = 7 rows = 970vp + 52vp divider > 710vp
+    const grid3End = computeVisibleFirstScreenEndIndex(710, 44, 3, 130, 10, 20);
+    assert.equal(grid3End, 18, 'grid3 default 20-item refresh must exclude old cards below divider');
+
+    // Tablet 4-col (visibleGridH=950, rowStep=190): 20 fresh items = 5 rows = 940 + 52 = 992vp > 950vp
+    const tab4End = computeVisibleFirstScreenEndIndex(950, 44, 4, 180, 10, 20);
+    assert.equal(tab4End, 20);
+
+    // Custom short-row refresh (homeRefreshRows=2 => 4 fresh cards in grid2, dividerAfter=4, bottomStartY=412 < 710)
+    const shortRowEnd = computeVisibleFirstScreenEndIndex(710, 28, 2, 175, 10, 4);
+    assert.equal(shortRowEnd, 8, 'short-row refresh genuinely retains old cards [4..7] on visible first screen');
+
+    // Tablet 5-col (20 fresh items = 4 rows = 730 + 52 = 782vp < 950vp): row 4 old cards visibly stay on screen
+    const tab5End = computeVisibleFirstScreenEndIndex(950, 44, 5, 175, 10, 20);
+    assert.equal(tab5End, 25);
+
+    // Feed into shouldAnimateKeepOldMerge: full 20-item refresh MUST NOT trigger global 920ms morph
+    const prevVisible: string[] = Array.from({ length: 22 }, (_, i) => `old_${i}`);
+    const fresh20: string[] = Array.from({ length: 20 }, (_, i) => `new_${i}`);
+    const merged20: string[] = [...fresh20, ...prevVisible];
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged20, 0, mateEnd), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged20, 0, puraEnd), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged20, 0, grid3End), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged20, 0, tab4End), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged20, 0, tab5End), true);
+
+    // Short-row refresh legitimately animates visible surviving old cards
+    const fresh4: string[] = ['new_0', 'new_1', 'new_2', 'new_3'];
+    const merged4: string[] = [...fresh4, ...prevVisible];
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged4, 0, shortRowEnd), true);
+
+    // Edge bounds
+    assert.equal(computeVisibleFirstScreenEndIndex(710, 0, 2, 175, 10, 0), 0);
+    assert.equal(computeVisibleFirstScreenEndIndex(710, 5, 2, 175, 10, 0), 5);
+  });
+
+  it('guards duplicate programmatic Refresh.onRefreshing echoes and same-frame RCMD_POOL load-more double-consume', () => {
+    assert.equal(shouldSuppressDuplicateOnRefreshing(false, false), false);
+    assert.equal(shouldSuppressDuplicateOnRefreshing(true, false), true);
+    assert.equal(shouldSuppressDuplicateOnRefreshing(false, true), true);
+    assert.equal(shouldSuppressDuplicateOnRefreshing(true, true), true);
+
+    assert.ok(HOME_POOL_LOAD_MORE_BURST_GUARD_MS >= 300);
+    assert.equal(isPoolLoadMoreBurstGuarded(10007, 10000, false), true, '7ms duplicate pool load-more must be suppressed');
+    assert.equal(isPoolLoadMoreBurstGuarded(10419, 10000, false), true);
+    assert.equal(isPoolLoadMoreBurstGuarded(10420, 10000, false), false);
+    assert.equal(isPoolLoadMoreBurstGuarded(10007, 10000, true), false, 'manual load-more tap always bypasses burst guard');
+    assert.equal(isPoolLoadMoreBurstGuarded(10007, 0, false), false);
+  });
+
+  it('enforces uniform zero-stagger keepOld push-down, row-symmetric enter distance, and layout-only visual overrides', () => {
+    assert.equal(resolveKeepOldMorphDelayRank(true, 10), 0);
+    assert.equal(resolveKeepOldMorphDelayRank(true, 4), 0);
+    assert.equal(resolveKeepOldMorphDelayRank(false, 6), 6);
+    assert.equal(resolveKeepOldMorphDelayRank(false, -2), 0);
+
+    assert.equal(shouldKeepMorphVisualOverride(true, false), true);
+    assert.equal(shouldKeepMorphVisualOverride(true, true), false, 'keepOld push-down must not flash card bg or mount hidden avatars');
+    assert.equal(shouldKeepMorphVisualOverride(false, false), false);
+
+    // Row-aligned enter distances: left & right cards in same row share identical stagger distance
+    assert.equal(resolveAppendEnterDistVp(0, 2, 185), 0);
+    assert.equal(resolveAppendEnterDistVp(1, 2, 185), 0);
+    assert.equal(resolveAppendEnterDistVp(2, 2, 185), 180);
+    assert.equal(resolveAppendEnterDistVp(3, 2, 185), 180);
+    assert.equal(resolveAppendEnterDistVp(0, 3, 140), 0);
+    assert.equal(resolveAppendEnterDistVp(2, 3, 140), 0);
+    assert.equal(resolveAppendEnterDistVp(3, 3, 140), 140);
+  });
+
+  it('wires #834 guards across HomeRefreshPolicy, HomeFeedLoadMoreRules, HomeFeedCanvas & MorphVideoCard with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const files = [
+      'entry/src/main/ets/common/HomeRefreshPolicy.ets',
+      'entry/src/main/ets/feature/home/HomeFeedLoadMoreRules.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/home/MorphVideoCard.ets'
+    ];
+    for (const rel of files) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+
+    const canvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    assert.equal(canvasSrc.includes('computeVisibleFirstScreenEndIndex('), true);
+    assert.equal(canvasSrc.includes('shouldSuppressDuplicateOnRefreshing(this.refreshInFlight, this.refreshFinishTimer >= 0)'), true);
+    assert.equal(canvasSrc.includes('isPoolLoadMoreBurstGuarded(nowMs, this.lastPoolLoadMoreAt, manualTrigger)'), true);
+    assert.equal(canvasSrc.includes("@Provide('homeMorphUniform') morphUniform: boolean = false;"), true);
+    assert.equal(canvasSrc.includes('.zIndex(this.morphActive ? Math.max(1, 80 - this.lookupCardIndex(item.id)) : 0)'), true);
+
+    const morphSrc = read('entry/src/main/ets/feature/home/MorphVideoCard.ets');
+    assert.equal(morphSrc.includes("@Consume('homeMorphUniform') morphUniform: boolean;"), true);
+    assert.equal(morphSrc.includes('resolveKeepOldMorphDelayRank(this.morphUniform, this.visibleRank())'), true);
+    assert.equal(morphSrc.includes('shouldKeepMorphVisualOverride(this.morphActive, this.morphUniform)'), true);
+    assert.equal(morphSrc.includes('resolveAppendEnterDistVp(this.appendOrder, rect.cols, rect.h + rect.gapY)'), true);
+    assert.equal(morphSrc.includes('onMorphArmedChange'), true);
+  });
+});
+
+
+
+
+// ============================================================================
+// Suite 430: Live Area Custom Game Partitions & Ordering (#855)
+// ============================================================================
+describe('Suite 442: Live area custom game partitions and ordering (#855)', () => {
+  it('keeps default 8 live areas and order exactly compatible with legacy behavior', () => {
+    assert.deepEqual(normalizeLiveAreaOrder(undefined), DEFAULT_LIVE_AREA_ORDER);
+    assert.deepEqual(normalizeLiveAreaOrder(null), DEFAULT_LIVE_AREA_ORDER);
+    assert.deepEqual(normalizeLiveAreaOrder('bad'), DEFAULT_LIVE_AREA_ORDER);
+    assert.deepEqual(parseLiveAreaOrderKey(DEFAULT_LIVE_AREA_ORDER_KEY), DEFAULT_LIVE_AREA_ORDER);
+    assert.deepEqual(parseLiveAreaOrderKey('not-json'), DEFAULT_LIVE_AREA_ORDER);
+    assert.deepEqual(LIVE_SUB_SPECS.map((s) => s.label), ['推荐', '关注', '网游', '手游', '单机', '娱乐', '虚拟', '电台']);
+    assert.deepEqual(LIVE_SUB_SPECS.map((s) => s.numId), [0, -1, 2, 3, 6, 1, 9, 5]);
+    assert.equal(isDefaultLiveAreaOrder(undefined), true);
+    assert.equal(summarizeLiveAreaOrder(undefined), '默认');
+
+    const specs = liveSubSpecsFor(undefined);
+    assert.equal(specs.length, 8);
+    assert.equal(specs[0].key, '0');
+    assert.equal(specs[0].liveParentId, 0);
+    assert.equal(specs[0].liveAreaId, 0);
+    assert.equal(subSpecsForTab('live').length, 8);
+  });
+
+  it('parses canonical tokens, rejects invalid payloads, and appends missing base areas', () => {
+    assert.equal(parseLiveAreaToken('b:2')?.key, '2');
+    assert.equal(parseLiveAreaToken('b:99'), null);
+    assert.equal(parseLiveAreaToken('x:1'), null);
+    assert.equal(parseLiveAreaToken('g:2:86:英雄联盟')?.key, 'g_86');
+    assert.equal(parseLiveAreaToken('g:2:86:英雄联盟')?.parentId, 2);
+    assert.equal(parseLiveAreaToken('g:2:86:英雄联盟')?.areaId, 86);
+    assert.equal(parseLiveAreaToken('g:2:86:英雄联盟')?.numId, 86);
+    assert.equal(parseLiveAreaToken('g:2:0:bad'), null);
+    assert.equal(parseLiveAreaToken('g:2:1:baseClash'), null);
+    assert.equal(parseLiveAreaToken('g:2:86:'), null);
+    assert.equal(parseLiveAreaToken('g:0:86:bad'), null);
+
+    const normalized = normalizeLiveAreaOrder([
+      'g:2:86:英雄联盟',
+      'b:2',
+      'b:2',
+      'g:2:86:重复英雄联盟',
+      'g:3:35:王者荣耀',
+      'b:99',
+      'junk'
+    ]);
+    assert.deepEqual(normalized, [
+      'g:2:86:英雄联盟',
+      'b:2',
+      'g:3:35:王者荣耀',
+      'b:0',
+      'b:-1',
+      'b:3',
+      'b:6',
+      'b:1',
+      'b:9',
+      'b:5'
+    ]);
+    assert.equal(normalized.indexOf('b:2'), 1);
+    assert.equal(countLiveCustomAreas(normalized), 2);
+    assert.equal(isLiveCustomAreaSelected(normalized, 86), true);
+    assert.equal(isLiveCustomAreaSelected(normalized, 87), false);
+    assert.equal(isLiveAreaNumAvailable(normalized, 86), true);
+    assert.equal(isLiveAreaNumAvailable(normalized, 87), false);
+  });
+
+  it('adds, removes, reorders custom game areas, caps at 12, and round-trips prefs/key serialization', () => {
+    let order = normalizeLiveAreaOrder(undefined);
+    order = toggleLiveCustomArea(order, 2, 86, '英雄联盟');
+    order = toggleLiveCustomArea(order, 3, 35, '王者荣耀');
+    assert.equal(countLiveCustomAreas(order), 2);
+    assert.equal(order[order.length - 2], 'g:2:86:英雄联盟');
+    assert.equal(order[order.length - 1], 'g:3:35:王者荣耀');
+    assert.equal(isDefaultLiveAreaOrder(order), false);
+    assert.equal(summarizeLiveAreaOrder(order), '自定义 2 项');
+
+    const moved = moveLiveArea(order, 86, -1);
+    assert.equal(moved[moved.length - 3], 'g:2:86:英雄联盟');
+    assert.equal(moveLiveArea(order, 0, -1).join('|'), order.join('|'));
+    assert.equal(moveLiveArea(order, 35, 1).join('|'), order.join('|'));
+
+    const key = serializeLiveAreaOrder(moved);
+    assert.deepEqual(parseLiveAreaOrderKey(key), moved);
+    assert.deepEqual(parseLiveAreaOrderKey(key + ''), moved);
+
+    const removed = toggleLiveCustomArea(order, 2, 86, '英雄联盟');
+    assert.equal(countLiveCustomAreas(removed), 1);
+    assert.equal(isLiveCustomAreaSelected(removed, 86), false);
+
+    let capped = normalizeLiveAreaOrder(undefined);
+    for (let i = 0; i < 20; i++) {
+      capped = toggleLiveCustomArea(capped, 2, 1000 + i, '游戏' + String(i));
+    }
+    assert.equal(countLiveCustomAreas(capped), LIVE_AREA_MAX_CUSTOM);
+    assert.equal(capped.length, 8 + LIVE_AREA_MAX_CUSTOM);
+    const overflow = toggleLiveCustomArea(capped, 2, 9999, '超限游戏');
+    assert.deepEqual(overflow, capped);
+  });
+
+  it('resolves live sub-channel index and fetch metadata for reordered/custom game areas', () => {
+    let order = normalizeLiveAreaOrder(undefined);
+    order = toggleLiveCustomArea(order, 2, 86, '英雄联盟');
+    order = moveLiveArea(order, 2, -1);
+    // Move 网游 above 关注, custom 英雄联盟 stays at end
+    assert.equal(resolveHomeSubIndex('live', '', 2, order), 1);
+    assert.equal(resolveHomeSubIndex('live', '', 86, order), 8);
+    assert.equal(resolveHomeSubIndex('live', '', 9999, order), 0);
+    assert.equal(isLiveAreaNumAvailable(order, 86), true);
+
+    const specs = subSpecsForTab('live', order);
+    const lol = specs[8];
+    assert.equal(lol.label, '英雄联盟');
+    assert.equal(lol.numId, 86);
+    assert.equal(lol.liveParentId, 2);
+    assert.equal(lol.liveAreaId, 86);
+    assert.equal(lol.key, 'g_86');
+    const wangyou = specs[1];
+    assert.equal(wangyou.label, '网游');
+    assert.equal(wangyou.liveParentId, 0);
+    assert.equal(wangyou.liveAreaId, 0);
+
+    const plan = resolveHomeSubChannelSyncPlan({
+      tabId: 'live',
+      selectedSubStr: '',
+      selectedSubNum: 86,
+      currentActiveSubIdx: 0,
+      dispatchedSwiperIdx: 0,
+      actualSwiperIdx: 0,
+      swiperReady: true,
+      paneActive: true,
+      shellVisible: true,
+      allowAnimate: false,
+      liveAreaOrder: order
+    });
+    assert.equal(plan.targetIdx, 8);
+    assert.equal(plan.targetKey, 'g_86');
+    assert.equal(plan.shouldEnsureLoaded, true);
+    assert.equal(plan.needsSwiperSync, true);
+
+    const init = resolveInitialHomeSubSelection('live', '', 0, undefined, 86, order);
+    assert.equal(init.subNum, 86);
+    assert.equal(init.index, 8);
+  });
+
+  it('parses official live area groups, filters invalid nodes, and searches by game name/group', () => {
+    const groups = parseLiveAreaGroups([
+      {
+        id: '2',
+        name: '网游',
+        list: [
+          { id: '86', parent_id: '2', name: '英雄联盟' },
+          { id: '329', parent_id: '2', name: '无畏契约' },
+          { id: '86', parent_id: '2', name: '重复英雄联盟' },
+          { id: '1', parent_id: '2', name: '冲突基础分区' },
+          { id: '0', parent_id: '2', name: '无效' },
+          { id: '87', parent_id: '2', name: '' }
+        ]
+      },
+      {
+        id: '3',
+        name: '手游',
+        list: [{ id: '35', parent_id: '3', name: '王者荣耀' }]
+      },
+      { id: '4', name: '空组', list: [] },
+      { id: 'bad', name: '坏组', list: [{ id: '5', name: '无效父组' }] }
+    ]);
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].name, '网游');
+    assert.deepEqual(groups[0].children.map((c) => c.name), ['英雄联盟', '无畏契约']);
+    assert.equal(groups[1].children[0].name, '王者荣耀');
+    assert.equal(findLiveAreaGroup(groups, 2)?.name, '网游');
+    assert.equal(findLiveAreaGroup(groups, 99), null);
+
+    const hits = searchLiveAreaGroups(groups, '英雄');
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].areaId, 86);
+    assert.equal(hits[0].parentId, 2);
+    assert.equal(searchLiveAreaGroups(groups, '手')[0].parentName, '手游');
+    assert.equal(searchLiveAreaGroups(groups, '  ').length, 0);
+    assert.equal(searchLiveAreaGroups(groups, '不存在').length, 0);
+  });
+
+  it('wires prefs persistence, AppStorage sync, weekly sync bar, settings entry, and static IDs', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    assert.equal(prefsSrc.includes('liveAreaOrder: string[];'), true);
+    assert.equal(prefsSrc.includes('out.liveAreaOrder = normalizeLiveAreaOrder'), true);
+    assert.equal(prefsSrc.includes('next.liveAreaOrder = normalizeLiveAreaOrder'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.HOME_LIVE_AREA_ORDER_KEY'), true);
+    assert.equal(read('entry/src/main/ets/common/StorageKeys.ets').includes("HOME_LIVE_AREA_ORDER_KEY: string = 'homeLiveAreaOrderKey'"), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets').includes("'liveAreaOrder'"), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets').includes("'liveAreaOrder'"), true);
+
+    const topBarSrc = read('entry/src/main/ets/feature/shell/ShellTopBar.ets');
+    assert.equal(topBarSrc.includes('private liveAreaOptions()'), true);
+    assert.equal(topBarSrc.includes('options: this.liveAreaOptions()'), true);
+    assert.equal(topBarSrc.includes('id: String(specs[i].numId)'), true);
+    assert.equal(topBarSrc.includes("home_live_area_manage_btn"), true);
+    assert.equal(topBarSrc.includes('liveAreaManageTick'), true);
+
+    const canvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    assert.equal(canvasSrc.includes('onLiveAreaOrderKeyChange'), true);
+    assert.equal(canvasSrc.includes('liveParentAreaId'), true);
+    assert.equal(canvasSrc.includes('fetchLiveByAreaForPage'), true);
+    assert.equal(canvasSrc.includes('return subSpecsForTab(this.tabId);'), true);
+
+    const tabSrc = read('entry/src/main/ets/feature/home/HomeTabPage.ets');
+    assert.equal(tabSrc.includes('onLiveAreaOrderKeyChange'), true);
+    assert.equal(tabSrc.includes('HomeLiveAreaSheet') || tabSrc.includes('LiveAreaManageSheet'), true);
+    assert.equal(tabSrc.includes("idPrefix: 'home_live_area'"), true);
+
+    const settingsSrc = read('entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets');
+    assert.equal(settingsSrc.includes("id('settings_home_live_area_row')"), true);
+    assert.equal(settingsSrc.includes("idPrefix: 'settings_live_area'"), true);
+    assert.equal(settingsSrc.includes('summarizeLiveAreaOrder'), true);
+
+    const sheetSrc = read('entry/src/main/ets/feature/home/HomeZonePinnedSheet.ets');
+    assert.equal(sheetSrc.includes("accessibilityText('管理直播分区')") || topBarSrc.includes("label: '管理直播分区'"), true);
+    assert.equal(sheetSrc.includes('_sheet_root'), true);
+    assert.equal(sheetSrc.includes('_area_'), true);
+    assert.equal(sheetSrc.includes('_up_'), true);
+    assert.equal(sheetSrc.includes('_down_'), true);
+    assert.equal(sheetSrc.includes('_remove_'), true);
+    assert.equal(read('entry/src/main/ets/core/api/BiliFeedApi.ets').includes("'/room/v1/Area/getList'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of [
+      'entry/src/main/ets/feature/home/HomeSubChannelRules.ets',
+      'entry/src/main/ets/feature/home/HomeZonePinnedSheet.ets',
+      'entry/src/main/ets/feature/home/HomeTabPage.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/shell/ShellTopBar.ets',
+      'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'
+    ]) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 443: Cross-Issue Synthesis & Sibling Reconciliation (#810 / #823 / #834 / #855)
+// ============================================================================
+describe('Suite 443: Cross-Issue Synthesis & Sibling Reconciliation (#810 / #823 / #834 / #855)', () => {
+  it('keeps profile editing, live area persistence and home refresh policies coherent in shared stores and hosts', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const profileSheet = read('entry/src/main/ets/feature/settings/HomeFilterProfileSheet.ets');
+    const filterPage = read('entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets');
+    assert.equal(profileSheet.includes('this.saveEditedProfile(false);'), true);
+    assert.equal(profileSheet.includes('showEdit: true'), true);
+    assert.equal(profileSheet.includes('showEditRule: true'), true);
+    assert.equal(filterPage.includes("id('home_filter_edit_active_profile_row')"), true);
+    assert.equal(filterPage.includes("newBadgeId: 'settings_new_badge_home_filter_profiles'"), true);
+
+    const prefs = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backup = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const telemetry = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    assert.equal(prefs.includes('liveAreaOrder: string[];'), true);
+    assert.equal(prefs.includes('StorageKeys.HOME_LIVE_AREA_ORDER_KEY'), true);
+    assert.equal(backup.includes("'liveAreaOrder'"), true);
+    assert.equal(telemetry.includes("'liveAreaOrder'"), true);
+  });
+
+  it('closes tablet 5-column sibling wrap overflow in HomeZoneDirectoryView and LiveEmotePickerBar', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const zoneDir = read('entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets');
+    assert.equal(zoneDir.includes('tileWidthPercent'), false);
+    assert.equal(zoneDir.includes('columnsTemplate(columnsTemplateOf(this.zoneGridCols()))'), true);
+    assert.equal(zoneDir.includes('zoneGridCols(): number'), true);
+    assert.equal(zoneDir.includes('.width(' + "'100%'" + ')'), true);
+    const iconPage = read('entry/src/main/ets/feature/settings/SettingsAppIconPage.ets');
+    assert.equal(iconPage.includes(".columnsTemplate(columnsTemplateOf(5))"), true);
+    assert.equal(iconPage.includes(".width('20%')"), false);
+
+    const picker = read('entry/src/main/ets/feature/live/LiveEmotePickerBar.ets');
+    assert.equal(picker.includes('cellWidthVp'), true);
+    assert.equal(picker.includes('private gridContentW: number = 0;'), true);
+    assert.equal(picker.includes('private gridCellWidth(isInline: boolean, isWideBanner: boolean): number'), true);
+    assert.equal(picker.includes('Math.floor((this.gridContentW / cols) * 100) / 100'), true);
+  });
+
+  it('propagates programmatic Refresh echo protection to Dynamic, DynamicUp and Mine siblings', () => {
+    assert.equal(shouldSuppressDuplicateOnRefreshing(true, false), true);
+    assert.equal(shouldSuppressDuplicateOnRefreshing(false, true), true);
+    assert.equal(shouldSuppressDuplicateOnRefreshing(false, false), false);
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    for (const rel of [
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets',
+      'entry/src/main/ets/feature/mine/MineTabPage.ets'
+    ]) {
+      const src = read(rel);
+      assert.equal(src.includes('shouldSuppressDuplicateOnRefreshing(this.refreshInFlight, false)'), true, rel);
+      assert.equal(src.includes('refreshInFlight = true'), true, rel);
+      assert.equal(src.includes('refreshInFlight = false'), true, rel);
+      assert.equal(src.includes('from \'../../common/PullRefreshIndicatorPolicy\''), true, rel);
+    }
+  });
+
+  it('keeps #855 logic and UI merged into existing ArkTS files without adding new source files', () => {
+    const homeDir = path.join(REPO_ROOT, 'entry/src/main/ets/feature/home');
+    assert.equal(fs.existsSync(path.join(homeDir, 'LiveAreaConfig.ets')), false);
+    assert.equal(fs.existsSync(path.join(homeDir, 'LiveAreaManageSheet.ets')), false);
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rules = read('entry/src/main/ets/feature/home/HomeSubChannelRules.ets');
+    const sheet = read('entry/src/main/ets/feature/home/HomeZonePinnedSheet.ets');
+    assert.equal(rules.includes('export function normalizeLiveAreaOrder('), true);
+    assert.equal(rules.includes('export function parseLiveAreaGroups('), true);
+    assert.equal(rules.includes('export function liveSubSpecsFor('), true);
+    assert.equal(sheet.includes('export struct LiveAreaManageSheet'), true);
+    assert.equal(sheet.includes('struct LiveAreaOrderRow'), true);
+    assert.equal(sheet.includes('struct LiveAreaPickerChip'), true);
+  });
+
+  it('verifies the full four-issue touched union contains zero literal Emoji', () => {
+    const files = [
+      'entry/src/main/ets/common/HomeRefreshPolicy.ets',
+      'entry/src/main/ets/common/PullRefreshIndicatorPolicy.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/core/api/BiliFeedApi.ets',
+      'entry/src/main/ets/core/filter/HomeFilterEngine.ets',
+      'entry/src/main/ets/core/filter/HomeFilterProfileRules.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/home/HomeFeedLoadMoreRules.ets',
+      'entry/src/main/ets/feature/home/HomeSubChannelRules.ets',
+      'entry/src/main/ets/feature/home/HomeTabPage.ets',
+      'entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets',
+      'entry/src/main/ets/feature/home/HomeZonePinnedSheet.ets',
+      'entry/src/main/ets/feature/home/MorphVideoCard.ets',
+      'entry/src/main/ets/feature/live/LiveEmotePickerBar.ets',
+      'entry/src/main/ets/feature/mine/MineTabPage.ets',
+      'entry/src/main/ets/feature/settings/HomeFilterProfileSheet.ets',
+      'entry/src/main/ets/feature/settings/SettingsAppIconPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets',
+      'entry/src/main/ets/feature/settings/UpListWidgets.ets',
+      'entry/src/main/ets/feature/shell/ShellTopBar.ets'
     ];
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {

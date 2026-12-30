@@ -27,6 +27,9 @@ export struct UnifiedUpRowView {
   @Prop showAccountSync: boolean = false;
   @Prop showEditNote: boolean = false;
   @Prop editNoteBtnId: string = '';
+  @Prop showEditRule: boolean = false;
+  @Prop isEditingRule: boolean = false;
+  @Prop editRuleBtnId: string = '';
   @Prop actionLabel: string = '解除';
   @Prop accentAction: boolean = true;
   @Prop dangerAction: boolean = false;
@@ -36,6 +39,7 @@ export struct UnifiedUpRowView {
   checkAccountBlocked: (mid: number) => boolean = (_mid: number) => false;
   onOpenSpace: () => void = () => {};
   onEditNote: () => void = () => {};
+  onEditRule: () => void = () => {};
   onSyncAccount: () => void = () => {};
   onRemove: () => void = () => {};
 
@@ -219,6 +223,25 @@ export struct UnifiedUpRowView {
             })
         }
 
+        if (this.showEditRule) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.square_and_pencil'))
+              .fontSize(13.5)
+              .fontColor([this.isEditingRule ? this.pal.accent : this.pal.dim])
+          }
+          .id(this.editRuleBtnId !== '' ? this.editRuleBtnId : ('up_row_edit_' + this.primaryText))
+          .accessibilityText('编辑条目')
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.isEditingRule ? this.pal.accentSoft : this.pillBg())
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.onEditRule();
+          })
+        }
+
         Text(this.actionLabel)
           .id(this.removeBtnId !== '' ? this.removeBtnId : ('up_row_remove_' + this.primaryText))
           .fontSize(Tokens.fsCaption)
@@ -239,6 +262,7 @@ export struct UnifiedUpRowView {
     .id(this.rowId)
     .width('100%')
     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .backgroundColor(this.isEditingRule ? this.pal.accentSoft : Color.Transparent)
     .alignItems(VerticalAlign.Center)
   }
 }
@@ -253,8 +277,12 @@ export struct UnifiedRuleRowView {
   @Prop isRegex: boolean = false;
   @Prop badgeLabel: string = '';
   @Prop inSheet: boolean = false;
+  @Prop showEdit: boolean = false;
+  @Prop isEditing: boolean = false;
+  @Prop editBtnId: string = '';
   @Prop actionLabel: string = '移除';
   @Prop removeBtnId: string = '';
+  onEdit: () => void = () => {};
   onRemove: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -278,7 +306,8 @@ export struct UnifiedRuleRowView {
       Row({ space: 6 }) {
         Text(this.text)
           .fontSize(Tokens.fsBody)
-          .fontColor(this.pal.fg)
+          .fontWeight(this.isEditing ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.isEditing ? this.pal.accent : this.pal.fg)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ minWidth: 0 })
@@ -297,23 +326,53 @@ export struct UnifiedRuleRowView {
       .layoutWeight(1)
       .constraintSize({ minWidth: 0 })
       .alignItems(VerticalAlign.Center)
+      .clickEffect(this.showEdit ? { level: ClickEffectLevel.LIGHT, scale: 0.99 } : null)
+      .onClick(() => {
+        if (this.showEdit) {
+          this.onEdit();
+        }
+      })
 
-      Text(this.actionLabel)
-        .id(this.removeBtnId)
-        .fontSize(Tokens.fsCaption)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.pal.dim)
-        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(this.pillBg())
-        .flexShrink(0)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-        .onClick(() => {
-          this.onRemove();
-        })
+      Row({ space: 6 }) {
+        if (this.showEdit) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.square_and_pencil'))
+              .fontSize(13.5)
+              .fontColor([this.isEditing ? this.pal.accent : this.pal.dim])
+          }
+          .id(this.editBtnId !== '' ? this.editBtnId : ('rule_row_edit_' + this.text))
+          .accessibilityText('编辑规则')
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.isEditing ? this.pal.accentSoft : this.pillBg())
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.onEdit();
+          })
+        }
+
+        Text(this.actionLabel)
+          .id(this.removeBtnId)
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.pal.dim)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.pillBg())
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.onRemove();
+          })
+      }
+      .flexShrink(0)
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .backgroundColor(this.isEditing ? this.pal.accentSoft : Color.Transparent)
     .alignItems(VerticalAlign.Center)
   }
 }

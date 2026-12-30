@@ -11,6 +11,20 @@ import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { UpSpaceRouteParam } from '../../common/Types';
 import { COMMON_BILI_ZONES, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
+import {
+  HOME_FILTER_LIKE_RATE_OPTIONS,
+  HOME_FILTER_MAX_DUR_OPTIONS,
+  HOME_FILTER_MIN_DUR_OPTIONS,
+  HOME_FILTER_MIN_VIEW_OPTIONS,
+  HOME_FILTER_PUB_AGE_OPTIONS,
+  HomeFilterProfile,
+  HomeFilterThresholdOption,
+  ProfileRuleReplaceResult,
+  formatHomeFilterProfileStatsLine,
+  formatThresholdOptionLabel,
+  replaceRuleItemInProfileList,
+  resolveTierForThresholds
+} from '../../core/filter/HomeFilterProfileRules';
 import { countUniqueLocalBlockedUps } from '../../core/filter/LocalBlacklistHelper';
 import {
   AppSettings,
@@ -77,57 +91,19 @@ const TIER_OPTS: PickOption[] = [
   { id: 'strict', label: '严选', desc: '≥ 1 万播放 · ≥ 4% 赞率（只看高口碑精品）' }
 ];
 
-const MIN_VIEW_OPTS: PickOption[] = [
-  { id: '0', label: '不限' },
-  { id: '500', label: '≥ 500' },
-  { id: '1000', label: '≥ 1000' },
-  { id: '5000', label: '≥ 5000' },
-  { id: '10000', label: '≥ 1 万' },
-  { id: '50000', label: '≥ 5 万' }
-];
-
-const LIKE_RATE_OPTS: PickOption[] = [
-  { id: '0', label: '不限' },
-  { id: '1', label: '≥ 1%' },
-  { id: '2', label: '≥ 2%' },
-  { id: '3', label: '≥ 3%' },
-  { id: '5', label: '≥ 5%' },
-  { id: '8', label: '≥ 8%' }
-];
-
-const MIN_DUR_OPTS: PickOption[] = [
-  { id: '0', label: '不限' },
-  { id: '30', label: '≥ 30 秒' },
-  { id: '60', label: '≥ 1 分钟' },
-  { id: '180', label: '≥ 3 分钟' },
-  { id: '300', label: '≥ 5 分钟' },
-  { id: '600', label: '≥ 10 分钟' }
-];
-
-const MAX_DUR_OPTS: PickOption[] = [
-  { id: '0', label: '不限' },
-  { id: '300', label: '≤ 5 分钟' },
-  { id: '900', label: '≤ 15 分钟' },
-  { id: '1800', label: '≤ 30 分钟' },
-  { id: '3600', label: '≤ 1 小时' }
-];
-
-const PUB_AGE_OPTS: PickOption[] = [
-  { id: '0', label: '不限' },
-  { id: '1', label: '24 小时内' },
-  { id: '7', label: '7 天内' },
-  { id: '30', label: '30 天内' },
-  { id: '365', label: '1 年内' }
-];
-
-function findOpt(opts: PickOption[], id: string): string {
+function toThresholdPickOptions(opts: HomeFilterThresholdOption[]): PickOption[] {
+  const out: PickOption[] = [];
   for (let i = 0; i < opts.length; i++) {
-    if (opts[i].id === id) {
-      return opts[i].label;
-    }
+    out.push({ id: String(opts[i].value), label: opts[i].label });
   }
-  return '不限';
+  return out;
 }
+
+const MIN_VIEW_OPTS: PickOption[] = toThresholdPickOptions(HOME_FILTER_MIN_VIEW_OPTIONS);
+const LIKE_RATE_OPTS: PickOption[] = toThresholdPickOptions(HOME_FILTER_LIKE_RATE_OPTIONS);
+const MIN_DUR_OPTS: PickOption[] = toThresholdPickOptions(HOME_FILTER_MIN_DUR_OPTIONS);
+const MAX_DUR_OPTS: PickOption[] = toThresholdPickOptions(HOME_FILTER_MAX_DUR_OPTIONS);
+const PUB_AGE_OPTS: PickOption[] = toThresholdPickOptions(HOME_FILTER_PUB_AGE_OPTIONS);
 
 /**
  * 首页筛选二级页：总开关/严格模式/恢复默认 + 质量档位与 5 大阈值 + UP/标题/分区黑白名单 + 筛选方案管理。
@@ -165,6 +141,7 @@ export struct SettingsHomeFilterPage {
   @State private sheetSearchOpen: boolean = false;
   @State private sheetSearchQuery: string = '';
   @State private tagDraft: string = '';
+  @State private editingSheetRule: string = '';
   @State private profileSheetOpenSeq: number = 0;
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
@@ -250,6 +227,7 @@ export struct SettingsHomeFilterPage {
       this.sheetOpen = false;
       this.sheetSearchOpen = false;
       this.sheetSearchQuery = '';
+      this.editingSheetRule = '';
     });
     opts.preferType = SheetType.BOTTOM;
     opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
@@ -301,12 +279,85 @@ export struct SettingsHomeFilterPage {
   private openSheet(k: string): void {
     this.sheetKind = k;
     this.tagDraft = '';
+    this.editingSheetRule = '';
     this.sheetSearchOpen = false;
     this.sheetSearchQuery = '';
-    if (k === 'pickProfile' || k === 'newProfile') {
+    if (k === 'pickProfile' || k === 'newProfile' || k === 'editActiveProfile') {
       this.profileSheetOpenSeq += 1;
     }
     this.sheetOpen = true;
+  }
+
+  private beginEditSheetRule(original: string): void {
+    this.sheetSearchOpen = false;
+    this.sheetSearchQuery = '';
+    this.editingSheetRule = original;
+    this.tagDraft = original;
+    this.rebuildUnifiedRows();
+    Haptics.tap();
+  }
+
+  private cancelEditSheetRule(): void {
+    this.editingSheetRule = '';
+    this.tagDraft = '';
+    this.rebuildUnifiedRows();
+    Haptics.soft();
+  }
+
+  private commitEditSheetRule(): void {
+    if (this.editingSheetRule === '') {
+      return;
+    }
+    const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
+    let res: ProfileRuleReplaceResult;
+    if (this.sheetKind === 'onlyUps') {
+      res = replaceRuleItemInProfileList(next.onlyUps, this.editingSheetRule, this.tagDraft, true);
+      if (res.status === 'updated') {
+        next.onlyUps = res.next;
+      }
+    } else if (this.sheetKind === 'blockedKws') {
+      res = replaceRuleItemInProfileList(next.blockedKeywords, this.editingSheetRule, this.tagDraft, false);
+      if (res.status === 'updated') {
+        next.blockedKeywords = res.next;
+      }
+    } else if (this.sheetKind === 'onlyKws') {
+      res = replaceRuleItemInProfileList(next.onlyKeywords, this.editingSheetRule, this.tagDraft, false);
+      if (res.status === 'updated') {
+        next.onlyKeywords = res.next;
+      }
+    } else if (this.sheetKind === 'blockedZones') {
+      res = replaceRuleItemInProfileList(next.blockedZones, this.editingSheetRule, this.tagDraft, false);
+      if (res.status === 'updated') {
+        next.blockedZones = res.next;
+      }
+    } else if (this.sheetKind === 'onlyZones') {
+      res = replaceRuleItemInProfileList(next.onlyZones, this.editingSheetRule, this.tagDraft, false);
+      if (res.status === 'updated') {
+        next.onlyZones = res.next;
+      }
+    } else {
+      this.cancelEditSheetRule();
+      return;
+    }
+    if (res.status === 'empty') {
+      Haptics.error();
+      Toast.info('修改内容不能为空，若要删除请点「移除」');
+      return;
+    }
+    if (res.status === 'duplicate') {
+      Haptics.error();
+      Toast.info('修改后的条目与列表中已有规则重复');
+      return;
+    }
+    this.editingSheetRule = '';
+    this.tagDraft = '';
+    if (res.status === 'updated') {
+      this.commit(next);
+      Haptics.success();
+      Toast.ok('已更新规则并同步当前方案');
+    } else {
+      this.rebuildUnifiedRows();
+    }
   }
 
   private isUpListSheet(): boolean {
@@ -470,6 +521,10 @@ export struct SettingsHomeFilterPage {
   }
 
   private removeUpRow(row: UnifiedUpRowItem): void {
+    if (this.sheetKind === 'onlyUps' && this.editingSheetRule === row.rawValue) {
+      this.editingSheetRule = '';
+      this.tagDraft = '';
+    }
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
     if (this.sheetKind === 'whitelistUps') {
       const lowerTarget: string = row.name.trim().toLowerCase();
@@ -496,6 +551,10 @@ export struct SettingsHomeFilterPage {
   }
 
   private removeRuleByText(text: string): void {
+    if (this.editingSheetRule === text) {
+      this.editingSheetRule = '';
+      this.tagDraft = '';
+    }
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
     if (this.sheetKind === 'blockedKws') {
       next.blockedKeywords = next.blockedKeywords.filter((k: string) => k.trim() !== text);
@@ -541,16 +600,29 @@ export struct SettingsHomeFilterPage {
     return '仅看分区';
   }
 
-  private activeProfileLabel(): string {
+  private activeProfileItem(): HomeFilterProfile | null {
     if (this.filter.activeProfileId === '') {
-      return '未启用';
+      return null;
     }
     for (let i = 0; i < this.filter.savedProfiles.length; i++) {
       if (this.filter.savedProfiles[i].id === this.filter.activeProfileId) {
-        return this.filter.savedProfiles[i].name;
+        return this.filter.savedProfiles[i];
       }
     }
-    return '未启用';
+    return null;
+  }
+
+  private activeProfileLabel(): string {
+    const cur: HomeFilterProfile | null = this.activeProfileItem();
+    return cur !== null ? cur.name : '未启用';
+  }
+
+  private activeProfileStatsSummary(): string {
+    const cur: HomeFilterProfile | null = this.activeProfileItem();
+    if (cur === null) {
+      return '';
+    }
+    return formatHomeFilterProfileStatsLine(cur);
   }
 
   @Builder
@@ -573,7 +645,7 @@ export struct SettingsHomeFilterPage {
         onPick: (id: string) => {
           const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
           n.minViews = Number(id);
-          n.presetTier = 'custom';
+          n.presetTier = resolveTierForThresholds(n.minViews, n.minLikeRatePct);
           this.commit(n);
           this.sheetOpen = false;
         }
@@ -586,7 +658,7 @@ export struct SettingsHomeFilterPage {
         onPick: (id: string) => {
           const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
           n.minLikeRatePct = Number(id);
-          n.presetTier = 'custom';
+          n.presetTier = resolveTierForThresholds(n.minViews, n.minLikeRatePct);
           this.commit(n);
           this.sheetOpen = false;
         }
@@ -627,12 +699,18 @@ export struct SettingsHomeFilterPage {
           this.sheetOpen = false;
         }
       })
-    } else if (this.sheetKind === 'newProfile' || this.sheetKind === 'pickProfile') {
+    } else if (this.sheetKind === 'newProfile' || this.sheetKind === 'pickProfile' || this.sheetKind === 'editActiveProfile') {
       HomeFilterProfileSheet({
-        initialMode: this.sheetKind === 'newProfile' ? 'create' : 'pick',
+        initialMode: this.sheetKind === 'newProfile'
+          ? 'create'
+          : (this.sheetKind === 'editActiveProfile' ? 'edit' : 'pick'),
+        initialEditProfileId: this.sheetKind === 'editActiveProfile' ? this.filter.activeProfileId : '',
         openSeq: this.profileSheetOpenSeq,
         onCommitFilter: (next: HomeFilterConfig) => {
           this.commit(next, false);
+        },
+        onOpenUpSpace: (mid: number, name: string) => {
+          this.openUpSpaceFromSheet(mid, name);
         },
         onClose: () => {
           this.sheetOpen = false;
@@ -720,6 +798,63 @@ export struct SettingsHomeFilterPage {
             onQueryChange: (v: string) => { this.sheetSearchQuery = v; },
             onClear: () => { this.sheetSearchQuery = ''; }
           })
+        } else if (this.editingSheetRule !== '') {
+          Column({ space: 6 }) {
+            Row({ space: 6 }) {
+              Text('正在修改：' + this.editingSheetRule)
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.accent)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              Text('取消')
+                .id('home_filter_sheet_cancel_edit_btn')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.dim)
+                .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => { this.cancelEditSheetRule(); })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row({ space: 8 }) {
+              TextInput({ text: this.tagDraft, placeholder: this.listSheetInputPlaceholder() })
+                .id('home_filter_sheet_edit_input')
+                .layoutWeight(1)
+                .height(40)
+                .fontSize(Tokens.fsFoot)
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.isDark ? this.pal.surface3 : this.pal.surface)
+                .fontColor(this.pal.fg)
+                .placeholderColor(this.pal.dim2)
+                .padding({ left: 14, right: 14 })
+                .onChange((v: string) => { this.tagDraft = v; })
+                .onSubmit(() => { this.commitEditSheetRule(); })
+
+              Text('更新')
+                .id('home_filter_sheet_save_edit_btn')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.pal.accentInk)
+                .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.accent)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => { this.commitEditSheetRule(); })
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(10)
+          .borderRadius(Tokens.rLg)
+          .backgroundColor(this.pal.accentSoft)
+          .border({ width: 0.8, color: this.pal.accent })
         } else {
           Row({ space: 8 }) {
             TextInput({ text: this.tagDraft, placeholder: this.listSheetInputPlaceholder() })
@@ -833,15 +968,26 @@ export struct SettingsHomeFilterPage {
                         primaryText: row.primaryText,
                         secondaryText: row.secondaryText,
                         canOpenSpace: row.canOpenSpace,
+                        rowClickable: this.sheetKind === 'onlyUps' && !row.canOpenSpace,
                         inSheet: true,
                         loggedIn: false,
                         showAccountSync: false,
+                        showEditRule: this.sheetKind === 'onlyUps',
+                        isEditingRule: this.sheetKind === 'onlyUps' && this.editingSheetRule === row.rawValue,
+                        editRuleBtnId: 'home_filter_edit_' + row.stableKey,
                         actionLabel: '移出',
                         accentAction: false,
                         rowId: 'home_filter_up_row_' + row.stableKey,
                         removeBtnId: 'home_filter_remove_' + row.stableKey,
                         onOpenSpace: () => {
-                          this.openUpSpaceFromSheet(row.mid, row.name);
+                          if (row.canOpenSpace) {
+                            this.openUpSpaceFromSheet(row.mid, row.name);
+                          } else if (this.sheetKind === 'onlyUps') {
+                            this.beginEditSheetRule(row.rawValue);
+                          }
+                        },
+                        onEditRule: () => {
+                          this.beginEditSheetRule(row.rawValue);
                         },
                         onRemove: () => {
                           this.removeUpRow(row);
@@ -889,8 +1035,14 @@ export struct SettingsHomeFilterPage {
                         text: row.text,
                         isRegex: row.isRegex,
                         inSheet: true,
+                        showEdit: true,
+                        isEditing: this.editingSheetRule === row.text,
+                        editBtnId: 'home_filter_rule_edit_' + row.text,
                         actionLabel: '移除',
                         removeBtnId: 'home_filter_rule_remove_' + row.text,
+                        onEdit: () => {
+                          this.beginEditSheetRule(row.text);
+                        },
                         onRemove: () => {
                           this.removeRuleByText(row.text);
                         }
@@ -1039,7 +1191,7 @@ export struct SettingsHomeFilterPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.play_circle'),
                 title: '最少播放数',
-                valueText: findOpt(MIN_VIEW_OPTS, String(this.filter.minViews)),
+                valueText: formatThresholdOptionLabel(HOME_FILTER_MIN_VIEW_OPTIONS, this.filter.minViews, '\u2265 ', ''),
                 disabled: !this.filter.enabled,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_quality', 200),
@@ -1049,7 +1201,7 @@ export struct SettingsHomeFilterPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.hand_thumbsup'),
                 title: '赞率下限',
-                valueText: findOpt(LIKE_RATE_OPTS, String(this.filter.minLikeRatePct)),
+                valueText: formatThresholdOptionLabel(HOME_FILTER_LIKE_RATE_OPTIONS, this.filter.minLikeRatePct, '\u2265 ', '%'),
                 disabled: !this.filter.enabled,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_quality', 200),
@@ -1059,7 +1211,7 @@ export struct SettingsHomeFilterPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.timer'),
                 title: '最短时长',
-                valueText: findOpt(MIN_DUR_OPTS, String(this.filter.minDurationSec)),
+                valueText: formatThresholdOptionLabel(HOME_FILTER_MIN_DUR_OPTIONS, this.filter.minDurationSec, '\u2265 ', ' 秒'),
                 disabled: !this.filter.enabled,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_quality', 200),
@@ -1069,7 +1221,7 @@ export struct SettingsHomeFilterPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.hourglass'),
                 title: '最长时长',
-                valueText: findOpt(MAX_DUR_OPTS, String(this.filter.maxDurationSec)),
+                valueText: formatThresholdOptionLabel(HOME_FILTER_MAX_DUR_OPTIONS, this.filter.maxDurationSec, '\u2264 ', ' 秒'),
                 disabled: !this.filter.enabled,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_quality', 200),
@@ -1079,7 +1231,7 @@ export struct SettingsHomeFilterPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.calendar'),
                 title: '发布时间窗',
-                valueText: findOpt(PUB_AGE_OPTS, String(this.filter.maxPubAgeDays)),
+                valueText: formatThresholdOptionLabel(HOME_FILTER_PUB_AGE_OPTIONS, this.filter.maxPubAgeDays, '', ' 天内'),
                 disabled: !this.filter.enabled,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_quality', 200),
@@ -1379,7 +1531,7 @@ export struct SettingsHomeFilterPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.bookmark'),
                 title: '启用方案',
-                subtitle: '支持一键切换、编辑方案规则与管理已保存方案',
+                subtitle: '支持一键切换、编辑方案规则、复制副本与管理已保存方案',
                 valueText: this.activeProfileLabel(),
                 showNewBadge: isSettingNewBadgeActive('home_filter_profiles', AppCtx.appVersion()),
                 newBadgeId: 'settings_new_badge_home_filter_profiles',
@@ -1388,6 +1540,19 @@ export struct SettingsHomeFilterPage {
                 onTap: () => { this.openSheet('pickProfile'); }
               })
               .id('home_filter_pick_profile_row')
+              if (this.activeProfileItem() !== null) {
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.square_and_pencil'),
+                  title: '编辑当前方案',
+                  subtitle: this.activeProfileStatsSummary(),
+                  valueText: '改名 / 规则 / 阈值',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_profile', 940),
+                  onTap: () => { this.openSheet('editActiveProfile'); }
+                })
+                .id('home_filter_edit_active_profile_row')
+              }
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.plus_bookmark'),

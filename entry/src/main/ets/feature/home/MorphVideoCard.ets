@@ -20,7 +20,12 @@ import { shouldUseLightweightFeedCardShadow } from '../../common/FreeWindowPolic
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { LaunchCoverChoreoCoordinator } from '../../common/LaunchCoverChoreoCoordinator';
-import { shouldRunMorphPositionAnim } from '../../common/HomeRefreshPolicy';
+import {
+  resolveAppendEnterDistVp,
+  resolveKeepOldMorphDelayRank,
+  shouldKeepMorphVisualOverride,
+  shouldRunMorphPositionAnim
+} from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
@@ -87,7 +92,8 @@ export struct MorphVideoCard {
   @Consume('homeFeedWidth') feedWidthVp: number;
   @Consume('homeWinWidth') feedWinWidthVp: number;
   @Consume('homeMorphActive') morphActive: boolean;
-  @Consume('homeMorphArmed') morphArmed: boolean;
+  @Consume('homeMorphArmed') @Watch('onMorphArmedChange') morphArmed: boolean;
+  @Consume('homeMorphUniform') morphUniform: boolean;
   @Consume('homeMorphAnchor') morphAnchorIdx: number;
   @Consume('homeListEntered') listEntered: boolean;
   @Consume('homeBloomSession') bloomSession: number;
@@ -211,9 +217,21 @@ export struct MorphVideoCard {
     this.cachedViewCount = null;
   }
 
+  private onMorphArmedChange(): void {
+    if (!this.morphArmed) {
+      if (this.reuseMorphClearTimer >= 0) {
+        clearTimeout(this.reuseMorphClearTimer);
+        this.reuseMorphClearTimer = -1;
+      }
+      if (this.reuseMorphSuppressed) {
+        this.reuseMorphSuppressed = false;
+      }
+    }
+  }
+
   private armAppendEnterIfNeeded(): void {
     const order: number = this.lookupAppendOrder(this.item.id);
-    if (order >= 0 && order < 12 && !HomeRcmdCache.isUserScrolling() &&
+    if (order >= 0 && order < Motion.BLOOM_MAX_ITEMS && !HomeRcmdCache.isUserScrolling() &&
       Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !Motion.isEnterSuppressed()) {
       this.appendOrder = order;
       this.appendRevealed = false;
@@ -282,12 +300,14 @@ export struct MorphVideoCard {
     this.clearPlanCaches();
     // 仅在切列变形/重排动画期抑制复用节点的首帧位移动画；常规滚动期 morphArmed 本身为 false，
     // 绝不无谓置位 @State reuseMorphSuppressed 并挂 48ms 定时器触发全卡二次重绘。
+    // 纵向推挤/删卡补位（morphUniform=true）下复用新卡应全程保持贴位直至本轮 morphArmed 结束（带 960ms 兜底），避免 48ms 后误参与位移动画。
     if (this.morphArmed || this.morphActive) {
       this.reuseMorphSuppressed = true;
+      const clearDelayMs: number = this.morphUniform ? 960 : 48;
       this.reuseMorphClearTimer = setTimeout(() => {
         this.reuseMorphClearTimer = -1;
         this.reuseMorphSuppressed = false;
-      }, 48);
+      }, clearDelayMs);
     } else if (this.reuseMorphSuppressed) {
       this.reuseMorphSuppressed = false;
     }
@@ -386,7 +406,7 @@ export struct MorphVideoCard {
         this.coverVisible = readyNow;
       }
     }
-    if (this.layoutMode === 'large' || this.morphActive) {
+    if (this.layoutMode === 'large' || shouldKeepMorphVisualOverride(this.morphActive, this.morphUniform)) {
       const remoteFace: string = this.item.ownerFace;
       if (remoteFace !== this.boundFaceRemote || (initial && this.latchedFaceSrc === '')) {
         this.boundFaceRemote = remoteFace;
@@ -683,7 +703,7 @@ export struct MorphVideoCard {
 
   private cardShellBg(): ResourceColor {
     const box: HomeFeedCardBoxLayout = this.homeCardBox();
-    if (this.morphActive) {
+    if (shouldKeepMorphVisualOverride(this.morphActive, this.morphUniform)) {
       return this.pal.surface;
     }
     if (!box.showCardChrome) {
@@ -778,7 +798,8 @@ export struct MorphVideoCard {
     if (!shouldRunMorphPositionAnim(this.morphArmed, this.reuseMorphSuppressed)) {
       return null;
     }
-    return Motion.layoutMorphAnim(this.visibleRank(), this.motionMode, this.animationSpeed);
+    const rank: number = resolveKeepOldMorphDelayRank(this.morphUniform, this.visibleRank());
+    return Motion.layoutMorphAnim(rank, this.motionMode, this.animationSpeed);
   }
 
   private enableBloom(): boolean {
@@ -812,7 +833,8 @@ export struct MorphVideoCard {
 
   private enterAnimDistVp(): number {
     if (this.appendOrder >= 0) {
-      return this.appendOrder * 84;
+      const rect: CardRect = this.currentRect();
+      return resolveAppendEnterDistVp(this.appendOrder, rect.cols, rect.h + rect.gapY);
     }
     return this.bloomDistVp();
   }
@@ -1381,8 +1403,8 @@ export struct MorphVideoCard {
 
         // 2. 常驻文案与操作区（随布局在封面下方与封面右侧之间优雅滑行贴位）
         Row() {
-          // 大封面专属 UP 主圆形头像（非大封面且非变形期不挂载，彻底消除双列/三列/长条下大量不可见头像的无效下载与解码）
-          if (this.item.ownerFace !== '' && (this.layoutMode === 'large' || this.morphActive)) {
+          // 大封面专属 UP 主圆形头像（非大封面且非四态切列变形期不挂载，彻底消除双列/三列/长条下大量不可见头像的无效下载与解码）
+          if (this.item.ownerFace !== '' && (this.layoutMode === 'large' || shouldKeepMorphVisualOverride(this.morphActive, this.morphUniform))) {
             Image(this.resolvedOwnerFaceSrc())
               .width(this.layoutMode === 'large' ? 34 : 0)
               .height(this.layoutMode === 'large' ? 34 : 0)

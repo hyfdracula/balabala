@@ -15,7 +15,10 @@ import {
   createHiddenRefreshContent,
   disposeHiddenRefreshContent
 } from '../../common/FloatingRefreshIndicator';
-import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
+import {
+  PULL_REFRESH_TRIGGER_OFFSET_VP,
+  shouldSuppressDuplicateOnRefreshing
+} from '../../common/PullRefreshIndicatorPolicy';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
   TABLET_NAV_MODE_BOTTOM,
@@ -203,6 +206,7 @@ export struct MineTabPage {
   private scroller: Scroller = new Scroller();
   private pullRefreshCtrl: FloatingRefreshController = new FloatingRefreshController();
   private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
+  private refreshInFlight: boolean = false;
   private enterTimer: number = -1;
   private deferredInitTimer: number = -1;
   private visibilityHydrationTimer: number = -1;
@@ -945,6 +949,7 @@ export struct MineTabPage {
     }
     const seq: number = ++this.reloadSeq;
     this.refreshing = true;
+    this.refreshInFlight = true;
     this.pendingAssetsReload = false;
     this.pendingHistoryReload = false;
     this.pendingBangumiReload = false;
@@ -962,6 +967,7 @@ export struct MineTabPage {
       this.todayCoinExp = 0;
       this.syncTopBarState();
       this.refreshing = false;
+      this.refreshInFlight = false;
       return;
     }
     const res: ProfileFetchResult = await BiliAuthApi.fetchProfileWithStatus();
@@ -1087,6 +1093,7 @@ export struct MineTabPage {
     }
     this.syncTopBarState();
     this.refreshing = false;
+    this.refreshInFlight = false;
   }
 
   private openVideo(item: VideoCardItem): void {
@@ -2758,6 +2765,9 @@ export struct MineTabPage {
         this.pullRefreshCtrl.notifyState(state);
       })
       .onRefreshing(() => {
+        if (shouldSuppressDuplicateOnRefreshing(this.refreshInFlight, false)) {
+          return;
+        }
         Haptics.soft();
         this.scrolled = false;
         setShellTabScrolled('2', false);

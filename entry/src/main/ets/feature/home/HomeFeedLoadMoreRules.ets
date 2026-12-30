@@ -10,6 +10,7 @@
 export const HOME_LOAD_MORE_MAX_AUTO_ADVANCE_PAGES: number = 3;
 export const HOME_LOAD_MORE_ERROR_COOLDOWN_MS: number = 1500;
 export const HOME_LOAD_MORE_FRAME_MIN_OFFSET_VP: number = 2;
+export const HOME_POOL_LOAD_MORE_BURST_GUARD_MS: number = 420;
 
 export interface RcmdLoopDecisionInput {
   round: number;
@@ -124,6 +125,27 @@ export function isLoadMoreAutoCooldownActive(
     return false;
   }
   return nowMs < cooldownUntilMs;
+}
+
+/**
+ * 推荐流同步命中本地预缓存池加载更多后的同帧防连发门控（#834）：
+ * - 命中 `HomeRcmdCache` 池时同步追加并返回，未置位 `loadingMore`，且 `scrollContentH` 需等下一帧 `onSizeChange` 才更新；
+ * - 防止 `onScrollFrameBegin`、`onDidScroll` 与 `onScrollEdge(Edge.Bottom)` 在数毫秒内连续二次掏空预缓存池。
+ */
+export function isPoolLoadMoreBurstGuarded(
+  nowMs: number,
+  lastPoolAppendAtMs: number,
+  isManual: boolean,
+  guardMs: number = HOME_POOL_LOAD_MORE_BURST_GUARD_MS
+): boolean {
+  if (isManual) {
+    return false;
+  }
+  if (!Number.isFinite(nowMs) || !Number.isFinite(lastPoolAppendAtMs) || lastPoolAppendAtMs <= 0) {
+    return false;
+  }
+  const safeGuard: number = Number.isFinite(guardMs) && guardMs > 0 ? guardMs : HOME_POOL_LOAD_MORE_BURST_GUARD_MS;
+  return nowMs >= lastPoolAppendAtMs && (nowMs - lastPoolAppendAtMs) < safeGuard;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { resolvePagePad } from '../../common/Adaptive';
+import { columnsTemplateOf, resolvePagePad } from '../../common/Adaptive';
 import { FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -45,7 +45,6 @@ struct ZoneGridTile {
   @Prop pinnedToZone: boolean = false;
   @Prop inPinnedSection: boolean = false;
   @Prop editMode: string = EDIT_MODE_NONE;
-  @Prop tileWidthPct: string = '25%';
   @Prop tileTestId: string = '';
   onTap: () => void = () => {};
   onLongPressPin: () => void = () => {};
@@ -147,7 +146,7 @@ struct ZoneGridTile {
         .textAlign(TextAlign.Center)
     }
     .id(this.tileTestId)
-    .width(this.tileWidthPct)
+    .width('100%')
     .padding({ top: 10, bottom: 10, left: 4, right: 4 })
     .alignItems(HorizontalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
@@ -393,14 +392,14 @@ export struct HomeZoneDirectoryView {
     return this.editMode === EDIT_MODE_ZONE_PIN;
   }
 
-  private tileWidthPercent(): string {
+  private zoneGridCols(): number {
     if (this.winWidthVp >= 840) {
-      return '16.66%';
+      return 6;
     }
     if (this.winWidthVp >= 600) {
-      return '20%';
+      return 5;
     }
-    return '25%';
+    return 4;
   }
 
   private togglePinToTopBar(tabId: HomeTabId): void {
@@ -554,26 +553,34 @@ export struct HomeZoneDirectoryView {
             .alignItems(VerticalAlign.Center)
 
             if (this.pinnedZones().length > 0) {
-              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+              Grid() {
                 ForEach(this.pinnedZones(), (tabId: HomeTabId) => {
-                  ZoneGridTile({
-                    tabId: tabId,
-                    label: homeTabLabel(tabId),
-                    pinnedToTopBar: this.enabledTabs().indexOf(tabId) >= 0,
-                    pinnedToZone: true,
-                    inPinnedSection: true,
-                    editMode: this.editMode,
-                    tileWidthPct: this.tileWidthPercent(),
-                    tileTestId: 'home_zone_pinned_tile_' + tabId,
-                    onTap: () => {
-                      this.handleEntryTap(tabId);
-                    },
-                    onLongPressPin: () => {
-                      this.togglePinToZone(tabId);
-                    }
-                  })
+                  GridItem() {
+                    ZoneGridTile({
+                      tabId: tabId,
+                      label: homeTabLabel(tabId),
+                      pinnedToTopBar: this.enabledTabs().indexOf(tabId) >= 0,
+                      pinnedToZone: true,
+                      inPinnedSection: true,
+                      editMode: this.editMode,
+                      tileTestId: 'home_zone_pinned_tile_' + tabId,
+                      onTap: () => {
+                        this.handleEntryTap(tabId);
+                      },
+                      onLongPressPin: () => {
+                        this.togglePinToZone(tabId);
+                      }
+                    })
+                  }
+                  .align(Alignment.TopStart)
                 }, (tabId: HomeTabId) => 'hz_pin_' + tabId)
               }
+              .columnsTemplate(columnsTemplateOf(this.zoneGridCols()))
+              .columnsGap(0)
+              .rowsGap(0)
+              .enableScrollInteraction(false)
+              .scrollBar(BarState.Off)
+              .clip(false)
               .width('100%')
             } else {
               Row({ space: 8 }) {
@@ -745,26 +752,34 @@ export struct HomeZoneDirectoryView {
             .width('100%')
             .padding({ left: 4, right: 4 })
 
-            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+            Grid() {
               ForEach(ZONE_PGC_TILES, (spec: ZonePgcTileSpec) => {
-                ZoneGridTile({
-                  tabId: spec.tabId,
-                  label: spec.label,
-                  pinnedToTopBar: this.enabledTabs().indexOf(spec.tabId) >= 0,
-                  pinnedToZone: this.pinnedZones().indexOf(spec.tabId) >= 0,
-                  inPinnedSection: false,
-                  editMode: this.editMode,
-                  tileWidthPct: this.tileWidthPercent(),
-                  tileTestId: 'home_zone_pgc_tile_' + String(spec.seasonType),
-                  onTap: () => {
-                    this.handleEntryTap(spec.tabId, 0, spec.seasonType);
-                  },
-                  onLongPressPin: () => {
-                    this.togglePinToZone(spec.tabId);
-                  }
-                })
+                GridItem() {
+                  ZoneGridTile({
+                    tabId: spec.tabId,
+                    label: spec.label,
+                    pinnedToTopBar: this.enabledTabs().indexOf(spec.tabId) >= 0,
+                    pinnedToZone: this.pinnedZones().indexOf(spec.tabId) >= 0,
+                    inPinnedSection: false,
+                    editMode: this.editMode,
+                    tileTestId: 'home_zone_pgc_tile_' + String(spec.seasonType),
+                    onTap: () => {
+                      this.handleEntryTap(spec.tabId, 0, spec.seasonType);
+                    },
+                    onLongPressPin: () => {
+                      this.togglePinToZone(spec.tabId);
+                    }
+                  })
+                }
+                .align(Alignment.TopStart)
               }, (spec: ZonePgcTileSpec) => 'hz_pgc_' + String(spec.seasonType))
             }
+            .columnsTemplate(columnsTemplateOf(this.zoneGridCols()))
+            .columnsGap(0)
+            .rowsGap(0)
+            .enableScrollInteraction(false)
+            .scrollBar(BarState.Off)
+            .clip(false)
             .width('100%')
           }
           .width('100%')
@@ -788,26 +803,34 @@ export struct HomeZoneDirectoryView {
             .width('100%')
             .padding({ left: 4, right: 4 })
 
-            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+            Grid() {
               ForEach(OFFICIAL_ZONE_CATALOG, (entry: OfficialZoneEntry) => {
-                ZoneGridTile({
-                  tabId: entry.id,
-                  label: entry.label,
-                  pinnedToTopBar: this.enabledTabs().indexOf(entry.id) >= 0,
-                  pinnedToZone: this.pinnedZones().indexOf(entry.id) >= 0,
-                  inPinnedSection: false,
-                  editMode: this.editMode,
-                  tileWidthPct: this.tileWidthPercent(),
-                  tileTestId: 'home_zone_tile_' + String(entry.tid),
-                  onTap: () => {
-                    this.handleEntryTap(entry.id, entry.tid, 0);
-                  },
-                  onLongPressPin: () => {
-                    this.togglePinToZone(entry.id);
-                  }
-                })
+                GridItem() {
+                  ZoneGridTile({
+                    tabId: entry.id,
+                    label: entry.label,
+                    pinnedToTopBar: this.enabledTabs().indexOf(entry.id) >= 0,
+                    pinnedToZone: this.pinnedZones().indexOf(entry.id) >= 0,
+                    inPinnedSection: false,
+                    editMode: this.editMode,
+                    tileTestId: 'home_zone_tile_' + String(entry.tid),
+                    onTap: () => {
+                      this.handleEntryTap(entry.id, entry.tid, 0);
+                    },
+                    onLongPressPin: () => {
+                      this.togglePinToZone(entry.id);
+                    }
+                  })
+                }
+                .align(Alignment.TopStart)
               }, (entry: OfficialZoneEntry) => 'hz_vid_' + String(entry.tid))
             }
+            .columnsTemplate(columnsTemplateOf(this.zoneGridCols()))
+            .columnsGap(0)
+            .rowsGap(0)
+            .enableScrollInteraction(false)
+            .scrollBar(BarState.Off)
+            .clip(false)
             .width('100%')
           }
           .width('100%')

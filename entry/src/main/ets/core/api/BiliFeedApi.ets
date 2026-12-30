@@ -93,6 +93,11 @@ import {
   resolveWebRcmdFreshType
 } from '../../feature/home/HomeRcmdQualityRules';
 import {
+  LiveAreaGroup,
+  LiveAreaGroupsResult,
+  parseLiveAreaGroups
+} from '../../feature/home/HomeSubChannelRules';
+import {
   resolveBiliUserSearchKeyword,
   sortSearchUpsByKeyword
 } from '../../feature/search/SearchFeaturedUpRules';
@@ -472,6 +477,7 @@ export class BiliFeedApi {
   private static inflightPubdateAids: Set<number> = new Set<number>();
   private static missPubdateAt: Map<number, number> = new Map<number, number>();
   private static batchPubdateBackoffUntil: number = 0;
+  private static liveAreaGroupsCache: LiveAreaGroup[] = [];
 
   /** 账号身份指纹（用于隔离近期推荐去重记录，与 HomeRcmdCache 保持一致） */
   static currentAuthIdentity(): string {
@@ -3033,14 +3039,45 @@ export class BiliFeedApi {
     return out;
   }
 
-  /** 直播分区筛选列表（使用无 -352 风控的签名 App 接口 /room/v3/Area/getRoomList） */
-  static async fetchLiveByArea(parentAreaId: number, page: number = 1, pageSize: number = 24): Promise<FeedResult> {
-    const areaId: number = parentAreaId > 0 ? parentAreaId : 0;
+  /**
+   * 官方直播分区目录（用于自定义添加特定游戏等子分区）：
+   * - 接口 /room/v1/Area/getList?need_web_subset=1 为公开 Web 配置接口，返回全部父分区及其子分区列表；
+   * - 结果缓存在内存中，打开分区管理面板时免重复请求，空结果/失败不写入缓存便于重试。
+   */
+  static async fetchLiveAreaGroups(forceRefresh: boolean = false): Promise<LiveAreaGroupsResult> {
+    if (!forceRefresh && BiliFeedApi.liveAreaGroupsCache.length > 0) {
+      return { groups: BiliFeedApi.liveAreaGroupsCache, error: '' };
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_LIVE_BASE + '/room/v1/Area/getList',
+      { 'need_web_subset': '1' },
+      { 'referer': 'https://live.bilibili.com/' }
+    );
+    if (!res.ok || res.raw === null) {
+      return { groups: [], error: res.message !== '' ? res.message : '加载直播分区目录失败' };
+    }
+    const groups: LiveAreaGroup[] = parseLiveAreaGroups(res.raw['data']);
+    if (groups.length === 0) {
+      return { groups: [], error: '未获取到直播分区目录' };
+    }
+    BiliFeedApi.liveAreaGroupsCache = groups;
+    return { groups: groups, error: '' };
+  }
+
+  /** 直播分区筛选列表（使用无 -352 风控的签名 App 接口 /room/v3/Area/getRoomList；areaId > 0 时精确筛选特定子分区） */
+  static async fetchLiveByArea(
+    parentAreaId: number,
+    page: number = 1,
+    pageSize: number = 24,
+    areaId: number = 0
+  ): Promise<FeedResult> {
+    const parentId: number = parentAreaId > 0 ? Math.floor(parentAreaId) : 0;
+    const childId: number = Number.isFinite(areaId) && areaId > 0 ? Math.floor(areaId) : 0;
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_LIVE_BASE + '/room/v3/Area/getRoomList',
       signLiveAppParams({
-        'parent_area_id': String(areaId),
-        'area_id': '0',
+        'parent_area_id': String(parentId),
+        'area_id': String(childId),
         'cate_id': '0',
         'page': String(page),
         'page_size': String(pageSize),
@@ -3072,7 +3109,7 @@ export class BiliFeedApi {
       const watched: Record<string, Object> | null = asObj(obj['watched_show']);
       const rawCover: string = asStr(obj['cover'] ?? obj['user_cover'] ?? obj['system_cover']);
       out.push({
-        id: 'live_a_' + areaId + '_' + roomId,
+        id: 'live_a_' + parentId + (childId > 0 ? ('_' + childId) : '') + '_' + roomId,
         bvid: '',
         aid: roomId,
         cid: roomId,

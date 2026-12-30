@@ -490,6 +490,7 @@ export function extractSafePrefsMap(cfgObj: Object, defaultCfgObj?: Object): Rec
   const listSummaryKeys: string[] = [
     'homeTabs',
     'homeZonePinned',
+    'liveAreaOrder',
     'infoPanelTabs',
     'mineShortcuts',
     'mineModules',

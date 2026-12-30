@@ -1,6 +1,6 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { columnsTemplateOf, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import {
   AppIconCatalog,
   CURATED_ICON_PRESETS,
@@ -747,55 +747,64 @@ export struct SettingsAppIconPage {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+        Grid() {
           ForEach(ICON_BGS, (bg: IconBgSpec) => {
-            Column({ space: 5 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                Row()
-                  .width(38)
-                  .height(38)
-                  .borderRadius(19)
-                  .linearGradient({
-                    angle: 135,
-                    colors: [[bg.swatchTop, 0.0], [bg.swatchBottom, 1.0]]
-                  })
-                  .border({
-                    width: bg.isLightBg ? 0.8 : 0.5,
-                    color: bg.isLightBg
-                      ? (this.themeDark ? '#45FFFFFF' : '#300F172A')
-                      : '#1F000000'
-                  })
-                if (this.draftBg === bg.id) {
-                  SymbolGlyph($r('sys.symbol.checkmark'))
-                    .fontSize(16)
-                    .fontColor([bg.isLightBg ? '#FB7299' : '#FFFFFF'])
+            GridItem() {
+              Column({ space: 5 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  Row()
+                    .width(38)
+                    .height(38)
+                    .borderRadius(19)
+                    .linearGradient({
+                      angle: 135,
+                      colors: [[bg.swatchTop, 0.0], [bg.swatchBottom, 1.0]]
+                    })
+                    .border({
+                      width: bg.isLightBg ? 0.8 : 0.5,
+                      color: bg.isLightBg
+                        ? (this.themeDark ? '#45FFFFFF' : '#300F172A')
+                        : '#1F000000'
+                    })
+                  if (this.draftBg === bg.id) {
+                    SymbolGlyph($r('sys.symbol.checkmark'))
+                      .fontSize(16)
+                      .fontColor([bg.isLightBg ? '#FB7299' : '#FFFFFF'])
+                  }
                 }
-              }
-              .width(46)
-              .height(46)
-              .borderRadius(23)
-              .border({
-                width: this.draftBg === bg.id ? 2 : 0,
-                color: this.draftBg === bg.id ? Tokens.accent : Color.Transparent
-              })
+                .width(46)
+                .height(46)
+                .borderRadius(23)
+                .border({
+                  width: this.draftBg === bg.id ? 2 : 0,
+                  color: this.draftBg === bg.id ? Tokens.accent : Color.Transparent
+                })
 
-              Text(bg.name)
-                .fontSize(11)
-                .fontWeight(this.draftBg === bg.id ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(this.draftBg === bg.id ? Tokens.accent : Tokens.dim)
-                .maxLines(1)
+                Text(bg.name)
+                  .fontSize(11)
+                  .fontWeight(this.draftBg === bg.id ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.draftBg === bg.id ? Tokens.accent : Tokens.dim)
+                  .maxLines(1)
+              }
+              .width('100%')
+              .id('app_icon_bg_' + bg.id)
+              .padding({ top: 4, bottom: 8 })
+              .alignItems(HorizontalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                this.draftBg = bg.id;
+              })
             }
-            .width('20%')
-            .id('app_icon_bg_' + bg.id)
-            .padding({ top: 4, bottom: 8 })
-            .alignItems(HorizontalAlign.Center)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-            .onClick(() => {
-              Haptics.tick();
-              this.draftBg = bg.id;
-            })
+            .align(Alignment.TopStart)
           }, (bg: IconBgSpec) => 'bg_' + bg.id + '_' + (this.draftBg === bg.id ? '1' : '0'))
         }
+        .columnsTemplate(columnsTemplateOf(5))
+        .columnsGap(0)
+        .rowsGap(0)
+        .enableScrollInteraction(false)
+        .scrollBar(BarState.Off)
+        .clip(false)
         .width('100%')
 
         Text(this.switching

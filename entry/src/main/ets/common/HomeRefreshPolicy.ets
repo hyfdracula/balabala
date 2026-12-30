@@ -54,6 +54,83 @@ export function shouldAnimateKeepOldMerge(
 }
 
 /**
+ * 计算首页顶屏（scrollY = 0）真实可见区域内的网格卡片上界下标（不含上下 overscan 缓冲带）：
+ * - 专供 `applyKeepOldRcmdRefresh` 判定合并刷新后首屏内是否仍有旧卡留存；
+ * - 彻底消除高刷大缓冲带（overscanBottom = 1080~1235vp）把屏外旧卡误判为首屏留存、
+ *   进而误触发 920ms 全局 morph 导致旧 Row 0 卡片跨整屏下坠覆盖新卡的缺陷（#834）。
+ */
+export function computeVisibleFirstScreenEndIndex(
+  visibleGridH: number,
+  gridLen: number,
+  cols: number,
+  cardH: number,
+  gapY: number,
+  dividerAfterCount: number = 0
+): number {
+  const safeLen: number = Math.max(0, Math.floor(gridLen));
+  if (safeLen <= 0) {
+    return 0;
+  }
+  const safeCols: number = Math.max(1, Math.floor(cols));
+  const safeGapY: number = Number.isFinite(gapY) && gapY > 0 ? gapY : 0;
+  const rowStep: number = Math.max(60, (Number.isFinite(cardH) && cardH > 0 ? cardH : 160) + safeGapY);
+  const safeH: number = (Number.isFinite(visibleGridH) && visibleGridH > 0) ? visibleGridH : 640;
+  const effSplit: number = (dividerAfterCount > 0 && dividerAfterCount < safeLen)
+    ? Math.floor(dividerAfterCount)
+    : 0;
+  if (effSplit <= 0) {
+    const visibleRows: number = Math.max(1, Math.ceil(safeH / rowStep));
+    return Math.min(safeLen, visibleRows * safeCols);
+  }
+  const topRows: number = Math.ceil(effSplit / safeCols);
+  const bottomStartY: number = Math.max(0, topRows * rowStep - safeGapY) + HOME_REFRESH_DIVIDER_HEIGHT_VP;
+  if (safeH <= bottomStartY) {
+    const visibleRows: number = Math.max(1, Math.ceil(safeH / rowStep));
+    return Math.min(effSplit, visibleRows * safeCols);
+  }
+  const extraRows: number = Math.max(1, Math.ceil((safeH - bottomStartY) / rowStep));
+  return Math.min(safeLen, effSplit + extraRows * safeCols);
+}
+
+export { shouldSuppressDuplicateOnRefreshing } from './PullRefreshIndicatorPolicy';
+
+/**
+ * 判定当前 morph 窗口是否应保留四态切列专属的临时视觉覆写（不透明底色切换 + 大封面头像预挂）：
+ * - 仅在四态切列变形（`morphUniform === false`）期间启用；
+ * - 保留上次推荐局部推挤与删卡补位（`morphUniform === true`）严禁闪烁卡片底色或挂载隐藏头像。
+ */
+export function shouldKeepMorphVisualOverride(morphActive: boolean, morphUniform: boolean): boolean {
+  return morphActive && !morphUniform;
+}
+
+/**
+ * 解析卡片位移动画的错峰顺位：
+ * - 四态切列（`morphUniform === false`）保留按可视区顺位的灵动波浪错峰；
+ * - 纵向整块推挤/删卡补位（`morphUniform === true`）统一归零延迟，让全部留存旧卡与隔断条同帧同步平移，
+ *   消除顶行旧卡滞后 88~220ms 滞留新卡上方及行间追尾重叠的问题（#834）。
+ */
+export function resolveKeepOldMorphDelayRank(morphUniform: boolean, visibleRank: number): number {
+  if (morphUniform) {
+    return 0;
+  }
+  return Number.isFinite(visibleRank) && visibleRank > 0 ? Math.floor(visibleRank) : 0;
+}
+
+/**
+ * 将刷新/增量插入卡片的序号换算为按行对齐的空间波纹距离（vp）：
+ * - 同一行左右/多列卡片共享一致入场延时，消除双列/三列刷新时左卡先出、右卡滞后跳变的非对称观感（#834）。
+ */
+export function resolveAppendEnterDistVp(appendOrder: number, cols: number, rowStepVp: number): number {
+  if (!Number.isFinite(appendOrder) || appendOrder <= 0) {
+    return 0;
+  }
+  const safeCols: number = Number.isFinite(cols) && cols >= 1 ? Math.floor(cols) : 2;
+  const safeStep: number = Number.isFinite(rowStepVp) && rowStepVp > 40 ? Math.min(180, Math.round(rowStepVp)) : 140;
+  const rowIdx: number = Math.floor(Math.floor(appendOrder) / safeCols);
+  return rowIdx * safeStep;
+}
+
+/**
  * 判断 `MorphVideoCard` 当前帧是否允许执行一镜到底坐标/尺寸隐式动画：
  * - 从 `@Reusable` 复用池重新绑定新条目后的首帧（`reuseMorphSuppressed === true`）必须强制返回 false，
  *   让 `.position()` / `.width()` / `.height()` 以 `.animation(null)` 瞬间贴位，防止沿上一张回收旧卡的残余坐标跨屏飞行。

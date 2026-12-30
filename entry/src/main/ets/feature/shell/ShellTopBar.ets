@@ -61,10 +61,12 @@ import {
 } from '../home/HomeTabsConfig';
 import {
   BANGUMI_SUB_SPECS,
+  DEFAULT_LIVE_AREA_ORDER_KEY,
   HOT_SUB_SPECS,
   HomeSubSpec,
-  LIVE_SUB_SPECS,
-  RANK_SUB_SPECS
+  parseLiveAreaOrderKey,
+  RANK_SUB_SPECS,
+  liveSubSpecsFor
 } from '../home/HomeSubChannelRules';
 import {
   DEFAULT_HOME_ZONE_PINNED_KEY,
@@ -84,7 +86,6 @@ function subSpecsToSegments(specs: HomeSubSpec[]): SegmentOption[] {
 const HOT_SUB_TABS: SegmentOption[] = subSpecsToSegments(HOT_SUB_SPECS);
 const BANGUMI_SUB_TABS: SegmentOption[] = subSpecsToSegments(BANGUMI_SUB_SPECS);
 const RANK_PARTITIONS: SegmentOption[] = subSpecsToSegments(RANK_SUB_SPECS);
-const LIVE_AREAS: SegmentOption[] = subSpecsToSegments(LIVE_SUB_SPECS);
 
 const DYN_FILTER_TABS: SegmentOption[] = [
   { id: 'all', label: '全部' },
@@ -213,6 +214,7 @@ export struct ShellTopBar {
   // 首页状态同步
   @StorageLink(StorageKeys.HOME_TABS_KEY) @Watch('onHomeTabsKeyChange') homeTabsKey: string = DEFAULT_HOME_TABS_KEY;
   @StorageLink(StorageKeys.HOME_ZONE_PINNED_KEY) homeZonePinnedKey: string = DEFAULT_HOME_ZONE_PINNED_KEY;
+  @StorageLink(StorageKeys.HOME_LIVE_AREA_ORDER_KEY) homeLiveAreaOrderKey: string = DEFAULT_LIVE_AREA_ORDER_KEY;
   @StorageLink('homeActiveTab') @Watch('onHomeTabSwitch') homeActiveTab: string = 'rcmd';
   @StorageLink('homeTabDragProgress') homeTabDragProgress: number = -1;
   @StorageLink('homeHotSub') homeHotSub: string = 'popular';
@@ -254,6 +256,8 @@ export struct ShellTopBar {
   @State private visitedDynBar: boolean = false;
   @State private visitedMineBar: boolean = false;
   @State private visitedListenBar: boolean = false;
+  private liveAreaOptionsCacheKey: string = '';
+  private liveAreaOptionsCache: SegmentOption[] = [];
   private sweepTimer: number = -1;
   private deferredPushTimer: number = -1;
   private readonly topSearchNodeId: string = HeroTransition.allocId('top_search');
@@ -639,6 +643,21 @@ export struct ShellTopBar {
     return buildZoneSubBarOptions(parseHomeZonePinnedKey(this.homeZonePinnedKey), this.homeZoneTid);
   }
 
+  private liveAreaOptions(): SegmentOption[] {
+    if (this.liveAreaOptionsCacheKey === this.homeLiveAreaOrderKey) {
+      return this.liveAreaOptionsCache;
+    }
+    const specs: HomeSubSpec[] = liveSubSpecsFor(parseLiveAreaOrderKey(this.homeLiveAreaOrderKey));
+    const out: SegmentOption[] = [];
+    for (let i = 0; i < specs.length; i++) {
+      // 直播分区以数字 numId 作为选中标识（含自定义子分区），避免 "g_86" 等本地 key 无法被 Number 解析导致点击失效
+      out.push({ id: String(specs[i].numId), label: specs[i].label });
+    }
+    this.liveAreaOptionsCacheKey = this.homeLiveAreaOrderKey;
+    this.liveAreaOptionsCache = out;
+    return out;
+  }
+
   private shouldShowHomeLayoutSwitch(): boolean {
     if (isBangumiStyleHomeTab(this.homeActiveTab)) {
       return false;
@@ -966,22 +985,44 @@ export struct ShellTopBar {
           .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }
         if (this.homeActiveTab === 'live') {
-          Row() {
-            SlidingSegment({
-              options: LIVE_AREAS,
-              selected: String(this.homeLiveAreaId),
-              compact: true,
-              floatingGlass: true,
-              scrollable: true,
-              onSelect: (id: string) => {
-                const nextNum: number = Number(id);
-                if (Number.isFinite(nextNum) && this.homeLiveAreaId !== nextNum) {
-                  this.homeLiveAreaId = nextNum;
+          Row({ space: 8 }) {
+            Row() {
+              SlidingSegment({
+                options: this.liveAreaOptions(),
+                selected: String(this.homeLiveAreaId),
+                compact: true,
+                floatingGlass: true,
+                scrollable: true,
+                onSelect: (id: string) => {
+                  const nextNum: number = Number(id);
+                  if (Number.isFinite(nextNum) && this.homeLiveAreaId !== nextNum) {
+                    this.homeLiveAreaId = nextNum;
+                  }
                 }
-              }
-            })
+              })
+            }
+            .layoutWeight(1)
+            .constraintSize({ maxWidth: '100%' })
+
+            Row() {
+              GlassSymbolButton({
+                symbol: $r('sys.symbol.slider_horizontal_2'),
+                label: '管理直播分区',
+                btnSize: 32,
+                iconSize: 15,
+                inMaterialScope: true,
+                onTap: () => {
+                  AppStorage.setOrCreate('liveAreaManageTick', Date.now());
+                }
+              })
+            }
+            .id('home_live_area_manage_btn')
+            .width(32)
+            .height(32)
+            .flexShrink(0)
           }
           .width('100%')
+          .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.Transparent)
           .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }

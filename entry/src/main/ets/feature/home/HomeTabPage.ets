@@ -1,5 +1,6 @@
 import { resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { HOME_NEIGHBOR_PREWARM_DELAY_MS } from '../../common/ScrollPerfRules';
@@ -15,7 +16,13 @@ import { resolveHomeFeedOuterPadH } from '../player/PlayerInfoBoxStylePolicy';
 import { HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 import { HomePaneBridge, HomeChannelPane } from './HomeFeedCanvas';
 import { HomeBackgroundView } from './HomeBackgroundView';
-import { shouldPrewarmHomeChannelPane } from './HomeSubChannelRules';
+import {
+  DEFAULT_LIVE_AREA_ORDER_KEY,
+  isLiveAreaNumAvailable,
+  parseLiveAreaOrderKey,
+  shouldPrewarmHomeChannelPane
+} from './HomeSubChannelRules';
+import { LiveAreaManageSheet } from './HomeZonePinnedSheet';
 import {
   DEFAULT_HOME_TABS,
   DEFAULT_HOME_TABS_KEY,
@@ -39,6 +46,9 @@ import {
 export struct HomeTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('playerRouteActive') @Watch('onHomeVisibilityDepChange') playerRouteActive: boolean = false;
   @StorageLink('navStackDepth') @Watch('onHomeVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('homeColumns') homeColumns: number = 2;
@@ -59,6 +69,9 @@ export struct HomeTabPage {
   @StorageLink('homeBangumiType') @Watch('onExternalBangumiType') syncedBangumiType: number = 1;
   @StorageLink('homeRankRid') @Watch('onExternalRankRid') syncedRankRid: number = 0;
   @StorageLink('homeLiveAreaId') @Watch('onExternalLiveArea') syncedLiveAreaId: number = 0;
+  @StorageLink(StorageKeys.HOME_LIVE_AREA_ORDER_KEY) @Watch('onLiveAreaOrderKeyChange')
+  homeLiveAreaOrderKey: string = DEFAULT_LIVE_AREA_ORDER_KEY;
+  @StorageLink('liveAreaManageTick') @Watch('onLiveAreaManageTick') liveAreaManageTick: number = 0;
   @StorageLink('homeZoneTid') @Watch('onExternalZoneTid') syncedZoneTid: number = 0;
   @StorageLink('homeCycleLayoutTick') @Watch('onCycleLayoutTick') homeCycleLayoutTick: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
@@ -73,6 +86,7 @@ export struct HomeTabPage {
   @State private homeTabs: HomeTabId[] = DEFAULT_HOME_TABS.slice();
   @State private swiperEpochKey: string = DEFAULT_HOME_TABS_KEY;
   @State private neighborPrewarmReady: boolean = false;
+  @State private liveAreaSheetOpen: boolean = false;
 
   private tabSwiperCtrl: SwiperController = new SwiperController();
   private tabSwiperInitIdx: number = 0;
@@ -479,6 +493,34 @@ export struct HomeTabPage {
     }
   }
 
+  private onLiveAreaOrderKeyChange(): void {
+    if (this.syncedLiveAreaId === 0) {
+      return;
+    }
+    const tokens: string[] = parseLiveAreaOrderKey(this.homeLiveAreaOrderKey);
+    if (!isLiveAreaNumAvailable(tokens, this.syncedLiveAreaId)) {
+      this.syncedLiveAreaId = 0;
+    }
+  }
+
+  private onLiveAreaManageTick(): void {
+    if (this.liveAreaManageTick > 0) {
+      this.liveAreaSheetOpen = true;
+    }
+  }
+
+  @Builder
+  liveAreaManageSheet() {
+    LiveAreaManageSheet({
+      bottomInset: this.bottomInset,
+      winHeightVp: this.winHeightVp,
+      idPrefix: 'home_live_area',
+      onClose: () => {
+        this.liveAreaSheetOpen = false;
+      }
+    })
+  }
+
   private onExternalZoneTid(): void {
     const zoneBridge: HomePaneBridge | undefined = this.paneBridges.get('zone');
     if (zoneBridge !== undefined) {
@@ -709,6 +751,13 @@ export struct HomeTabPage {
         .width('100%')
         .height('100%')
       }, (epoch: string) => 'home_swiper_' + epoch)
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.liveAreaSheetOpen, this.liveAreaManageSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          this.liveAreaSheetOpen = false;
+        }))
     }
     .width('100%')
     .height('100%')

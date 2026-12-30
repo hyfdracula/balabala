@@ -71,6 +71,25 @@ export interface ProfileRuleMutationResult {
   duplicateCount: number;
 }
 
+export type ProfileRuleReplaceStatus = 'updated' | 'unchanged' | 'duplicate' | 'empty' | 'not_found';
+
+export interface ProfileRuleReplaceResult {
+  next: string[];
+  status: ProfileRuleReplaceStatus;
+}
+
+export interface HomeFilterThresholdOption {
+  value: number;
+  label: string;
+}
+
+export type HomeFilterThresholdField =
+  | 'minViews'
+  | 'minLikeRatePct'
+  | 'minDurationSec'
+  | 'maxDurationSec'
+  | 'maxPubAgeDays';
+
 export const HOME_FILTER_PROFILE_NAME_MAX_LEN: number = 120;
 
 export const HOME_FILTER_PROFILE_TIERS: HomeFilterProfileTierOption[] = [
@@ -78,6 +97,49 @@ export const HOME_FILTER_PROFILE_TIERS: HomeFilterProfileTierOption[] = [
   { id: 'light', label: '轻度', desc: '\u2265 500 播放 · \u2265 1% 赞率' },
   { id: 'sift', label: '淘沙', desc: '\u2265 1000 播放 · \u2265 2% 赞率' },
   { id: 'strict', label: '严选', desc: '\u2265 1 万播放 · \u2265 4% 赞率' }
+];
+
+export const HOME_FILTER_MIN_VIEW_OPTIONS: HomeFilterThresholdOption[] = [
+  { value: 0, label: '不限' },
+  { value: 500, label: '\u2265 500' },
+  { value: 1000, label: '\u2265 1000' },
+  { value: 5000, label: '\u2265 5000' },
+  { value: 10000, label: '\u2265 1 万' },
+  { value: 50000, label: '\u2265 5 万' }
+];
+
+export const HOME_FILTER_LIKE_RATE_OPTIONS: HomeFilterThresholdOption[] = [
+  { value: 0, label: '不限' },
+  { value: 1, label: '\u2265 1%' },
+  { value: 2, label: '\u2265 2%' },
+  { value: 3, label: '\u2265 3%' },
+  { value: 5, label: '\u2265 5%' },
+  { value: 8, label: '\u2265 8%' }
+];
+
+export const HOME_FILTER_MIN_DUR_OPTIONS: HomeFilterThresholdOption[] = [
+  { value: 0, label: '不限' },
+  { value: 30, label: '\u2265 30 秒' },
+  { value: 60, label: '\u2265 1 分钟' },
+  { value: 180, label: '\u2265 3 分钟' },
+  { value: 300, label: '\u2265 5 分钟' },
+  { value: 600, label: '\u2265 10 分钟' }
+];
+
+export const HOME_FILTER_MAX_DUR_OPTIONS: HomeFilterThresholdOption[] = [
+  { value: 0, label: '不限' },
+  { value: 300, label: '\u2264 5 分钟' },
+  { value: 900, label: '\u2264 15 分钟' },
+  { value: 1800, label: '\u2264 30 分钟' },
+  { value: 3600, label: '\u2264 1 小时' }
+];
+
+export const HOME_FILTER_PUB_AGE_OPTIONS: HomeFilterThresholdOption[] = [
+  { value: 0, label: '不限' },
+  { value: 1, label: '24 小时内' },
+  { value: 7, label: '7 天内' },
+  { value: 30, label: '30 天内' },
+  { value: 365, label: '1 年内' }
 ];
 
 export function homeFilterTierLabel(tier: string): string {
@@ -317,6 +379,68 @@ export function syncActiveHomeFilterProfileInList(
   };
 }
 
+/** 根据播放量与赞率阈值反推对应质量档位（命中预设自动回显预设，否则为 custom） */
+export function resolveTierForThresholds(minViews: number, minLikeRatePct: number): string {
+  const v: number = readNonNegNum(minViews as Object);
+  const r: number = readNonNegNum(minLikeRatePct as Object);
+  if (v === 0 && r === 0) {
+    return 'off';
+  }
+  if (v === 500 && r === 1) {
+    return 'light';
+  }
+  if (v === 1000 && r === 2) {
+    return 'sift';
+  }
+  if (v === 10000 && r === 4) {
+    return 'strict';
+  }
+  return 'custom';
+}
+
+/** 更新方案单一项数值阈值；修改播放量/赞率时自动同步质量档位，修改时长/发布时间窗保留档位 */
+export function updateProfileThreshold(
+  src: HomeFilterProfile,
+  field: HomeFilterThresholdField,
+  rawValue: number
+): HomeFilterProfile {
+  const next: HomeFilterProfile = cloneHomeFilterProfile(src);
+  const val: number = readNonNegNum(rawValue as Object);
+  if (field === 'minViews') {
+    next.minViews = val;
+    next.presetTier = resolveTierForThresholds(next.minViews, next.minLikeRatePct);
+  } else if (field === 'minLikeRatePct') {
+    next.minLikeRatePct = val;
+    next.presetTier = resolveTierForThresholds(next.minViews, next.minLikeRatePct);
+  } else if (field === 'minDurationSec') {
+    next.minDurationSec = val;
+  } else if (field === 'maxDurationSec') {
+    next.maxDurationSec = val;
+  } else if (field === 'maxPubAgeDays') {
+    next.maxPubAgeDays = val;
+  }
+  return next;
+}
+
+/** 将数值阈值格式化为可读标签（支持匹配预设选项及兼容自定义数值兜底） */
+export function formatThresholdOptionLabel(
+  options: HomeFilterThresholdOption[],
+  value: number,
+  fallbackPrefix: string = '',
+  fallbackSuffix: string = ''
+): string {
+  const clean: number = readNonNegNum(value as Object);
+  for (let i = 0; i < options.length; i++) {
+    if (options[i].value === clean) {
+      return options[i].label;
+    }
+  }
+  if (clean <= 0) {
+    return '不限';
+  }
+  return fallbackPrefix + String(clean) + fallbackSuffix;
+}
+
 /** 在方案编辑草稿上应用质量档位预设 */
 export function applyTierPresetToProfile(src: HomeFilterProfile, tier: string): HomeFilterProfile {
   const next: HomeFilterProfile = cloneHomeFilterProfile(src);
@@ -338,6 +462,19 @@ export function applyTierPresetToProfile(src: HomeFilterProfile, tier: string): 
   return next;
 }
 
+const REGEX_LITERAL_FLAGS_RE: RegExp = /^[gimsuvy]*$/;
+
+function isSlashRegexLiteral(token: string): boolean {
+  if (!token.startsWith('/') || token.length < 3) {
+    return false;
+  }
+  const lastSlash: number = token.lastIndexOf('/');
+  if (lastSlash <= 1) {
+    return false;
+  }
+  return REGEX_LITERAL_FLAGS_RE.test(token.substring(lastSlash + 1));
+}
+
 /**
  * 解析方案编辑器输入框的规则输入：
  * - 单行输入保持原样 trim（完整保护 `/regex/i` 正则与含 `/` 的普通词，绝不按 `/` 误拆）；
@@ -353,6 +490,132 @@ export function parseProfileQuickRuleInputs(raw: string): string[] {
     }
   }
   return out;
+}
+
+/**
+ * 解析批量输入（TextArea 多行模式）的规则输入：
+ * - 支持按换行符以及中文顿号/分号（`、` / `；`）批量拆分多条规则；
+ * - 整行为 `/pattern/flags` 正则表达式时完整保留，绝不破坏正则内部字符。
+ */
+export function parseProfileBatchRuleInputs(raw: string): string[] {
+  const lines: string[] = raw.split(/\r?\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line: string = lines[i].trim();
+    if (line === '') {
+      continue;
+    }
+    if (isSlashRegexLiteral(line)) {
+      out.push(line);
+      continue;
+    }
+    const segs: string[] = line.split(/[、；]/);
+    for (let j = 0; j < segs.length; j++) {
+      const part: string = segs[j].trim();
+      if (part !== '') {
+        out.push(part);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 检测存量方案是否存在「方案名里填入多个 `/` 分隔词但关键词列表为空」的场景（供编辑页提供用户显式一键拆入，绝不在加载期自动猜测改写）：
+ * - 仅当 `existingOnlyKwCount === 0 && existingBlockedKwCount === 0` 且按 `/` 拆出 `>= 3` 个不重复非空词段时返回词列表，
+ *   正常双词标题（如 `影视/游戏`、`AI/ML`）或 `/regex/flags` 正则不会误触发。
+ */
+export function extractSlashPackedKeywordsFromName(
+  profileName: string,
+  existingOnlyKwCount: number,
+  existingBlockedKwCount: number
+): string[] {
+  if (existingOnlyKwCount > 0 || existingBlockedKwCount > 0) {
+    return [];
+  }
+  const clean: string = profileName.trim();
+  if (clean === '' || isSlashRegexLiteral(clean) || clean.indexOf('/') < 0) {
+    return [];
+  }
+  const rawParts: string[] = clean.split('/');
+  const out: string[] = [];
+  const seen: Set<string> = new Set<string>();
+  for (let i = 0; i < rawParts.length; i++) {
+    const seg: string = rawParts[i].trim();
+    if (seg === '' || seen.has(seg)) {
+      continue;
+    }
+    seen.add(seg);
+    out.push(seg);
+  }
+  return out.length >= 3 ? out : [];
+}
+
+/**
+ * 原位修改方案或主页规则列表中的单一条目：
+ * - 严格保持条目原有顺序；
+ * - 拒绝空值与同列表内其他条目冲突重复（大小写敏感度按列表口径一致，允许仅调整自身大小写）。
+ */
+export function replaceRuleItemInProfileList(
+  list: string[],
+  oldTarget: string,
+  rawNextValue: string,
+  caseInsensitive: boolean = false
+): ProfileRuleReplaceResult {
+  const base: string[] = normalizeProfileStringList(list as Object, caseInsensitive);
+  const cleanOld: string = oldTarget.trim();
+  const cleanNext: string = rawNextValue.trim();
+  if (cleanNext === '') {
+    return { next: base, status: 'empty' };
+  }
+  const oldKey: string = caseInsensitive ? cleanOld.toLowerCase() : cleanOld;
+  const nextKey: string = caseInsensitive ? cleanNext.toLowerCase() : cleanNext;
+  let targetIdx: number = -1;
+  for (let i = 0; i < base.length; i++) {
+    const curKey: string = caseInsensitive ? base[i].toLowerCase() : base[i];
+    if (curKey === oldKey) {
+      targetIdx = i;
+      break;
+    }
+  }
+  if (targetIdx < 0) {
+    return { next: base, status: 'not_found' };
+  }
+  if (base[targetIdx] === cleanNext) {
+    return { next: base, status: 'unchanged' };
+  }
+  for (let i = 0; i < base.length; i++) {
+    if (i === targetIdx) {
+      continue;
+    }
+    const curKey: string = caseInsensitive ? base[i].toLowerCase() : base[i];
+    if (curKey === nextKey) {
+      return { next: base, status: 'duplicate' };
+    }
+  }
+  base[targetIdx] = cleanNext;
+  return { next: base, status: 'updated' };
+}
+
+/** 生成不与已有方案重名的副本名称（长度受 HOME_FILTER_PROFILE_NAME_MAX_LEN 约束） */
+export function buildDuplicatedProfileName(baseName: string, existing: HomeFilterProfile[]): string {
+  const used: Set<string> = new Set<string>();
+  for (let i = 0; i < existing.length; i++) {
+    used.add(existing[i].name.trim());
+  }
+  const rawBase: string = baseName.trim() !== '' ? baseName.trim() : '未命名方案';
+  const makeCandidate = (suffix: string): string => {
+    const maxBaseLen: number = Math.max(1, HOME_FILTER_PROFILE_NAME_MAX_LEN - suffix.length);
+    const trimmedBase: string = rawBase.length > maxBaseLen ? rawBase.substring(0, maxBaseLen) : rawBase;
+    return trimmedBase + suffix;
+  };
+  let candidate: string = makeCandidate(' 副本');
+  let seq: number = 2;
+  while (used.has(candidate)) {
+    candidate = makeCandidate(' 副本 ' + String(seq));
+    seq += 1;
+  }
+  return candidate;
 }
 
 /** 向方案规则列表追加条目（保序去重并返回新增/重复计数） */

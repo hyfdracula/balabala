@@ -31,7 +31,8 @@ import {
 } from '../home/HomeTabsConfig';
 import { HomeTabsCustomSheet } from '../home/HomeTabsCustomSheet';
 import { summarizeHomeZonePinned } from '../home/HomeZonePinConfig';
-import { HomeZonePinnedSheet } from '../home/HomeZonePinnedSheet';
+import { HomeZonePinnedSheet, LiveAreaManageSheet } from '../home/HomeZonePinnedSheet';
+import { summarizeLiveAreaOrder } from '../home/HomeSubChannelRules';
 import {
   PlayerInfoBoxStyle,
   isContinuousPlayerInfoBox,
@@ -183,6 +184,7 @@ export struct SettingsHomeFeedPage {
   @State private coverAspectSheetOpen: boolean = false;
   @State private homeTabsSheetOpen: boolean = false;
   @State private homeZonePinnedSheetOpen: boolean = false;
+  @State private liveAreaManageSheetOpen: boolean = false;
   @State private listenPlaylistOrderSheetOpen: boolean = false;
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
@@ -381,6 +383,18 @@ export struct SettingsHomeFeedPage {
       idPrefix: 'settings_home_zone_pin',
       onClose: () => {
         this.homeZonePinnedSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
+  liveAreaManageSheet() {
+    LiveAreaManageSheet({
+      bottomInset: this.bottomInset,
+      winHeightVp: this.winHeightVp,
+      idPrefix: 'settings_live_area',
+      onClose: () => {
+        this.liveAreaManageSheetOpen = false;
       }
     })
   }
@@ -741,6 +755,20 @@ export struct SettingsHomeFeedPage {
                 })
                   .id('settings_home_zone_pinned_row')
                 SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.play_circle'),
+                  title: '直播分区自定义与排序',
+                  subtitle: '自定义添加特定游戏分区（如英雄联盟、王者荣耀），并上下调整直播分区顺序',
+                  valueText: summarizeLiveAreaOrder(this.cfg.liveAreaOrder),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
+                  onTap: () => {
+                    this.liveAreaManageSheetOpen = true;
+                  }
+                })
+                  .id('settings_home_live_area_row')
+                SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '首页沉浸封面推荐',
@@ -1052,6 +1080,13 @@ export struct SettingsHomeFeedPage {
           .height(0)
           .bindSheet($$this.homeZonePinnedSheetOpen, this.homeZonePinnedSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.homeZonePinnedSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.liveAreaManageSheetOpen, this.liveAreaManageSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.liveAreaManageSheetOpen = false;
           }))
 
         Row()

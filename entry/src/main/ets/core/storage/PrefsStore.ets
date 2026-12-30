@@ -232,6 +232,11 @@ import {
   serializeHomeZonePinned
 } from '../../feature/home/HomeZonePinConfig';
 import {
+  DEFAULT_LIVE_AREA_ORDER,
+  normalizeLiveAreaOrder,
+  serializeLiveAreaOrder
+} from '../../feature/home/HomeSubChannelRules';
+import {
   HOME_BG_COLOR_DEFAULT,
   HOME_BG_DIM_DEFAULT,
   HOME_BG_MODE_DEFAULT,
@@ -816,6 +821,7 @@ export interface AppSettings extends DockCustomSnapshot {
   defaultHomeTab: string; // 'rcmd' | 'hot' | 'bangumi' | 'rank' | 'live' | 'zone' | 'zone_<tid>' | 'pgc_<st>'
   homeTabs: string[]; // 首页顶部频道标签显隐与左右顺序（'rcmd' 常驻必留，支持官方分区共 1~12 项）
   homeZonePinned: string[]; // 首页「分区」页顶部「常用」置顶栏目（支持热门 / 排行 / 番剧与影视 / 官方分区共 0~12 项）
+  liveAreaOrder: string[]; // 首页「直播」频道分区顺序与自定义游戏分区（默认 8 个一级分区 + 最多 12 个自定义子分区）
   upSpaceDefaultTab: string; // 'videos' | 'dynamics'
   backExitDirect: boolean; // 主页任意 tab 按返回直接退出（关闭则先回首页）
   homeSwipeMode: string; // 'off' | 'normal' | 'anti' | 'strong'（首页横滑防误触阈值）
@@ -1295,6 +1301,7 @@ export function defaultAppSettings(): AppSettings {
     defaultHomeTab: 'rcmd',
     homeTabs: DEFAULT_HOME_TABS.slice(),
     homeZonePinned: DEFAULT_HOME_ZONE_PINNED.slice(),
+    liveAreaOrder: DEFAULT_LIVE_AREA_ORDER.slice(),
     upSpaceDefaultTab: 'videos',
     backExitDirect: false,
     homeSwipeMode: 'anti',
@@ -2444,6 +2451,7 @@ export class PrefsStore {
         out.defaultStartTab = Math.max(0, Math.min(3, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
         out.homeTabs = normalizeHomeTabs(parsed['homeTabs']);
         out.homeZonePinned = normalizeHomeZonePinned(parsed['homeZonePinned']);
+        out.liveAreaOrder = normalizeLiveAreaOrder(parsed['liveAreaOrder']);
         out.defaultHomeTab = resolveEffectiveHomeTab(mergeStr('defaultHomeTab', def.defaultHomeTab), out.homeTabs);
         out.upSpaceDefaultTab = mergeStr('upSpaceDefaultTab', def.upSpaceDefaultTab);
         out.backExitDirect = mergeBool('backExitDirect', def.backExitDirect);
@@ -3705,6 +3713,7 @@ export class PrefsStore {
     next.listenPlaylistOrder = normalizeListenPlaylistOrder(next.listenPlaylistOrder);
     next.homeTabs = normalizeHomeTabs(next.homeTabs);
     next.homeZonePinned = normalizeHomeZonePinned(next.homeZonePinned);
+    next.liveAreaOrder = normalizeLiveAreaOrder(next.liveAreaOrder);
     next.defaultHomeTab = resolveEffectiveHomeTab(next.defaultHomeTab, next.homeTabs);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
       ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
@@ -4015,6 +4024,7 @@ export class PrefsStore {
     const normalizedHomeTabs: HomeTabId[] = normalizeHomeTabs(cfg.homeTabs);
     AppStorage.setOrCreate(StorageKeys.HOME_TABS_KEY, serializeHomeTabs(normalizedHomeTabs));
     AppStorage.setOrCreate(StorageKeys.HOME_ZONE_PINNED_KEY, serializeHomeZonePinned(cfg.homeZonePinned));
+    AppStorage.setOrCreate(StorageKeys.HOME_LIVE_AREA_ORDER_KEY, serializeLiveAreaOrder(cfg.liveAreaOrder));
     const curHomeActive: string | undefined = AppStorage.get<string>('homeActiveTab');
     if (curHomeActive !== undefined && curHomeActive !== '') {
       const resolvedActive: HomeTabId = resolveEffectiveHomeTab(curHomeActive, normalizedHomeTabs);

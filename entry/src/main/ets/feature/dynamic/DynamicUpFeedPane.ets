@@ -17,7 +17,8 @@ import { Motion } from '../../common/Motion';
 import {
   PULL_REFRESH_HOME_COLUMN_SPACE_VP,
   PULL_REFRESH_TRIGGER_OFFSET_VP,
-  canRenderPullRefreshInScrollSpacer
+  canRenderPullRefreshInScrollSpacer,
+  shouldSuppressDuplicateOnRefreshing
 } from '../../common/PullRefreshIndicatorPolicy';
 import { resolveDynamicMediaSourceSize, stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -195,6 +196,7 @@ export struct DynamicUpFeedPane {
   private readonly topBarTracker: TopBarScrollTracker = new TopBarScrollTracker();
   private readonly bridge: DynamicUpPaneBridge = new DynamicUpPaneBridge();
   private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
+  private refreshInFlight: boolean = false;
   private itemById: Map<string, DynamicFeedItem> = new Map<string, DynamicFeedItem>();
   private indexById: Map<string, number> = new Map<string, number>();
   private scrollViewportH: number = 720;
@@ -1004,8 +1006,10 @@ export struct DynamicUpFeedPane {
   private async performPullRefresh(): Promise<void> {
     if (!BiliHttp.hasLoginCookie()) {
       this.refreshing = false;
+      this.refreshInFlight = false;
       return;
     }
+    this.refreshInFlight = true;
     try {
       if (this.upMid === 0) {
         await Promise.all([
@@ -1019,6 +1023,7 @@ export struct DynamicUpFeedPane {
         return;
       }
     } finally {
+      this.refreshInFlight = false;
       if (!this.pageDisposed) {
         this.refreshing = false;
       }
@@ -1699,6 +1704,9 @@ export struct DynamicUpFeedPane {
       this.pullRefreshCtrl.notifyState(state);
     })
     .onRefreshing(() => {
+      if (shouldSuppressDuplicateOnRefreshing(this.refreshInFlight, false)) {
+        return;
+      }
       Haptics.soft();
       this.topBarTracker.reset(0);
       setTopBarHidden(false);

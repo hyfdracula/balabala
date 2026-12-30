@@ -33,6 +33,7 @@ struct LiveEmoteGridCell {
   @Prop locked: boolean = false;
   @Prop glassActive: boolean = false;
   @Prop cellId: string = '';
+  @Prop cellWidthVp: number = 0;
 
   onTap: () => void = () => {};
 
@@ -55,6 +56,13 @@ struct LiveEmoteGridCell {
       return this.themeDark ? '#38FFFFFF' : '#1A0F172A';
     }
     return Tokens.surface;
+  }
+
+  private cellWidth(): string {
+    if (this.cellWidthVp > 0) {
+      return String(this.cellWidthVp) + 'vp';
+    }
+    return this.isInline ? '14.28%' : (this.isWideBanner ? '33.33%' : (this.compactCols ? '25%' : '20%'));
   }
 
   build() {
@@ -110,7 +118,7 @@ struct LiveEmoteGridCell {
       }
     }
     .id(this.cellId)
-    .width(this.isInline ? '14.28%' : (this.isWideBanner ? '33.33%' : (this.compactCols ? '25%' : '20%')))
+    .width(this.cellWidth())
     .height(this.isInline ? 40 : (this.isWideBanner ? 44 : 66))
     .borderRadius(8)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
@@ -153,6 +161,15 @@ export struct LiveEmotePickerBar {
   private loadSeq: number = 0;
   private tabScroller: Scroller = new Scroller();
   private gridScroller: Scroller = new Scroller();
+  @State private gridContentW: number = 0;
+
+  private gridCellWidth(isInline: boolean, isWideBanner: boolean): number {
+    if (!(this.gridContentW > 1)) {
+      return 0;
+    }
+    const cols: number = isInline ? 7 : (isWideBanner ? 3 : (this.compact ? 4 : 5));
+    return Math.floor((this.gridContentW / cols) * 100) / 100;
+  }
 
   aboutToAppear(): void {
     this.syncAndFetch(false);
@@ -545,6 +562,7 @@ export struct LiveEmotePickerBar {
                         itemLabel: em.emoji,
                         isInline: false,
                         isWideBanner: isLiveEmoteWideBanner(em),
+                        cellWidthVp: this.gridCellWidth(false, isLiveEmoteWideBanner(em)),
                         compactCols: this.compact,
                         locked: false,
                         glassActive: this.glassActive,
@@ -570,6 +588,7 @@ export struct LiveEmotePickerBar {
                         itemLabel: em.emoji,
                         isInline: true,
                         isWideBanner: false,
+                        cellWidthVp: this.gridCellWidth(true, false),
                         compactCols: this.compact,
                         locked: false,
                         glassActive: this.glassActive,
@@ -595,6 +614,7 @@ export struct LiveEmotePickerBar {
                         itemLabel: em.emoji,
                         isInline: true,
                         isWideBanner: false,
+                        cellWidthVp: this.gridCellWidth(true, false),
                         compactCols: this.compact,
                         locked: false,
                         glassActive: this.glassActive,
@@ -620,6 +640,7 @@ export struct LiveEmotePickerBar {
                         itemLabel: em.emoji,
                         isInline: false,
                         isWideBanner: isLiveEmoteWideBanner(em),
+                        cellWidthVp: this.gridCellWidth(false, isLiveEmoteWideBanner(em)),
                         compactCols: this.compact,
                         locked: false,
                         glassActive: this.glassActive,
@@ -643,6 +664,10 @@ export struct LiveEmotePickerBar {
                     itemLabel: em.emoji,
                     isInline: isLiveInlineEmotePkg(em.pkgType),
                     isWideBanner: !isLiveInlineEmotePkg(em.pkgType) && isLiveEmoteWideBanner(em),
+                    cellWidthVp: this.gridCellWidth(
+                      isLiveInlineEmotePkg(em.pkgType),
+                      !isLiveInlineEmotePkg(em.pkgType) && isLiveEmoteWideBanner(em)
+                    ),
                     compactCols: this.compact,
                     locked: this.isEmoteLockedInCurrentRoom(em),
                     glassActive: this.glassActive,
@@ -662,6 +687,12 @@ export struct LiveEmotePickerBar {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
+          .onAreaChange((_oldArea: Area, newArea: Area) => {
+            const w: number = Number(newArea.width);
+            if (Number.isFinite(w) && w > 1 && Math.abs(w - this.gridContentW) > 0.5) {
+              this.gridContentW = w;
+            }
+          })
         }
         .width('100%')
         .height(this.compact ? 116 : 154)
