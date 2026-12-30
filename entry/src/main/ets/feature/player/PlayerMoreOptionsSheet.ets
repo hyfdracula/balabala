@@ -140,8 +140,11 @@ import {
 } from './PlayerGestureEngine';
 import {
   PLAYER_INFO_BOX_STYLE_OPTIONS,
+  PLAYER_PANEL_TOP_ROUNDED_DEFAULT,
   PlayerInfoBoxStyle,
   PlayerInfoBoxStyleOption,
+  formatPlayerPanelTopRoundedStatusLabel,
+  formatPlayerPanelTopRoundedToast,
   normalizePlayerInfoBoxStyle,
   playerInfoBoxStyleToastText
 } from './PlayerInfoBoxStylePolicy';
@@ -363,6 +366,7 @@ export struct PlayerMoreOptionsSheetView {
   @StorageLink(StorageKeys.SHOW_CONTROLS_ON_AUTO_PLAY) showControlsOnAutoPlay: boolean = PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_HIDE_STATUS_BAR) playerHideStatusBar: boolean = PLAYER_HIDE_STATUS_BAR_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+  @StorageLink(StorageKeys.PLAYER_PANEL_TOP_ROUNDED) playerPanelTopRounded: boolean = PLAYER_PANEL_TOP_ROUNDED_DEFAULT;
   @StorageLink(StorageKeys.OFFLINE_PLAY_EXPAND_LIST) offlinePlayExpandList: boolean = OFFLINE_PLAY_EXPAND_LIST_DEFAULT;
   @State private notInterestedOpen: boolean = false;
 
@@ -2019,6 +2023,34 @@ export struct PlayerMoreOptionsSheetView {
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
+
+        if (!this.isLive) {
+          Row({ space: 8 }) {
+            Text('信息面板顶部圆角')
+              .fontSize(12)
+              .fontColor(Tokens.dim)
+            Blank()
+            Text(formatPlayerPanelTopRoundedStatusLabel(this.playerPanelTopRounded))
+              .id('player_more_panel_top_rounded_toggle')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.playerPanelTopRounded ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.playerPanelTopRounded ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                const nextOn: boolean = !this.playerPanelTopRounded;
+                Haptics.toggle(nextOn);
+                const nextCfg: AppSettings = PrefsStore.settings();
+                nextCfg.playerPanelTopRounded = nextOn;
+                PrefsStore.saveSettings(nextCfg);
+                Toast.playerOk(formatPlayerPanelTopRoundedToast(nextOn));
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
 
         Row({ space: 8 }) {
           Text('暂停时中央暂停图标')

@@ -499,30 +499,76 @@ export function resolvePlayerPanelUsesSurfaceBg(
 
 /** 播放页主信息面板（视频下方简介 / 评论 / 推荐 / AI / 离线列表区）外框顶边形态策略 */
 export interface PlayerInfoPanelShellChrome {
-  /** 面板顶部圆角（vp）：统一为 0vp 平直边界，与直播间页交界一致（#751） */
+  /** 面板顶部圆角（vp）：关闭顶部圆角开关时为 0vp 平直边界，开启后在非宽屏/非收起态为 14vp 顶部圆角（#751 x #774） */
   topRadiusVp: number;
-  /** 外层宿主是否需要黑色凹角垫底（仅顶角存在圆角切角时才需 #000000 补角） */
+  /** 外层宿主是否需要黑色凹角垫底（仅顶角存在圆角切角且未处于纯 GPU 拖拽合成态时需 #000000 补角） */
   useBlackCornerBackdrop: boolean;
 }
 
-/** 播放页主信息面板默认顶部圆角常量（vp）：0vp 平直边界，与直播间页统一 */
+/** 播放页主信息面板默认顶部圆角常量（vp）：0vp 平直边界，与直播间页统一（#751） */
 export const PLAYER_INFO_PANEL_TOP_RADIUS_VP: number = 0;
 
+/** 播放页主信息面板开启顶部圆角开关时的圆角半径（vp），与历史版本视觉 1:1 对齐（#774） */
+export const PLAYER_INFO_PANEL_TOP_RADIUS_ROUNDED_VP: number = 14;
+
+/** 播放页信息面板顶部圆角开关默认值（默认关闭，保持 #751 平直边界与直播页一致；开启恢复 14vp 顶部圆角） */
+export const PLAYER_PANEL_TOP_ROUNDED_DEFAULT: boolean = false;
+
+/** 归一化「视频详情页信息面板顶部圆角」开关值，缺失或异常值回退默认 false。 */
+export function normalizePlayerPanelTopRounded(raw: boolean | undefined | null): boolean {
+  if (typeof raw === 'boolean') {
+    return raw;
+  }
+  return PLAYER_PANEL_TOP_ROUNDED_DEFAULT;
+}
+
+/** 生成设置页「详情页信息面板顶部圆角」开关说明文案（简版 / 完整版）。 */
+export function formatPlayerPanelTopRoundedSubtitle(simple: boolean): string {
+  return simple
+    ? '开启后在视频与下方简介/发弹幕面板交界两侧恢复 14vp 顶部圆角（默认关闭，保持与直播页一致的平直交界）'
+    : '开启后在非宽屏分栏的普通视频详情页中，于「简介 / 发弹幕」所在信息面板顶边左右两角恢复 14vp 倒圆角衔接黑色视频区（默认关闭，保持与直播页一致的平直交界；全屏、大屏左右分栏与视频收起态自动保持直角）';
+}
+
+/** 生成播放工具箱内「信息面板顶部圆角」快捷胶囊状态文案。 */
+export function formatPlayerPanelTopRoundedStatusLabel(enabled: boolean): string {
+  return enabled ? '已开启（14vp）' : '已关闭（平直）';
+}
+
+/** 生成切换「详情页信息面板顶部圆角」后的轻提示文案。 */
+export function formatPlayerPanelTopRoundedToast(enabled: boolean): string {
+  return enabled
+    ? '已开启视频详情页信息面板顶部圆角'
+    : '已关闭顶部圆角，恢复平直交界';
+}
+
 /**
- * 结算视频播放页下方主信息面板外框顶边圆角与外层垫底策略（#751 x #717）：
- * - 无论默认「圆角卡片式」或「官方接续式」、无论是否挂载顶部下拉拉手（竖屏放大 / 横屏进 Story）、
- *   无论是否处于纯 GPU 拖拽合成态，均与直播间页（LivePlayerPage）统一为 0vp 平直边界；
- * - 同步取消外层宿主冗余 `#000000` 凹角黑底，消除交界处黑色仿 R 缺口及淡隐重绘开销；
- * - 顶部 16vp 轻量化下拉拉手（PlayerPortraitExpandHandle / PlayerLandscapeStoryHandle）的挂载与交互完整保留。
+ * 结算视频播放页下方主信息面板外框顶边圆角与外层垫底策略（#751 x #774）：
+ * - 开关关闭（默认 `PLAYER_PANEL_TOP_ROUNDED_DEFAULT = false`）时，与直播间页（LivePlayerPage）统一为 0vp 平直边界
+ *   并取消外层 `#000000` 凹角垫底，零重绘开销；
+ * - 开关开启（`topRoundedOn = true`）时，在垂直堆叠于黑色视频舞台下方的详情页信息面板（兼容圆角卡片式与官方接续式、
+ *   竖屏放大与横屏进 Story 拉手、无拉手番剧/离线与折叠屏下方双栏）恢复 14vp 顶部左右倒圆角：
+ *   - 平板/三折叠/PC 左右分栏（`isWideSplit = true`）贴顶状态栏，强制保持 0vp 直角防顶栏露黑角；
+ *   - 视频完全收起成 48vp 紧凑深色顶栏的静置态（`videoCollapsedSettled = true`）保持 0vp 直角贴合细分隔线；
+ *   - 纯 GPU 拖拽合成态（`stageGpuCompositing = true`，竖屏放大或评论区收起拖拽/惯性过渡）保持 14vp 圆角但外层宿主透明，
+ *     避免 translate 滑过 `zIndex: 1` 视频舞台时遮挡画面；静置非合成态由外层 `#000000` 凹角垫底无缝衔接视频区。
  */
 export function resolvePlayerInfoPanelShellChrome(
   _rawStyle: string | undefined | null,
   _hasTopHandle: boolean,
-  _stageGpuCompositing: boolean
+  stageGpuCompositing: boolean,
+  topRoundedOn: boolean = PLAYER_PANEL_TOP_ROUNDED_DEFAULT,
+  isWideSplit: boolean = false,
+  videoCollapsedSettled: boolean = false
 ): PlayerInfoPanelShellChrome {
+  if (!normalizePlayerPanelTopRounded(topRoundedOn) || isWideSplit || videoCollapsedSettled) {
+    return {
+      topRadiusVp: PLAYER_INFO_PANEL_TOP_RADIUS_VP,
+      useBlackCornerBackdrop: false
+    };
+  }
   return {
-    topRadiusVp: PLAYER_INFO_PANEL_TOP_RADIUS_VP,
-    useBlackCornerBackdrop: false
+    topRadiusVp: PLAYER_INFO_PANEL_TOP_RADIUS_ROUNDED_VP,
+    useBlackCornerBackdrop: !stageGpuCompositing
   };
 }
 

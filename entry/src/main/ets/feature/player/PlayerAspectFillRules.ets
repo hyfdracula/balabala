@@ -49,6 +49,8 @@ export interface NonFsFillAdaptiveStageInput {
   videoH: number;
   aspectMode: string;
   adaptiveFillEnabled?: boolean;
+  /** 手动播放首帧前是否锁定标准 16:9 封面舞台，待出帧后再按 4:3/21:9 真实比例自适应（#778） */
+  holdDefaultStageForManualCover?: boolean;
 }
 
 export interface NonFsFillAdaptiveStageResult {
@@ -116,6 +118,7 @@ export function resolveNonFullscreenFillAdaptiveStageHeight(
     ? Math.round(input.default16x9H)
     : 219;
   if (input.adaptiveFillEnabled === false ||
+    input.holdDefaultStageForManualCover === true ||
     input.isFullscreen ||
     input.isWideSplit ||
     input.audioOnlyMode === true ||

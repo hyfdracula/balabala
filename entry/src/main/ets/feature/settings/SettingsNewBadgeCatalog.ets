@@ -39,6 +39,13 @@ export interface SettingsNewBadgeEntry {
 export const SETTINGS_NEW_BADGE_CATALOG: SettingsNewBadgeEntry[] = [
   // ===== v1.8.16 新增设置项 =====
   {
+    id: 'player_panel_top_rounded',
+    parentIds: ['play_settings'],
+    routes: ['settings_player'],
+    searchId: 'sr_player_panel_top_rounded',
+    sinceVersion: '1.8.16'
+  },
+  {
     id: 'comment_swipe_free_dock',
     parentIds: ['play_settings', 'gesture'],
     routes: ['settings_player', 'settings_gesture'],

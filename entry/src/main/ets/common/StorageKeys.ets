@@ -206,6 +206,7 @@ export class StorageKeys {
   static readonly PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT: string = 'playerLandscapeFsFillKeepFit';
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';
   static readonly PLAYER_INFO_BOX_STYLE: string = 'playerInfoBoxStyle';
+  static readonly PLAYER_PANEL_TOP_ROUNDED: string = 'playerPanelTopRounded';
   static readonly SHOW_VIDEO_BGM_ENTRY: string = 'showVideoBgmEntry';
   static readonly PLAYER_INTRO_WRAP_CHIPS: string = 'playerIntroWrapChips';
   static readonly PLAYER_INTRO_COLLAPSE_CHIPS: string = 'playerIntroCollapseChips';

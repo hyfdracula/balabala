@@ -27,8 +27,12 @@ import {
  * - 统一封装视频/番剧卡片负载规范化、可转发好友列表筛选合并与私信业务错误码映射。
  */
 
-export const BILI_IM_GRPC_PRIMARY_BASE: string = 'https://app.bilibili.com';
-export const BILI_IM_GRPC_FALLBACK_BASE: string = 'https://grpc.biliapi.net';
+// 官方原生 gRPC 网关 `grpc.biliapi.net` 置为主域名，`app.bilibili.com` 作为故障降级备域名：
+// 实测 `app.bilibili.com` 在 HTTP/2（鸿蒙 rcp 默认 ALPN 协商 h2）下会被 OpenResty WAF 直接返回
+// `grpc-status: 9 / grpc-message: request was banned / x-sec-request-id`，导致 ShareList 与 SendMsg 均被拦截；
+// 而 `grpc.biliapi.net`（Tengine 原生 gRPC 网关）在 HTTP/2 下可稳定直达 IM 后端，与评论/搜索 gRPC 保持一致。
+export const BILI_IM_GRPC_PRIMARY_BASE: string = 'https://grpc.biliapi.net';
+export const BILI_IM_GRPC_FALLBACK_BASE: string = 'https://app.bilibili.com';
 export const BILI_GRPC_IM_SEND_MSG: string = '/bilibili.im.interface.v1.ImInterface/SendMsg';
 export const BILI_GRPC_IM_SHARE_LIST: string = '/bilibili.im.interface.v1.ImInterface/ShareList';
 
@@ -89,6 +93,12 @@ export interface ImShareSessionRaw {
   talkerUname: string;
   talkerIcon: string;
   officialType: number;
+}
+
+export interface ImShareRelationCandidate {
+  mid: number;
+  uname: string;
+  face: string;
 }
 
 export interface WhisperVideoCardBuildInput {
@@ -498,9 +508,9 @@ export function buildSafeWhisperEmoteRegistration(
   };
 }
 
-/** 编码 `bilibili.im.interface.v1.ReqShareList` Protobuf 字节流 */
+/** 编码 `bilibili.im.interface.v1.ReqShareList` Protobuf 字节流（im.proto 上限为 20） */
 export function encodeImShareListReq(size: number = 12, source: number = 0): Uint8Array {
-  const cleanSize: number = Math.max(1, Math.min(50, Math.floor(Number.isFinite(size) ? size : 12)));
+  const cleanSize: number = Math.max(1, Math.min(20, Math.floor(Number.isFinite(size) ? size : 12)));
   const out: number[] = [];
   appendIntField(out, 1, cleanSize);
   if (Number.isFinite(source) && source > 0) {
@@ -587,12 +597,45 @@ export function decodeImShareListReply(buf: Uint8Array): ImShareSessionRaw[] {
   return out;
 }
 
+/** 判定 talkerId 是否属于 B 站已知合成系统/小助手保留号段（如社区中心 844424930131966 等） */
+export function isKnownSystemWhisperTalkerId(talkerId: number): boolean {
+  if (!Number.isFinite(talkerId) || talkerId <= 0) {
+    return false;
+  }
+  const id: number = Math.floor(talkerId);
+  return id >= 844424930131900 && id <= 844424930132100;
+}
+
+/**
+ * 判定 Web `get_sessions` 会话条目是否属于只读系统号：
+ * - `system_msg_type > 0` 或命中已知系统保留号段必为系统号；
+ * - 仅在 `account_info` 携带非空 `name` 或 `pic_url` 时才视作系统账号信息，
+ *   避免服务端下发空对象 `account_info: {}` 时误伤全部普通私信好友。
+ */
+export function isWhisperSessionSystemAccount(
+  talkerId: number,
+  systemMsgType: number,
+  accountInfoName: string,
+  accountInfoPic: string
+): boolean {
+  if (Number.isFinite(systemMsgType) && Math.floor(systemMsgType) > 0) {
+    return true;
+  }
+  if (isKnownSystemWhisperTalkerId(talkerId)) {
+    return true;
+  }
+  return accountInfoName.trim() !== '' || accountInfoPic.trim() !== '';
+}
+
 /** 判断某条私信会话是否可作为视频转发接收方（过滤系统通知号、小助手、客服与本人） */
 export function isShareableWhisperSession(item: WhisperSessionItem, myMid: number = 0): boolean {
   if (!Number.isFinite(item.talkerId) || item.talkerId <= 0) {
     return false;
   }
   if (myMid > 0 && Math.floor(item.talkerId) === Math.floor(myMid)) {
+    return false;
+  }
+  if (isKnownSystemWhisperTalkerId(item.talkerId)) {
     return false;
   }
   if (item.isSystemAccount === true) {
@@ -608,16 +651,115 @@ export function isShareableWhisperSession(item: WhisperSessionItem, myMid: numbe
   return true;
 }
 
+/** 解析 `/x/relation/friends` 或 `/x/relation/followings` 返回的好友候选列表（兼容 data.list 或 data 数组） */
+export function parseShareRelationCandidates(raw: Record<string, Object> | null): ImShareRelationCandidate[] {
+  if (raw === null) {
+    return [];
+  }
+  const rawData: Object | undefined = raw['data'];
+  let list: Object[] | null = null;
+  if (Array.isArray(rawData)) {
+    list = rawData as Object[];
+  } else {
+    const dataObj: Record<string, Object> | null = asObj(rawData);
+    if (dataObj !== null && Array.isArray(dataObj['list'])) {
+      list = dataObj['list'] as Object[];
+    }
+  }
+  if (list === null || list.length === 0) {
+    return [];
+  }
+  const out: ImShareRelationCandidate[] = [];
+  const seen: Set<number> = new Set<number>();
+  for (let i = 0; i < list.length; i++) {
+    const o: Record<string, Object> | null = asObj(list[i]);
+    if (o === null) {
+      continue;
+    }
+    const mid: number = Math.floor(asNum(o['mid'], 0));
+    if (mid <= 0 || seen.has(mid)) {
+      continue;
+    }
+    seen.add(mid);
+    const uname: string = asStr(o['uname'] ?? o['name']).trim();
+    const face: string = asStr(o['face'] ?? o['pic_url']).trim();
+    out.push({
+      mid: mid,
+      uname: uname,
+      face: face
+    });
+  }
+  return out;
+}
+
 /**
- * 合并官方 gRPC ShareList 与过滤后的 Web 最近私信好友列表：
- * - 官方 ShareList 排前，随后补充普通私信好友（彻底过滤社区中心/UP主小助手等只读系统号）；
- * - 按 talkerId + sessionType 去重并补全缺失头像与昵称。
+ * 解析私信批量用户卡片接口响应（同时兼容两种官方结构）：
+ * - `/x/polymer/pc-electron/v1/user/cards`：`data` 为 `{ [mid]: { name, face } }` 对象；
+ * - `api.vc.bilibili.com/account/v1/user/cards`：`data` 为 `[{ mid, name, face }]` 数组。
+ */
+export function parseWhisperUserCardsMap(rawData: Object | undefined | null): Map<number, ImShareRelationCandidate> {
+  const out: Map<number, ImShareRelationCandidate> = new Map<number, ImShareRelationCandidate>();
+  if (rawData === undefined || rawData === null) {
+    return out;
+  }
+  if (Array.isArray(rawData)) {
+    const arr: Object[] = rawData as Object[];
+    for (let i = 0; i < arr.length; i++) {
+      const o: Record<string, Object> | null = asObj(arr[i]);
+      if (o === null) {
+        continue;
+      }
+      const mid: number = Math.floor(asNum(o['mid'], 0));
+      if (mid <= 0) {
+        continue;
+      }
+      out.set(mid, {
+        mid: mid,
+        uname: asStr(o['name'] ?? o['uname']).trim(),
+        face: asStr(o['face'] ?? o['pic_url']).trim()
+      });
+    }
+    return out;
+  }
+  const mapObj: Record<string, Object> | null = asObj(rawData);
+  if (mapObj === null) {
+    return out;
+  }
+  const keys: string[] = Object.keys(mapObj);
+  for (let i = 0; i < keys.length; i++) {
+    const k: string = keys[i];
+    const uo: Record<string, Object> | null = asObj(mapObj[k]);
+    if (uo === null) {
+      continue;
+    }
+    const midFromKey: number = Math.floor(asNum(k, 0));
+    const midFromBody: number = Math.floor(asNum(uo['mid'], 0));
+    const mid: number = midFromBody > 0 ? midFromBody : midFromKey;
+    if (mid <= 0) {
+      continue;
+    }
+    out.set(mid, {
+      mid: mid,
+      uname: asStr(uo['name'] ?? uo['uname']).trim(),
+      face: asStr(uo['face'] ?? uo['pic_url']).trim()
+    });
+  }
+  return out;
+}
+
+/**
+ * 合并官方 gRPC ShareList、Web 最近私信好友、B 站互关好友与关注列表兜底：
+ * - 优先级：gRPC ShareList（最近分享） -> Web 最近私信真人/群聊 -> `/x/relation/friends` 互关好友；
+ * - 仅当上述三层均为空时，才按需回落至 `fallbackFollowings`（常访问关注），避免向已有真实好友列表混入无关大 UP 主；
+ * - 全程过滤本人与系统通知号，按 talkerId + sessionType 去重并交叉补全缺失头像与昵称。
  */
 export function mergeWhisperShareContacts(
   grpcItems: ImShareSessionRaw[],
   webSessions: WhisperSessionItem[],
   myMid: number = 0,
-  limit: number = 12
+  limit: number = 12,
+  mutualFriends?: ImShareRelationCandidate[],
+  fallbackFollowings?: ImShareRelationCandidate[]
 ): WhisperSessionItem[] {
   const maxItems: number = Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 12));
   const out: WhisperSessionItem[] = [];
@@ -628,27 +770,28 @@ export function mergeWhisperShareContacts(
     if (!Number.isFinite(g.talkerId) || g.talkerId <= 0) {
       continue;
     }
-    if (myMid > 0 && Math.floor(g.talkerId) === Math.floor(myMid)) {
+    const tid: number = Math.floor(g.talkerId);
+    if ((myMid > 0 && tid === Math.floor(myMid)) || isKnownSystemWhisperTalkerId(tid)) {
       continue;
     }
-    const key: string = String(Math.floor(g.talkerId)) + '_1';
+    const key: string = String(tid) + '_1';
     if (indexByKey.has(key)) {
       continue;
     }
+    if (out.length >= maxItems) {
+      break;
+    }
     indexByKey.set(key, out.length);
     out.push({
-      talkerId: Math.floor(g.talkerId),
+      talkerId: tid,
       sessionType: 1,
-      uname: g.talkerUname !== '' ? g.talkerUname : ('用户 ' + String(Math.floor(g.talkerId))),
+      uname: g.talkerUname !== '' ? g.talkerUname : ('用户 ' + String(tid)),
       face: normalizeShareAvatarUrl(g.talkerIcon),
       lastMsg: '',
       lastTimeSec: 0,
       unreadCount: 0,
       isSystemAccount: false
     });
-    if (out.length >= maxItems) {
-      return out;
-    }
   }
 
   for (let i = 0; i < webSessions.length; i++) {
@@ -669,6 +812,9 @@ export function mergeWhisperShareContacts(
       }
       continue;
     }
+    if (out.length >= maxItems) {
+      continue;
+    }
     indexByKey.set(key, out.length);
     out.push({
       talkerId: Math.floor(w.talkerId),
@@ -682,9 +828,55 @@ export function mergeWhisperShareContacts(
       maxSeqno: w.maxSeqno,
       isSystemAccount: false
     });
-    if (out.length >= maxItems) {
-      break;
+  }
+
+  const appendRelationList = (candidates: ImShareRelationCandidate[] | undefined, allowAppend: boolean): void => {
+    if (candidates === undefined || candidates.length === 0) {
+      return;
     }
+    for (let i = 0; i < candidates.length; i++) {
+      const c: ImShareRelationCandidate = candidates[i];
+      if (!Number.isFinite(c.mid) || c.mid <= 0) {
+        continue;
+      }
+      const tid: number = Math.floor(c.mid);
+      if ((myMid > 0 && tid === Math.floor(myMid)) || isKnownSystemWhisperTalkerId(tid)) {
+        continue;
+      }
+      const normName: string = c.uname.trim();
+      const normFace: string = normalizeShareAvatarUrl(c.face);
+      const key: string = String(tid) + '_1';
+      const existingIdx: number | undefined = indexByKey.get(key);
+      if (existingIdx !== undefined) {
+        const cur: WhisperSessionItem = out[existingIdx];
+        if (cur.face === '' && normFace !== '') {
+          cur.face = normFace;
+        }
+        if (cur.uname.startsWith('用户 ') && normName !== '') {
+          cur.uname = normName;
+        }
+        continue;
+      }
+      if (!allowAppend || out.length >= maxItems) {
+        continue;
+      }
+      indexByKey.set(key, out.length);
+      out.push({
+        talkerId: tid,
+        sessionType: 1,
+        uname: normName !== '' ? normName : ('用户 ' + String(tid)),
+        face: normFace,
+        lastMsg: '',
+        lastTimeSec: 0,
+        unreadCount: 0,
+        isSystemAccount: false
+      });
+    }
+  };
+
+  appendRelationList(mutualFriends, true);
+  if (out.length === 0) {
+    appendRelationList(fallbackFollowings, true);
   }
 
   return out;
@@ -789,9 +981,48 @@ export function isGrpcContentType(headers: Record<string, string>): boolean {
   return false;
 }
 
+function getHeaderCaseInsensitive(headers: Record<string, string>, targetLower: string): string {
+  const keys: string[] = Object.keys(headers);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === targetLower) {
+      return (headers[keys[i]] ?? '').trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * 判定 IM gRPC 响应是否被边缘网关/WAF 拦截而从未抵达真实 IM 业务服务：
+ * - 典型特征：携带 `x-sec-request-id` 或 `grpc-message` 含 `banned`/`blocked`/`forbidden`（且缺少 `bili-status-code` 与 `grpc-status-details-bin`）；
+ * - 或边缘返回 gRPC `12 (UNIMPLEMENTED)` / `14 (UNAVAILABLE)` 且无业务状态头；
+ * - 此类请求在网关边缘即被拒绝，允许安全故障转移到备用 gRPC 域名，不会导致写接口重复投递。
+ */
+export function isImGrpcGatewayBlocked(headers: Record<string, string>): boolean {
+  const rawStatus: string = getHeaderCaseInsensitive(headers, 'grpc-status');
+  const grpcStatus: number = rawStatus !== '' && /^-?\d+$/.test(rawStatus) ? Number(rawStatus) : -1;
+  if (grpcStatus <= 0) {
+    return false;
+  }
+  const biliStatus: string = getHeaderCaseInsensitive(headers, 'bili-status-code');
+  const detailsBin: string = getHeaderCaseInsensitive(headers, 'grpc-status-details-bin');
+  if (biliStatus !== '' || detailsBin !== '') {
+    return false;
+  }
+  const secReqId: string = getHeaderCaseInsensitive(headers, 'x-sec-request-id');
+  if (secReqId !== '') {
+    return true;
+  }
+  const lowMsg: string = getHeaderCaseInsensitive(headers, 'grpc-message').toLowerCase();
+  if (lowMsg.indexOf('banned') >= 0 || lowMsg.indexOf('blocked') >= 0 || lowMsg.indexOf('forbidden') >= 0) {
+    return true;
+  }
+  return grpcStatus === 12 || grpcStatus === 14;
+}
+
 /**
  * 判定 IM gRPC 响应是否已到达真实业务端点（用于终止多域名故障切换）：
- * - 带有有效 `grpc-status` (>= 0) 必然终止；
+ * - 带有有效 `grpc-status` (>= 0) 且非边缘网关 WAF 拦截时终止；
+ * - 若被边缘 WAF 拒绝（如 OpenResty 返回 `grpc-status: 9 / request was banned / x-sec-request-id`），返回 `false` 以继续切换备域名；
  * - 若运营商代理/HTTP 栈丢弃了 HTTP/2 trailer，但已收到 HTTP 200 + `application/grpc` + 完整 5 字节 gRPC 帧，
  *   同样视为已抵达服务端，严禁对写接口 `SendMsg` 盲目重放到备域名导致重复发送或误报网络失败。
  */
@@ -802,6 +1033,9 @@ export function isImGrpcResponseTerminal(
 ): boolean {
   const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(headers);
   if (st.grpcStatus >= 0) {
+    if (isImGrpcGatewayBlocked(headers)) {
+      return false;
+    }
     return true;
   }
   if (!resOk || body === null || !isGrpcContentType(headers)) {
@@ -967,7 +1201,7 @@ export function formatImSendErrorMessage(code: number, rawMessage: string = ''):
   if (code === -111) {
     return '登录校验失效，请重新登录后重试';
   }
-  if (code === -352 || code === -403) {
+  if (code === -352 || code === -403 || (code === 9 && cleanRaw.toLowerCase().indexOf('banned') >= 0)) {
     return '触发风控校验，请稍后重试';
   }
   if (code === 21007) {

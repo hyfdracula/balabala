@@ -1013,12 +1013,17 @@ import {
   isGrpcContentType,
   isImAuthFailureCode,
   isImBusinessRejectCode,
+  isImGrpcGatewayBlocked,
   isImGrpcResponseTerminal,
+  isKnownSystemWhisperTalkerId,
   isShareableWhisperSession,
+  isWhisperSessionSystemAccount,
   mergeWhisperShareContacts,
   normalizeImEmoteUrl,
   normalizeShareThumbUrl,
+  parseShareRelationCandidates,
   parseWhisperEInfosJson,
+  parseWhisperUserCardsMap,
   resolveWhisperShareCardMeta
 } from '../entry/src/main/ets/core/api/BiliImGrpcCodec.ets';
 import { parseWhisperMessageContent } from '../entry/src/main/ets/core/api/WhisperMessageParser.ets';
@@ -1739,9 +1744,15 @@ import {
   PLAYER_INFO_BOX_CONTINUOUS,
   PLAYER_INFO_BOX_STYLE_DEFAULT,
   PLAYER_INFO_BOX_STYLE_OPTIONS,
+  PLAYER_INFO_PANEL_TOP_RADIUS_ROUNDED_VP,
   PLAYER_INFO_PANEL_TOP_RADIUS_VP,
+  PLAYER_PANEL_TOP_ROUNDED_DEFAULT,
+  formatPlayerPanelTopRoundedStatusLabel,
+  formatPlayerPanelTopRoundedSubtitle,
+  formatPlayerPanelTopRoundedToast,
   isContinuousPlayerInfoBox,
   normalizePlayerInfoBoxStyle,
+  normalizePlayerPanelTopRounded,
   playerInfoBoxStyleFullLabel,
   playerInfoBoxStyleShortLabel,
   playerInfoBoxStyleToastText,
@@ -2515,12 +2526,16 @@ import {
   resolvePlayerHeroCurveParams,
   resolvePlayerHeroFlyerBg,
   resolvePlayerHeroFlyerPlan,
+  resolvePlayerHeroFlyerSurfaceBg,
   resolvePlayerHeroPopChoreography,
   resolvePlayerHeroPopSnapFit,
   resolvePlayerHeroPushChoreography,
+  resolvePlayerStageCoverSrc,
   shouldDeferAvPlayerCreateOnHeroPush,
   shouldDeferPlayerPopSideEffects,
   shouldDeferPlayerScopeEntryDuringHeroPush,
+  shouldHeroFlyerForceContain,
+  shouldHoldDefaultStageForManualCover,
   shouldRenderStagePopSnapOverlay,
   shouldSyncLoadHeroCover
 } from '../entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets';
@@ -3162,17 +3177,22 @@ import {
   PORTRAIT_EXPAND_COMMENT_COLLAPSE_COOLDOWN_MS,
   PORTRAIT_EXPAND_POST_DRAG_FLING_GUARD_MS,
   PORTRAIT_EXPAND_SETTLE_EPSILON_VP,
+  PORTRAIT_EXPAND_VELOCITY_STALE_MS,
   PORTRAIT_VIDEO_DEFAULT_EXPAND_DEFAULT,
   PORTRAIT_VIDEO_PULL_EXPAND_DEFAULT,
   PortraitExpandDragTracker,
+  PortraitExpandFrameCoalescer,
   PortraitExpandHostState,
   resolvePortraitAnchoredVideoBox,
   resolvePortraitAnchoredVideoTransform,
   resolvePortraitAutoExpandOnEnter,
   resolvePortraitExpandCompositorPose,
+  resolvePortraitExpandCoverPose,
   resolvePortraitExpandDragFinish,
   resolvePortraitExpandDragStep,
   resolvePortraitExpandProgress,
+  resolvePortraitExpandSettleBaseMs,
+  resolvePortraitExpandSettleCurveSpec,
   resolvePortraitExpandSettleFallbackMs,
   resolvePortraitExpandSettlePlan,
   resolvePortraitStageEffectiveHeight,
@@ -17344,8 +17364,8 @@ describe('Suite 79: Private Message Video Card Forwarding via App IM gRPC (#349)
   it('encodes ReqSendMsg / decodes 64-bit RspSendMsg and round-trips ReqShareList / RspShareList', () => {
     assert.equal(BILI_GRPC_IM_SEND_MSG, '/bilibili.im.interface.v1.ImInterface/SendMsg');
     assert.equal(BILI_GRPC_IM_SHARE_LIST, '/bilibili.im.interface.v1.ImInterface/ShareList');
-    assert.equal(BILI_IM_GRPC_PRIMARY_BASE, 'https://app.bilibili.com');
-    assert.equal(BILI_IM_GRPC_FALLBACK_BASE, 'https://grpc.biliapi.net');
+    assert.equal(BILI_IM_GRPC_PRIMARY_BASE, 'https://grpc.biliapi.net');
+    assert.equal(BILI_IM_GRPC_FALLBACK_BASE, 'https://app.bilibili.com');
 
     const devId = generateImDevId();
     assert.match(devId, /^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/);
@@ -72599,14 +72619,14 @@ describe('Suite 383: Cross-Issue Synthesis & Sibling Elevation Regression (#767 
     assert.equal(isSearchItemNewBadgeActive('sr_bg_offline_download', '1.8.16'), true);
     assert.equal(hasUnseenNewBadgeForParent('home_filter', '1.8.16', []), true);
     assert.equal(hasUnseenNewBadgeForParent('bg_offline_download', '1.8.16', []), true);
-    assert.equal(countUnseenNewBadgesForParent('play_settings', '1.8.16', []), 4);
+    assert.equal(countUnseenNewBadgesForParent('play_settings', '1.8.16', []), 5);
     assert.equal(countUnseenNewBadgesForParent('gesture', '1.8.16', []), 2);
 
     // Multi-parent dismissal: visiting settings_gesture clears comment_swipe_free_dock + long_press_hide_controls
     const gestureSeen = collectActiveBadgeIdsForRoute('settings_gesture', '1.8.16');
     assert.deepEqual(gestureSeen, ['comment_swipe_free_dock', 'long_press_hide_controls']);
     assert.equal(hasUnseenNewBadgeForParent('gesture', '1.8.16', gestureSeen), false);
-    assert.equal(countUnseenNewBadgesForParent('play_settings', '1.8.16', gestureSeen), 3);
+    assert.equal(countUnseenNewBadgesForParent('play_settings', '1.8.16', gestureSeen), 4);
 
     const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     const settingsPageSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
@@ -76627,3 +76647,888 @@ describe('Suite 405: Medium Security Hardening (#25 M1-M6)', () => {
   });
 });
 
+// ============================================================================
+// Suite 406: Share Friend List Resilience — IM gRPC Primary Host, WAF Failover,
+// Empty account_info Guard & Mutual-Friends Cascade (#776)
+// ============================================================================
+describe('Suite 406: Share Friend List Resilience — IM gRPC Primary Host, WAF Failover & Mutual-Friends Cascade (#776)', () => {
+  it('routes IM gRPC to native grpc.biliapi.net primary and triggers host failover on OpenResty WAF bans without replaying real business rejects (#776)', () => {
+    assert.equal(BILI_IM_GRPC_PRIMARY_BASE, 'https://grpc.biliapi.net');
+    assert.equal(BILI_IM_GRPC_FALLBACK_BASE, 'https://app.bilibili.com');
+
+    // OpenResty HTTP/2 edge WAF ban observed on app.bilibili.com MUST allow failover to secondary host
+    const openrestyBanHeaders: Record<string, string> = {
+      'content-type': 'application/grpc',
+      'server': 'openresty',
+      'x-sec-request-id': '2ea68df4-9ea6-5511-0000-0000d535816c',
+      'grpc-status': '9',
+      'grpc-message': 'request was banned'
+    };
+    assert.equal(isImGrpcGatewayBlocked(openrestyBanHeaders), true);
+    assert.equal(isImGrpcResponseTerminal(true, openrestyBanHeaders, null), false);
+
+    // Mixed-case headers & edge UNAVAILABLE(14)/UNIMPLEMENTED(12) without business status also fail over
+    assert.equal(isImGrpcGatewayBlocked({
+      'Grpc-Status': '9',
+      'Grpc-Message': 'request was banned'
+    }), true);
+    assert.equal(isImGrpcGatewayBlocked({
+      'grpc-status': '14',
+      'grpc-message': 'upstream unavailable'
+    }), true);
+    assert.equal(isImGrpcGatewayBlocked({
+      'grpc-status': '12',
+      'grpc-message': 'unimplemented'
+    }), true);
+
+    // Real IM backend responses (bili-status-code / grpc-status-details-bin / UNAUTHENTICATED 16 / OK 0) MUST remain terminal
+    const realAuthReject: Record<string, string> = {
+      'content-type': 'application/grpc',
+      'bili-status-code': '-101',
+      'grpc-status': '2',
+      'grpc-message': '-101',
+      'grpc-status-details-bin': 'CAISBC0xMDE='
+    };
+    assert.equal(isImGrpcGatewayBlocked(realAuthReject), false);
+    assert.equal(isImGrpcResponseTerminal(true, realAuthReject, null), true);
+
+    const realUnauth16: Record<string, string> = {
+      'content-type': 'application/grpc',
+      'grpc-status': '16',
+      'grpc-message': 'UNAUTHENTICATED'
+    };
+    assert.equal(isImGrpcGatewayBlocked(realUnauth16), false);
+    assert.equal(isImGrpcResponseTerminal(true, realUnauth16, null), true);
+
+    const realOk: Record<string, string> = {
+      'content-type': 'application/grpc',
+      'grpc-status': '0'
+    };
+    assert.equal(isImGrpcGatewayBlocked(realOk), false);
+    assert.equal(isImGrpcResponseTerminal(true, realOk, null), true);
+
+    // Even if both hosts are WAF-banned, user gets readable Chinese guidance instead of raw error 9
+    assert.equal(formatImSendErrorMessage(9, 'request was banned'), '触发风控校验，请稍后重试');
+
+    // ReqShareList size is clamped to official im.proto max (20)
+    const clampedReq = encodeImShareListReq(50, 0);
+    const tag = readVarint(clampedReq, 0, clampedReq.byteLength);
+    assert.equal(tag.ok, true);
+    assert.equal(Number(tag.val >> 3n), 1);
+    const val = readVarint(clampedReq, tag.nextPos, clampedReq.byteLength);
+    assert.equal(val.ok, true);
+    assert.equal(Number(val.val), 20);
+  });
+
+  it('prevents empty account_info objects from filtering out human users while blocking synthetic system talker IDs (#776)', () => {
+    // Empty account_info: {} with system_msg_type=0 on a normal user or 16-digit UID must NOT be classified as system account
+    assert.equal(isWhisperSessionSystemAccount(20002, 0, '', ''), false);
+    assert.equal(isWhisperSessionSystemAccount(3546387654321098, 0, '  ', ''), false);
+    assert.equal(isKnownSystemWhisperTalkerId(20002), false);
+    assert.equal(isKnownSystemWhisperTalkerId(3546387654321098), false);
+
+    // Real system accounts (system_msg_type > 0, populated account_info, or synthetic 8444249301319xx IDs) remain blocked
+    assert.equal(isWhisperSessionSystemAccount(37090048, 7, '', ''), true);
+    assert.equal(isWhisperSessionSystemAccount(123456, 0, '社区中心', ''), true);
+    assert.equal(isWhisperSessionSystemAccount(844424930131966, 0, '', ''), true);
+    assert.equal(isKnownSystemWhisperTalkerId(844424930131966), true);
+
+    // isShareableWhisperSession also blocks synthetic system IDs even when isSystemAccount was not pre-tagged
+    assert.equal(isShareableWhisperSession({
+      talkerId: 844424930131966,
+      sessionType: 1,
+      uname: '用户 844424930131966',
+      face: '',
+      lastMsg: '',
+      lastTimeSec: 100,
+      unreadCount: 0
+    }, 10001), false);
+  });
+
+  it('parses dual user-card schemas and merges gRPC ShareList, Web sessions, mutual friends & empty-state followings fallback cleanly (#776)', () => {
+    // Dual user-card schemas: pc-electron map vs vc account/v1 array
+    const mapCards = parseWhisperUserCardsMap({
+      '20002': { mid: 20002, name: '好友甲', face: 'http://i0.hdslb.com/bfs/face/a.jpg' },
+      '30003': { name: '好友乙', face: 'https://i1.hdslb.com/bfs/face/b.jpg' }
+    });
+    assert.equal(mapCards.get(20002)?.uname, '好友甲');
+    assert.equal(mapCards.get(30003)?.uname, '好友乙');
+
+    const arrCards = parseWhisperUserCardsMap([
+      { mid: '40004', name: '好友丙', face: 'https://i2.hdslb.com/bfs/face/c.jpg' },
+      { mid: 50005, uname: '好友丁', pic_url: 'https://i2.hdslb.com/bfs/face/d.jpg' }
+    ]);
+    assert.equal(arrCards.get(40004)?.uname, '好友丙');
+    assert.equal(arrCards.get(50005)?.uname, '好友丁');
+    assert.equal(arrCards.get(50005)?.face, 'https://i2.hdslb.com/bfs/face/d.jpg');
+
+    // Parse /x/relation/friends & /x/relation/followings payloads (deduped)
+    const relParsed = parseShareRelationCandidates({
+      code: 0,
+      data: {
+        list: [
+          { mid: 10001, uname: '本人', face: 'https://i0.hdslb.com/bfs/face/me.jpg' },
+          { mid: 20002, uname: '互关好友A', face: 'http://i0.hdslb.com/bfs/face/fa.jpg' },
+          { mid: 20002, uname: '重复条目', face: '' },
+          { mid: 60006, uname: '互关好友B', face: '//i1.hdslb.com/bfs/face/fb.jpg' }
+        ]
+      }
+    });
+    assert.equal(relParsed.length, 3);
+    assert.equal(relParsed[1].mid, 20002);
+    assert.equal(relParsed[2].mid, 60006);
+
+    const followings = [
+      { mid: 70007, uname: '大UP主1', face: 'https://i0.hdslb.com/bfs/face/up1.jpg' },
+      { mid: 80008, uname: '大UP主2', face: 'https://i0.hdslb.com/bfs/face/up2.jpg' }
+    ];
+
+    // Case 1: Recent Web session has placeholder name/empty face; mutual friends backfills it AND appends new mutual friends;
+    // followings fallback is NOT mixed in when real friends already exist
+    const withMutuals = mergeWhisperShareContacts(
+      [{ talkerId: 844424930131966, talkerUname: '系统号', talkerIcon: '', officialType: -1 }],
+      [
+        {
+          talkerId: 20002,
+          sessionType: 1,
+          uname: '用户 20002',
+          face: '',
+          lastMsg: 'hi',
+          lastTimeSec: 1000,
+          unreadCount: 0
+        }
+      ],
+      10001,
+      12,
+      relParsed,
+      followings
+    );
+    assert.equal(withMutuals.length, 2);
+    assert.equal(withMutuals[0].talkerId, 20002);
+    assert.equal(withMutuals[0].uname, '互关好友A');
+    assert.equal(withMutuals[0].face, 'https://i0.hdslb.com/bfs/face/fa.jpg@100w.webp');
+    assert.equal(withMutuals[1].talkerId, 60006);
+    assert.equal(withMutuals[1].uname, '互关好友B');
+    assert.equal(withMutuals[1].face, 'https://i1.hdslb.com/bfs/face/fb.jpg@100w.webp');
+
+    // Case 2: Only system accounts in DM inbox AND 0 mutual friends -> falls back cleanly to followings
+    const emptyToFollowings = mergeWhisperShareContacts(
+      [],
+      [
+        {
+          talkerId: 37090048,
+          sessionType: 1,
+          uname: 'UP主小助手',
+          face: '',
+          lastMsg: '通知',
+          lastTimeSec: 999,
+          unreadCount: 0,
+          systemMsgType: 7,
+          isSystemAccount: true
+        }
+      ],
+      10001,
+      12,
+      [],
+      followings
+    );
+    assert.equal(emptyToFollowings.length, 2);
+    assert.equal(emptyToFollowings[0].talkerId, 70007);
+    assert.equal(emptyToFollowings[1].talkerId, 80008);
+
+    // Case 3: gRPC fills exact limit=2, yet Web/mutuals still backfill missing avatar on existing item without exceeding limit
+    const cappedBackfill = mergeWhisperShareContacts(
+      [
+        { talkerId: 20002, talkerUname: '', talkerIcon: '', officialType: -1 },
+        { talkerId: 90009, talkerUname: '最近好友C', talkerIcon: 'https://i0.hdslb.com/bfs/face/c.jpg', officialType: -1 }
+      ],
+      [],
+      10001,
+      2,
+      relParsed,
+      followings
+    );
+    assert.equal(cappedBackfill.length, 2);
+    assert.equal(cappedBackfill[0].uname, '互关好友A');
+    assert.equal(cappedBackfill[0].face, 'https://i0.hdslb.com/bfs/face/fa.jpg@100w.webp');
+    assert.equal(cappedBackfill[1].talkerId, 90009);
+  });
+
+  it('locks down #776 BiliMessageApi WBI/412 hardening, cooldown bypass, dual cards & mutual-friends fallback wiring with zero literal Emoji (#776)', () => {
+    const codecSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliImGrpcCodec.ets'), 'utf8');
+    const msgApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliMessageApi.ets'), 'utf8');
+
+    assert.equal(codecSrc.includes('isImGrpcGatewayBlocked('), true);
+    assert.equal(codecSrc.includes('isWhisperSessionSystemAccount('), true);
+    assert.equal(codecSrc.includes('parseShareRelationCandidates('), true);
+    assert.equal(codecSrc.includes('parseWhisperUserCardsMap('), true);
+
+    assert.equal(msgApiSrc.includes('await BiliHttp.ensureBuvid();'), true);
+    assert.equal(msgApiSrc.includes('res.code === -412 || res.statusCode === 412'), true);
+    assert.equal(msgApiSrc.includes("'/account/v1/user/cards'"), true);
+    assert.equal(msgApiSrc.includes("'/x/relation/friends'"), true);
+    assert.equal(msgApiSrc.includes("'/x/relation/followings'"), true);
+    assert.equal(msgApiSrc.includes('isWhisperSessionSystemAccount(talkerId, sysType, accName, accPic)'), true);
+    assert.equal(msgApiSrc.includes('BiliMessageApi.fetchMutualFriendsForShare('), true);
+    assert.equal(msgApiSrc.includes('BiliMessageApi.fetchFollowingsFallbackForShare('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(codecSrc), false, 'BiliImGrpcCodec.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(msgApiSrc), false, 'BiliMessageApi.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 407: Video Detail Info Panel Top Rounded Corners Toggle (#774)
+// ============================================================================
+describe('Suite 407: Video Detail Info Panel Top Rounded Corners Toggle (#774)', () => {
+  it('resolves flat default vs optional 14vp rounded top corners across card/continuous, handles, GPU compositing, wide-split & collapsed states (#774)', () => {
+    assert.equal(PLAYER_PANEL_TOP_ROUNDED_DEFAULT, false);
+    assert.equal(PLAYER_INFO_PANEL_TOP_RADIUS_VP, 0);
+    assert.equal(PLAYER_INFO_PANEL_TOP_RADIUS_ROUNDED_VP, 14);
+    assert.equal(normalizePlayerPanelTopRounded(undefined), false);
+    assert.equal(normalizePlayerPanelTopRounded(null), false);
+    assert.equal(normalizePlayerPanelTopRounded(false), false);
+    assert.equal(normalizePlayerPanelTopRounded(true), true);
+
+    assert.ok(formatPlayerPanelTopRoundedSubtitle(true).includes('14vp'));
+    assert.ok(formatPlayerPanelTopRoundedSubtitle(false).includes('14vp'));
+    assert.equal(formatPlayerPanelTopRoundedStatusLabel(true), '已开启（14vp）');
+    assert.equal(formatPlayerPanelTopRoundedStatusLabel(false), '已关闭（平直）');
+    assert.ok(formatPlayerPanelTopRoundedToast(true).includes('顶部圆角'));
+    assert.ok(formatPlayerPanelTopRoundedToast(false).includes('平直'));
+
+    const styles: Array<string | undefined | null> = [
+      PLAYER_INFO_BOX_CARD,
+      PLAYER_INFO_BOX_CONTINUOUS,
+      undefined,
+      null
+    ];
+    for (const st of styles) {
+      for (const hasHandle of [false, true]) {
+        // Default OFF -> always flat 0vp + no black corner backdrop
+        for (const gpuComp of [false, true]) {
+          const off = resolvePlayerInfoPanelShellChrome(st, hasHandle, gpuComp, false, false, false);
+          assert.equal(off.topRadiusVp, 0);
+          assert.equal(off.useBlackCornerBackdrop, false);
+        }
+
+        // Toggle ON, settled vertical stack (both card & continuous, with or without top handle) -> 14vp + #000000 backdrop
+        const onSettled = resolvePlayerInfoPanelShellChrome(st, hasHandle, false, true, false, false);
+        assert.equal(onSettled.topRadiusVp, 14);
+        assert.equal(onSettled.useBlackCornerBackdrop, true);
+
+        // Toggle ON, GPU compositing (portrait expand or video collapse drag/settle) -> keep 14vp, transparent outer host
+        const onGpu = resolvePlayerInfoPanelShellChrome(st, hasHandle, true, true, false, false);
+        assert.equal(onGpu.topRadiusVp, 14);
+        assert.equal(onGpu.useBlackCornerBackdrop, false);
+
+        // Toggle ON, wide-split side-by-side (tablet/tri-fold/PC) -> forced flat 0vp, no black corner against status bar
+        const onWide = resolvePlayerInfoPanelShellChrome(st, hasHandle, false, true, true, false);
+        assert.equal(onWide.topRadiusVp, 0);
+        assert.equal(onWide.useBlackCornerBackdrop, false);
+
+        // Toggle ON, settled collapsed compact 48vp top bar -> flat 0vp flush beneath hairline divider
+        const onCollapsed = resolvePlayerInfoPanelShellChrome(st, hasHandle, false, true, false, true);
+        assert.equal(onCollapsed.topRadiusVp, 0);
+        assert.equal(onCollapsed.useBlackCornerBackdrop, false);
+      }
+    }
+  });
+
+  it('closes full config/domain/backup/reset/telemetry/badge/search/UI wiring and contains zero literal Emoji (#774)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.playerPanelTopRounded, false);
+
+    const changed = defaultAppSettings();
+    changed.playerPanelTopRounded = true;
+    assert.equal(classifyPrefsFieldDomain('playerPanelTopRounded'), 'playback');
+    const diff = computeChangedPrefsDomains(def, changed);
+    assert.equal(diff.playback, true);
+
+    const reset = buildResetAppSettings(changed, def, defaultPrefsResetOptions());
+    assert.equal(reset.playerPanelTopRounded, false);
+
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('playerPanelTopRounded'), true);
+    assert.equal(isSettingNewBadgeActive('player_panel_top_rounded', '1.8.16'), true);
+    assert.equal(isSettingNewBadgeActive('player_panel_top_rounded', '1.8.18'), false);
+    assert.equal(isSearchItemNewBadgeActive('sr_player_panel_top_rounded', '1.8.16'), true);
+
+    const searchEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_panel_top_rounded');
+    assert.ok(searchEntry !== undefined);
+    assert.equal(searchEntry.route, 'settings_player');
+    assert.equal(searchEntry.anchorId, 'panel_top_rounded');
+    assert.equal(searchEntry.basic, true);
+    assert.equal(searchEntry.simpleId, 'play_settings');
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = read('entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets');
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const domainsSrc = read('entry/src/main/ets/core/storage/PrefsDomains.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const telemetrySrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const moreSrc = read('entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets');
+    const settingsPlayerSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+    const registrySrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    const badgeSrc = read('entry/src/main/ets/feature/settings/SettingsNewBadgeCatalog.ets');
+
+    assert.equal(keysSrc.includes("PLAYER_PANEL_TOP_ROUNDED: string = 'playerPanelTopRounded'"), true);
+    assert.equal(prefsSrc.includes('StorageKeys.PLAYER_PANEL_TOP_ROUNDED'), true);
+    assert.equal(backupSrc.includes("'playerPanelTopRounded'"), true);
+    assert.equal(playerSrc.includes('@StorageLink(StorageKeys.PLAYER_PANEL_TOP_ROUNDED) playerPanelTopRounded: boolean'), true);
+    assert.equal(playerSrc.includes('{ topLeft: r, topRight: r, bottomLeft: 0, bottomRight: 0 }'), true);
+    assert.equal(moreSrc.includes("id('player_more_panel_top_rounded_toggle')"), true);
+    assert.equal(settingsPlayerSrc.includes("id('settings_player_panel_top_rounded_toggle_simple')"), true);
+    assert.equal(settingsPlayerSrc.includes("id('settings_player_panel_top_rounded_toggle')"), true);
+    assert.equal(settingsPlayerSrc.includes("newBadgeId: 'settings_new_badge_player_panel_top_rounded_simple'"), true);
+    assert.equal(settingsPlayerSrc.includes("newBadgeId: 'settings_new_badge_player_panel_top_rounded'"), true);
+    assert.equal((settingsPlayerSrc.match(/this\.recordAnchor\('panel_top_rounded', n\);/g) || []).length, 2);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerInfoBoxStylePolicy.ets', policySrc],
+      ['StorageKeys.ets', keysSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsDomains.ets', domainsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['PrefsTelemetryRules.ets', telemetrySrc],
+      ['PlayerPage.ets', playerSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSrc],
+      ['SettingsPlayerPages.ets', settingsPlayerSrc],
+      ['SettingsRegistry.ets', registrySrc],
+      ['SettingsNewBadgeCatalog.ets', badgeSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 408: Portrait Expand Critically-Damped Settle, Cover Pose, Frame Coalescer
+// & Danmaku Anti-Blank (#769)
+// ============================================================================
+describe('Suite 408: Portrait Expand Critically-Damped Settle, Cover Pose, Frame Coalescer & Danmaku Anti-Blank (#769)', () => {
+  it('computes critically-damped velocity-inheriting settle curve specs with zero overshoot across speeds and directions (#769)', () => {
+    const fullDur = resolvePortraitExpandSettleBaseMs(237, 563, 326, 0, 250);
+    const halfDur = resolvePortraitExpandSettleBaseMs(400, 563, 326, 0, 250);
+    const flickDur = resolvePortraitExpandSettleBaseMs(400, 563, 326, 1200, 250);
+    assert.equal(fullDur, 250);
+    assert.ok(halfDur < fullDur && halfDur >= 115);
+    assert.ok(flickDur <= halfDur && flickDur >= 115);
+
+    for (const speed of ['fast', 'balanced', 'elegant']) {
+      // Expand flick (velocityY > 0, deltaH > 0)
+      const expFlick = resolvePortraitExpandSettleCurveSpec(320, 563, 960, 326, 200, speed, true);
+      assert.equal(expFlick.useSpring, true);
+      assert.ok(expFlick.normalizedVelocity > 0 && expFlick.normalizedVelocity <= 18);
+      const zetaExp = expFlick.damping / (2 * Math.sqrt(expFlick.stiffness));
+      assert.ok(zetaExp >= 0.98 && zetaExp <= 1.02, `expand spring must be critically damped for speed=${speed}, got zeta=${zetaExp}`);
+
+      // Collapse flick (velocityY < 0, deltaH < 0)
+      const colFlick = resolvePortraitExpandSettleCurveSpec(420, 237, -850, 326, 200, speed, true);
+      assert.equal(colFlick.useSpring, true);
+      assert.ok(colFlick.normalizedVelocity > 0 && colFlick.normalizedVelocity <= 18);
+
+      // Opposite-sign velocity must clamp to 0 (no recoil)
+      const oppVel = resolvePortraitExpandSettleCurveSpec(380, 563, -400, 326, 200, speed, true);
+      assert.equal(oppVel.normalizedVelocity, 0);
+
+      // Flagship tap (zero velocity) uses critically damped spring; classic tap uses smoothDecel
+      const tapFlagship = resolvePortraitExpandSettleCurveSpec(237, 563, 0, 326, 250, speed, true);
+      assert.equal(tapFlagship.useSpring, true);
+      assert.equal(tapFlagship.normalizedVelocity, 0);
+      const tapClassic = resolvePortraitExpandSettleCurveSpec(237, 563, 0, 326, 250, speed, false);
+      assert.equal(tapClassic.useSpring, false);
+      assert.equal(tapClassic.durationMs, 250);
+    }
+  });
+
+  it('keeps pre-first-frame cover GPU pose seamless for 16:9, 16:10, 9:16, 1:1 & unknown cover dimensions (#769)', () => {
+    const bounds = { eligible: true, normalH: 237, expandedH: 563, spanVp: 326 };
+    // Inactive -> identity
+    assert.deepEqual(resolvePortraitExpandCoverPose(false, bounds, 422, 300, 1920, 1080), { scale: 1, translateY: 0 });
+
+    // 16:9 landscape cover: scale stays 1.0 across entire range, translateY shifts center smoothly to visH / 2
+    const c16x9Normal = resolvePortraitExpandCoverPose(true, bounds, 422, 237, 1920, 1080);
+    const c16x9Expanded = resolvePortraitExpandCoverPose(true, bounds, 422, 563, 1920, 1080);
+    assert.ok(Math.abs(c16x9Normal.scale - 1.0) < 1e-6);
+    assert.equal(c16x9Normal.translateY, (237 - 563) * 0.5);
+    assert.equal(c16x9Expanded.scale, 1.0);
+    assert.equal(c16x9Expanded.translateY, 0);
+
+    // 16:10 landscape cover: scales smoothly down at 16:9 collapsed height and holds 1.0 when expanded
+    const c16x10Normal = resolvePortraitExpandCoverPose(true, bounds, 422, 237, 1920, 1200);
+    const c16x10Expanded = resolvePortraitExpandCoverPose(true, bounds, 422, 563, 1920, 1200);
+    assert.ok(c16x10Normal.scale > 0.85 && c16x10Normal.scale < 0.95);
+    assert.equal(c16x10Expanded.scale, 1.0);
+
+    // 9:16 portrait cover: scales linearly with visH / expandedH so visual box matches [0, visH] at both endpoints
+    const c9x16Normal = resolvePortraitExpandCoverPose(true, bounds, 422, 237, 1080, 1920);
+    const c9x16Expanded = resolvePortraitExpandCoverPose(true, bounds, 422, 563, 1080, 1920);
+    assert.ok(Math.abs(c9x16Normal.scale - (237 / 563)) < 0.005);
+    assert.equal(c9x16Normal.translateY, (237 - 563) * 0.5);
+    assert.equal(c9x16Expanded.scale, 1.0);
+    assert.equal(c9x16Expanded.translateY, 0);
+
+    // 1:1 square cover: scales down below stageW and holds 1.0 above stageW
+    const c1x1Normal = resolvePortraitExpandCoverPose(true, bounds, 422, 237, 1080, 1080);
+    const c1x1Expanded = resolvePortraitExpandCoverPose(true, bounds, 422, 563, 1080, 1080);
+    assert.ok(Math.abs(c1x1Normal.scale - (237 / 422)) < 0.005);
+    assert.equal(c1x1Expanded.scale, 1.0);
+
+    // Unknown cover dimensions fallback safely to scale=1.0 + center translate
+    const cUnknown = resolvePortraitExpandCoverPose(true, bounds, 422, 300, 0, 0);
+    assert.equal(cUnknown.scale, 1.0);
+    assert.equal(cUnknown.translateY, (300 - 563) * 0.5);
+  });
+
+  it('coalesces 240Hz drag samples cleanly, tracks mid-flight settle height, and guards stale touch velocity (#769)', () => {
+    const coalescer = new PortraitExpandFrameCoalescer();
+    coalescer.reset(237, 237, 563);
+    assert.equal(coalescer.queue(237.1), false, 'sub-0.25vp jitter ignored');
+    assert.equal(coalescer.queue(260), true);
+    assert.equal(coalescer.queue(295), true);
+    assert.equal(coalescer.drain(), 295, 'multiple moves within 1 VSync coalesce to latest value');
+    assert.equal(coalescer.drain(), null);
+    // Endpoints always preserved even within 0.25vp of last committed
+    coalescer.reset(562.85, 237, 563);
+    assert.equal(coalescer.queue(563), true);
+    assert.equal(coalescer.drain(), 563);
+
+    const bounds = { eligible: true, normalH: 237, expandedH: 563, spanVp: 326 };
+    const host = new PortraitExpandHostState();
+    host.captureCompositor(false, bounds, 422, 929, 0, { w: 317, h: 563 });
+    host.markSettleStart(1000, 240, 237, 563);
+    assert.equal(host.estimateInFlightHeight(1000), 237);
+    const midEst = host.estimateInFlightHeight(1080);
+    assert.ok(midEst > 350 && midEst < 530, `mid-flight height should ease smoothly, got ${midEst}`);
+    assert.equal(host.estimateInFlightHeight(1300), 563);
+    host.clearSettleTracking();
+
+    // Stale velocity guard on PortraitExpandDragTracker
+    const tracker = new PortraitExpandDragTracker();
+    tracker.onTouchDown(200, 300, 0, 237, 1000);
+    tracker.onTouchMove(200, 340, 1020, bounds, false, false, false, false, false, false, false, false);
+    // Finger paused for > PORTRAIT_EXPAND_VELOCITY_STALE_MS before lift -> velocity zeroed, no false flick commit
+    const staleEnd = tracker.onTouchEnd(bounds, false, false, 1020 + PORTRAIT_EXPAND_VELOCITY_STALE_MS + 40);
+    assert.equal(staleEnd.wasDragging, true);
+    assert.equal(staleEnd.velocityY, 0);
+    assert.equal(staleEnd.targetExpanded, false);
+
+    // Active flick right before lift preserves velocityY
+    tracker.onTouchDown(200, 300, 0, 237, 2000);
+    tracker.onTouchMove(200, 360, 2040, bounds, false, false, false, false, false, false, false, false);
+    const liveEnd = tracker.onTouchEnd(bounds, false, false, 2050);
+    assert.equal(liveEnd.wasDragging, true);
+    assert.ok((liveEnd.velocityY ?? 0) > 800);
+    assert.equal(liveEnd.targetExpanded, true);
+  });
+
+  it('wires PlayerPortraitExpandDriver, DanmakuOverlay transition resize repaint, cover scaling & lifecycle aborts (#769)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const rulesSrc = read('entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets');
+    const driverSrc = read('entry/src/main/ets/feature/player/PlayerPortraitExpandDriver.ets');
+    const handleSrc = read('entry/src/main/ets/feature/player/PlayerPortraitExpandHandle.ets');
+    const dmSrc = read('entry/src/main/ets/core/danmaku/DanmakuOverlay.ets');
+
+    assert.equal(playerSrc.includes('new PlayerPortraitExpandDriver()'), true);
+    assert.equal(playerSrc.includes('this.portraitExpandDriver.scheduleNextFrame(launchSettleAnim)'), true);
+    assert.equal(playerSrc.includes('resolvePortraitExpandSettleCurveSpec('), true);
+    assert.equal(playerSrc.includes('resolvePortraitExpandCoverPose('), true);
+    assert.equal(playerSrc.includes('isPortraitStageExpanded: this.isPortraitStageExpandedActive() || this.portraitExpandCompositing'), true);
+    assert.equal(playerSrc.includes('this.catchInFlightPortraitExpandHeight('), true);
+    assert.equal(playerSrc.includes('this.portraitExpandDriver.dispose();'), true);
+    assert.equal(playerSrc.includes('this.portraitExpandCompositing || this.portraitExpandDragging) ? null : Motion.fadeOpts'), true);
+    const onHiddenIdx = playerSrc.indexOf('.onHidden((reason?: VisibilityChangeReason) => {');
+    assert.ok(onHiddenIdx > 0);
+    const onHiddenSlice = playerSrc.slice(onHiddenIdx, onHiddenIdx + 600);
+    assert.equal(onHiddenSlice.includes('this.abortPortraitExpandCompositor();'), true, 'onHidden must abort portrait expand compositor immediately so no orphaned DisplaySync/animateTo runs while hidden');
+    const onRotIdx = playerSrc.indexOf('private onWindowRotatingChange(): void {');
+    assert.ok(onRotIdx > 0);
+    assert.equal(playerSrc.slice(onRotIdx, onRotIdx + 500).includes('this.abortPortraitExpandCompositor();'), true, 'onWindowRotatingChange must abort portrait expand compositor on rotation');
+    const onFoldIdx = playerSrc.indexOf('private onFoldChange(): void {');
+    assert.ok(onFoldIdx > 0);
+    assert.equal(playerSrc.slice(onFoldIdx, onFoldIdx + 500).includes('this.abortPortraitExpandCompositor();'), true, 'onFoldChange must abort portrait expand compositor on fold transition');
+    assert.equal(driverSrc.includes('Motion.highPriorityFrameRate()'), true);
+    assert.equal(handleSrc.includes('resolveDragStartH'), true);
+    assert.equal(dmSrc.includes('this.spritesBuiltThisFrame = 999;'), true);
+    assert.equal(dmSrc.includes('repaintFrozenDanmakuDuringTransition()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerPortraitExpandRules.ets', rulesSrc],
+      ['PlayerPortraitExpandDriver.ets', driverSrc],
+      ['PlayerPortraitExpandHandle.ets', handleSrc],
+      ['DanmakuOverlay.ets', dmSrc],
+      ['PlayerPage.ets', playerSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 409: Manual-Play Stage Cover Stability & Hero Surface Alignment (#778)
+// ============================================================================
+describe('Suite 409: Manual-Play Stage Cover Stability & Hero Surface Alignment (#778)', () => {
+  it('aligns Hero flyer surface background and forceContain with stage cover fit across light/dark and aspect ratios', () => {
+    // Contain flyer must always use #000000 even in light theme so letterbox bars never flash #EAECEF -> #000000 on land
+    assert.equal(resolvePlayerHeroFlyerSurfaceBg(false, ImageFit.Contain), '#000000');
+    assert.equal(resolvePlayerHeroFlyerSurfaceBg(true, ImageFit.Contain), '#000000');
+    // Cover flyer preserves neutral placeholder background
+    assert.equal(resolvePlayerHeroFlyerSurfaceBg(false, ImageFit.Cover), '#EAECEF');
+    assert.equal(resolvePlayerHeroFlyerSurfaceBg(true, ImageFit.Cover), '#1A1A1E');
+
+    assert.equal(shouldHeroFlyerForceContain(false, ImageFit.Cover, false), false);
+    assert.equal(shouldHeroFlyerForceContain(true, ImageFit.Cover, false), true);
+    assert.equal(shouldHeroFlyerForceContain(false, ImageFit.Contain, false), true);
+    assert.equal(shouldHeroFlyerForceContain(false, ImageFit.Cover, true), true);
+
+    // Cross-aspect invariance: hero flyer fit must match stage cover fit on 16:9, 4:3, 1:1, 9:16, 21:9, and tablet wide-split
+    const cases: Array<{
+      name: string;
+      stageW: number;
+      stageH: number;
+      isWideSplit: boolean;
+      isPortraitStageExpanded: boolean;
+      heroSrcW: number;
+      heroSrcH: number;
+      expectedFit: ImageFit;
+    }> = [
+      { name: 'phone 16:9', stageW: 390, stageH: 219, isWideSplit: false, isPortraitStageExpanded: false, heroSrcW: 180, heroSrcH: 112, expectedFit: ImageFit.Cover },
+      { name: 'phone 4:3 adapted', stageW: 390, stageH: 293, isWideSplit: false, isPortraitStageExpanded: false, heroSrcW: 180, heroSrcH: 112, expectedFit: ImageFit.Contain },
+      { name: 'phone 1:1 expanded', stageW: 390, stageH: 390, isWideSplit: false, isPortraitStageExpanded: true, heroSrcW: 180, heroSrcH: 112, expectedFit: ImageFit.Contain },
+      { name: 'phone 9:16 expanded', stageW: 390, stageH: 513, isWideSplit: false, isPortraitStageExpanded: true, heroSrcW: 180, heroSrcH: 112, expectedFit: ImageFit.Contain },
+      { name: 'phone 21:9 adapted', stageW: 390, stageH: 165, isWideSplit: false, isPortraitStageExpanded: false, heroSrcW: 180, heroSrcH: 112, expectedFit: ImageFit.Contain },
+      { name: 'tablet wide-split 16:9 box', stageW: 705, stageH: 707, isWideSplit: true, isPortraitStageExpanded: false, heroSrcW: 220, heroSrcH: 138, expectedFit: ImageFit.Cover }
+    ];
+    for (const c of cases) {
+      const stageLayout = playerResolveStageCoverLayout({
+        stageW: c.stageW,
+        stageH: c.stageH,
+        isFullscreen: false,
+        isWideSplit: c.isWideSplit,
+        isPortraitSplit: false,
+        isPortraitStageExpanded: c.isPortraitStageExpanded,
+        isPortraitExpandCompositing: false,
+        heroPopTargetPip: false,
+        isBangumi: false,
+        hasHeroSource: true,
+        heroSrcWidth: c.heroSrcW,
+        heroSrcHeight: c.heroSrcH
+      });
+      assert.equal(stageLayout.fit, c.expectedFit, `${c.name}: stage cover fit`);
+      const dstW = stageLayout.useBoxSize ? stageLayout.width : c.stageW;
+      const dstH = stageLayout.useBoxSize ? stageLayout.height : c.stageH;
+      const flyPlan = resolvePlayerHeroFlyerPlan(
+        { left: 16, top: 120, width: c.heroSrcW, height: c.heroSrcH },
+        12,
+        { left: 0, top: 40, width: dstW, height: dstH },
+        shouldHeroFlyerForceContain(false, stageLayout.fit, false)
+      );
+      assert.equal(flyPlan.fit, stageLayout.fit, `${c.name}: flyer fit must equal stage cover fit`);
+    }
+
+    // Portrait expand compositor keeps Contain throughout spring transition to avoid Cover->Contain snap on commit
+    const compositingLayout = playerResolveStageCoverLayout({
+      stageW: 390,
+      stageH: 219,
+      isFullscreen: false,
+      isWideSplit: false,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: false,
+      isPortraitExpandCompositing: true,
+      heroPopTargetPip: false,
+      isBangumi: false,
+      hasHeroSource: true,
+      heroSrcWidth: 180,
+      heroSrcHeight: 112
+    });
+    assert.equal(compositingLayout.fit, ImageFit.Contain);
+
+    // Non-hero phone 16:9 entry (search/history/deep link) keeps Cover on 16:9 stage
+    const phoneNoHero = playerResolveStageCoverLayout({
+      stageW: 390,
+      stageH: 219,
+      isFullscreen: false,
+      isWideSplit: false,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: false,
+      heroPopTargetPip: false,
+      isBangumi: false,
+      hasHeroSource: false,
+      heroSrcWidth: 0,
+      heroSrcHeight: 0
+    });
+    assert.equal(phoneNoHero.fit, ImageFit.Cover);
+
+    // Extreme Hero source ratio difference (>1.65) falls back to Contain in sync with resolvePlayerHeroFlyerPlan
+    const ultraWideSrc = playerResolveStageCoverLayout({
+      stageW: 390,
+      stageH: 219,
+      isFullscreen: false,
+      isWideSplit: false,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: false,
+      heroPopTargetPip: false,
+      isBangumi: false,
+      hasHeroSource: true,
+      heroSrcWidth: 320,
+      heroSrcHeight: 100
+    });
+    assert.equal(ultraWideSrc.fit, ImageFit.Contain);
+  });
+
+  it('latches entry stage cover against post-Hero detail.cover swap with safe error and empty fallbacks', () => {
+    const entry = 'https://i0.hdslb.com/bfs/archive/abc.jpg@480w_270h_1c.webp';
+    const detail = 'https://i0.hdslb.com/bfs/archive/abc.jpg@960w_540h_1c.webp';
+
+    assert.equal(resolvePlayerStageCoverSrc(entry, detail, false), entry);
+    assert.equal(resolvePlayerStageCoverSrc(entry, '', false), entry);
+    assert.equal(resolvePlayerStageCoverSrc(entry, detail, true), detail);
+    assert.equal(resolvePlayerStageCoverSrc('', detail, false), detail);
+    assert.equal(resolvePlayerStageCoverSrc(entry, '', true), entry);
+  });
+
+  it('holds standard 16:9 stage during manual-play pre-first-frame window and releases smoothly for portrait/4:3/21:9 upon playback', () => {
+    assert.equal(shouldHoldDefaultStageForManualCover(false, false, false, false, ''), false);
+    assert.equal(shouldHoldDefaultStageForManualCover(true, false, false, false, ''), true);
+    assert.equal(shouldHoldDefaultStageForManualCover(false, true, false, false, ''), true);
+    assert.equal(shouldHoldDefaultStageForManualCover(false, false, false, false, '', true, false), true);
+    assert.equal(shouldHoldDefaultStageForManualCover(false, false, false, false, '', false, true), true);
+    assert.equal(shouldHoldDefaultStageForManualCover(false, true, true, false, ''), false);
+    assert.equal(shouldHoldDefaultStageForManualCover(true, true, false, true, ''), false);
+    assert.equal(shouldHoldDefaultStageForManualCover(true, true, false, false, 'network error'), false);
+
+    const portraitInput = {
+      eligible: true,
+      defaultExpandEnabled: true,
+      alreadyAppliedInSession: false,
+      userTouchedInSession: false,
+      videoCollapsed: false,
+      hasCommentJump: false,
+      holdDefaultStageForManualCover: true
+    };
+    assert.equal(resolvePortraitAutoExpandOnEnter(portraitInput), false);
+    assert.equal(resolvePortraitAutoExpandOnEnter({ ...portraitInput, holdDefaultStageForManualCover: false }), true);
+
+    const fill43Held = resolveNonFullscreenFillAdaptiveStageHeight({
+      winW: 390,
+      default16x9H: 219,
+      winH: 844,
+      topInset: 40,
+      isFullscreen: false,
+      isWideSplit: false,
+      videoW: 1440,
+      videoH: 1080,
+      aspectMode: 'fill',
+      adaptiveFillEnabled: true,
+      holdDefaultStageForManualCover: true
+    });
+    assert.equal(fill43Held.active, false);
+    assert.equal(fill43Held.stageH, 219);
+
+    const fill43Playing = resolveNonFullscreenFillAdaptiveStageHeight({
+      winW: 390,
+      default16x9H: 219,
+      winH: 844,
+      topInset: 40,
+      isFullscreen: false,
+      isWideSplit: false,
+      videoW: 1440,
+      videoH: 1080,
+      aspectMode: 'fill',
+      adaptiveFillEnabled: true,
+      holdDefaultStageForManualCover: false
+    });
+    assert.equal(fill43Playing.active, true);
+    assert.equal(fill43Playing.stageH, 293);
+
+    const baseVp = {
+      winW: 390,
+      winH: 844,
+      topInset: 40,
+      isFullscreen: false,
+      videoW: 1440,
+      videoH: 1080,
+      aspectMode: 'fill',
+      nonFsFillAdaptiveEnabled: true,
+      holdDefaultStageForManualCover: true
+    };
+    assert.equal(geoBasePortraitStageHeight(baseVp), 219);
+    assert.equal(geoBasePortraitStageHeight({ ...baseVp, holdDefaultStageForManualCover: false }), 293);
+    assert.equal(
+      geoEstimatedPortraitPanelHeight(baseVp) > geoEstimatedPortraitPanelHeight({ ...baseVp, holdDefaultStageForManualCover: false }),
+      true
+    );
+
+    const metricsHeld = computePlayerPanelMetrics({
+      winW: 390,
+      winH: 720,
+      topInset: 40,
+      bottomInset: 0,
+      isLive: false,
+      videoW: 1440,
+      videoH: 1080,
+      largeScreen: false,
+      dualSettingOn: false,
+      hasCommentsTab: true,
+      wideSplitRatio: 0,
+      portraitSplitRatio: 0,
+      aspectMode: 'fill',
+      nonFsFillAdaptiveEnabled: true,
+      holdDefaultStageForManualCover: true
+    });
+    const metricsPlaying = computePlayerPanelMetrics({
+      winW: 390,
+      winH: 720,
+      topInset: 40,
+      bottomInset: 0,
+      isLive: false,
+      videoW: 1440,
+      videoH: 1080,
+      largeScreen: false,
+      dualSettingOn: false,
+      hasCommentsTab: true,
+      wideSplitRatio: 0,
+      portraitSplitRatio: 0,
+      aspectMode: 'fill',
+      nonFsFillAdaptiveEnabled: true,
+      holdDefaultStageForManualCover: false
+    });
+    assert.equal(metricsHeld.shortPanel, false);
+    assert.equal(metricsPlaying.shortPanel, true);
+  });
+
+  it('guards PlayerPage wiring for opaque backdrop, HitTestMode.None, policy hooks, and zero Emoji (#778)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    assert.equal(playerSrc.includes('resolvePlayerHeroFlyerSurfaceBg('), true);
+    assert.equal(playerSrc.includes('shouldHeroFlyerForceContain('), true);
+    assert.equal(playerSrc.includes('resolvePlayerStageCoverSrc('), true);
+    assert.equal(playerSrc.includes('shouldHoldDefaultStageForManualCover('), true);
+    assert.equal(playerSrc.includes('isPortraitExpandCompositing: this.portraitExpandCompositing'), true);
+    assert.equal(playerSrc.includes('holdDefaultStageForManualCover: this.manualStartHoldStage'), true);
+    assert.equal(playerSrc.includes('this.handleStageCoverLoadError()'), true);
+    assert.equal(playerSrc.includes(".opacity(this.shouldHideStageCoverForFlyer() ? 0 : 1)\n              .hitTestBehavior(HitTestMode.None)") ||
+      playerSrc.includes(".opacity(this.shouldHideStageCoverForFlyer() ? 0 : 1)\r\n              .hitTestBehavior(HitTestMode.None)"), true,
+      'Stage cover Image must declare HitTestMode.None (#648 + #778)');
+
+    const files = [
+      'entry/src/main/ets/feature/player/PlayerAspectFillRules.ets',
+      'entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets',
+      'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets',
+      'entry/src/main/ets/feature/player/PlayerPureHelpers.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 410: Cross-Issue Synthesis & Sibling Elevation Regression
+// (#769 / #774 / #776 / #778)
+// ============================================================================
+describe('Suite 410: Cross-Issue Synthesis & Sibling Elevation Regression (#769 / #774 / #776 / #778)', () => {
+  it('unifies manual-play stage hold (#778) with critically-damped portrait expand (#769) and compositor Contain lock', () => {
+    const heldInput = {
+      eligible: true,
+      defaultExpandEnabled: true,
+      alreadyAppliedInSession: false,
+      userTouchedInSession: false,
+      videoCollapsed: false,
+      hasCommentJump: false,
+      holdDefaultStageForManualCover: true
+    };
+    assert.equal(resolvePortraitAutoExpandOnEnter(heldInput), false);
+    // Releasing hold after first frame hands back to the #769 spring/coalescer path
+    assert.equal(resolvePortraitAutoExpandOnEnter({ ...heldInput, holdDefaultStageForManualCover: false }), true);
+    const settle = resolvePortraitExpandSettleCurveSpec(237, 563, 0, 326, 250, 'balanced', true);
+    assert.equal(settle.useSpring, true);
+    assert.equal(settle.normalizedVelocity, 0);
+
+    // During expand compositing both stage flags must force ImageFit.Contain and match the Hero flyer fit
+    const compositingLayout = playerResolveStageCoverLayout({
+      stageW: 390,
+      stageH: 219,
+      isFullscreen: false,
+      isWideSplit: false,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: true,
+      isPortraitExpandCompositing: true,
+      heroPopTargetPip: false,
+      isBangumi: false,
+      hasHeroSource: true,
+      heroSrcWidth: 180,
+      heroSrcHeight: 112
+    });
+    assert.equal(compositingLayout.fit, ImageFit.Contain);
+    assert.equal(shouldHeroFlyerForceContain(false, compositingLayout.fit, false), true);
+    const pose = resolvePortraitExpandCoverPose(true, { eligible: true, normalH: 237, expandedH: 563, spanVp: 326 }, 390, 400, 1080, 1920);
+    assert.ok(pose.scale > 0.6 && pose.scale < 0.8);
+    assert.ok(pose.translateY < 0);
+  });
+
+  it('keeps #774 rounded panel policy consistent with #769 GPU compositing and live sibling flat contract', () => {
+    // GPU compositing (portrait expand or video collapse drag) keeps 14vp radius but removes outer black backdrop
+    const gpu = resolvePlayerInfoPanelShellChrome(PLAYER_INFO_BOX_CARD, true, true, true, false, false);
+    assert.equal(gpu.topRadiusVp, 14);
+    assert.equal(gpu.useBlackCornerBackdrop, false);
+    // Settled non-GPU restores black corner backdrop to blend into the black stage
+    const settled = resolvePlayerInfoPanelShellChrome(PLAYER_INFO_BOX_CONTINUOUS, true, false, true, false, false);
+    assert.equal(settled.topRadiusVp, 14);
+    assert.equal(settled.useBlackCornerBackdrop, true);
+    // Toggle off remains flat even while portrait expand compositing
+    const off = resolvePlayerInfoPanelShellChrome(PLAYER_INFO_BOX_CARD, true, true, false, false, false);
+    assert.equal(off.topRadiusVp, 0);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    assert.equal(playerSrc.includes('return this.portraitExpandCompositing || this.videoCollapseCompositing;'), true);
+    assert.equal(playerSrc.includes('this.portraitExpandCompositing || this.portraitExpandDragging || this.portraitExpandDragH > 0'), true);
+    // LivePlayerPage does not use portrait expand rules/driver and intentionally keeps flat panel boundary
+    assert.equal(liveSrc.includes('PlayerPortraitExpandDriver'), false);
+    assert.equal(liveSrc.includes('resolvePlayerInfoPanelShellChrome'), false);
+    assert.equal(storySrc.includes('PlayerPortraitExpandDriver'), false);
+  });
+
+  it('keeps #776 share contact resilience symmetric across PlayerPage, BiliUserApi and SendMsg path', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const userApiSrc = read('entry/src/main/ets/core/api/BiliUserApi.ets');
+    const msgApiSrc = read('entry/src/main/ets/core/api/BiliMessageApi.ets');
+    const codecSrc = read('entry/src/main/ets/core/api/BiliImGrpcCodec.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+
+    assert.equal(userApiSrc.includes('return await BiliMessageApi.fetchWhisperShareContacts(limit);'), true);
+    assert.equal(msgApiSrc.includes('BiliMessageApi.postImGrpcRaw('), true);
+    assert.equal(msgApiSrc.includes('const hosts: string[] = [BILI_IM_GRPC_PRIMARY_BASE, BILI_IM_GRPC_FALLBACK_BASE];'), true);
+    assert.equal(msgApiSrc.includes('DiagLog.record(\'MSG\', \'im_share_list no_ak mid='), true);
+    assert.equal(codecSrc.includes('export const BILI_IM_GRPC_PRIMARY_BASE: string = \'https://grpc.biliapi.net\';'), true);
+    assert.equal(codecSrc.includes('export const BILI_IM_GRPC_FALLBACK_BASE: string = \'https://app.bilibili.com\';'), true);
+    // Only PlayerPage hosts the friend-share sheet; Story/Live do not mount a duplicate entry
+    assert.equal(playerSrc.includes('BiliUserApi.fetchWhisperShareContacts('), true);
+    assert.equal(storySrc.includes('fetchWhisperShareContacts'), false);
+    assert.equal(liveSrc.includes('fetchWhisperShareContacts'), false);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['BiliUserApi.ets', userApiSrc],
+      ['BiliMessageApi.ets', msgApiSrc],
+      ['BiliImGrpcCodec.ets', codecSrc],
+      ['PlayerPage.ets', playerSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});

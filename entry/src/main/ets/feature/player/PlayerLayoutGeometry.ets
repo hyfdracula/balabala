@@ -145,6 +145,8 @@ export interface PlayerViewport {
   aspectMode?: string;
   /** 是否开启「非全屏填充自适应视窗（仅横屏生效）」（默认 true，仅 aspectMode === 'fill' 时介入） */
   nonFsFillAdaptiveEnabled?: boolean;
+  /** 手动播放首帧前是否锁定标准 16:9 封面舞台（#778） */
+  holdDefaultStageForManualCover?: boolean;
   /** 是否开启「播放页隐藏顶部状态栏」（非全屏时清除顶部黑衬并将视频画面顶格上移，默认 false） */
   hideStatusBar?: boolean;
   /** 隐藏顶部状态栏时收起态紧凑顶栏为避让顶边居中挖孔叠加的顶部内边距（vp，无居中挖孔时为 0） */
@@ -433,7 +435,8 @@ export function geoBasePortraitStageHeight(vp: PlayerViewport): number {
     videoW: vp.videoW,
     videoH: vp.videoH,
     aspectMode: vp.aspectMode !== undefined ? vp.aspectMode : 'fit',
-    adaptiveFillEnabled: vp.nonFsFillAdaptiveEnabled !== false
+    adaptiveFillEnabled: vp.nonFsFillAdaptiveEnabled !== false,
+    holdDefaultStageForManualCover: vp.holdDefaultStageForManualCover === true
   });
   return adapted.stageH;
 }
@@ -573,6 +576,7 @@ export function geoIsBottomDualColumnEligible(
     hasCommentsTab: hasCommentsTab,
     aspectMode: vp.aspectMode,
     nonFsFillAdaptiveEnabled: vp.nonFsFillAdaptiveEnabled,
+    holdDefaultStageForManualCover: vp.holdDefaultStageForManualCover,
     commentSwipeCollapseEnabled: vp.commentSwipeCollapseEnabled,
     hideStatusBar: vp.hideStatusBar,
     collapsedBarTopPadVp: vp.collapsedBarTopPadVp
@@ -709,7 +713,8 @@ export function geoEstimatedPortraitPanelHeight(vp: PlayerViewport): number {
     videoW: vp.videoW,
     videoH: vp.videoH,
     aspectMode: vp.aspectMode !== undefined ? vp.aspectMode : 'fit',
-    adaptiveFillEnabled: vp.nonFsFillAdaptiveEnabled !== false
+    adaptiveFillEnabled: vp.nonFsFillAdaptiveEnabled !== false,
+    holdDefaultStageForManualCover: vp.holdDefaultStageForManualCover === true
   });
   return Math.max(0, h - topSpacer - adapted.stageH);
 }
@@ -1373,6 +1378,7 @@ export interface PlayerPanelMetricsInput {
   dragStageWidthVp?: number;
   aspectMode?: string;
   nonFsFillAdaptiveEnabled?: boolean;
+  holdDefaultStageForManualCover?: boolean;
   hideStatusBar?: boolean;
   cutout?: WindowCutoutSnapshot | null;
 }
@@ -1408,6 +1414,7 @@ export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): Playe
     dragStageWidthVp: input.dragStageWidthVp,
     aspectMode: input.aspectMode,
     nonFsFillAdaptiveEnabled: input.nonFsFillAdaptiveEnabled,
+    holdDefaultStageForManualCover: input.holdDefaultStageForManualCover,
     hideStatusBar: input.hideStatusBar === true
   };
   const wideSplit: boolean = geoIsWideSplitLayout(vp);

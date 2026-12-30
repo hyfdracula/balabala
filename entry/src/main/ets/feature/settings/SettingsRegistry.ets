@@ -835,6 +835,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'appearance'
   },
   {
+    id: 'sr_player_panel_top_rounded',
+    title: '详情页信息面板顶部圆角（恢复两侧 14vp 倒圆角）',
+    simpleTitle: '详情页信息面板顶部圆角',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板（播放工具箱同步可调）',
+    keywords: '顶部圆角 倒圆角 圆角 仿R 两侧圆角 信息面板 信息面板圆角 面板圆角 详情页圆角 视频详情页 简介 交界 平直 直角 恢复圆角 上版本圆角',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'panel_top_rounded',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_season_preview',
     title: '详情页合集显示视频预览（关闭切换为官方精简横条）',
     simpleTitle: '详情页合集精简横条 / 视频预览',

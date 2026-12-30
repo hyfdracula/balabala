@@ -46,6 +46,9 @@ export const PORTRAIT_EXPAND_POST_DRAG_FLING_GUARD_MS: number = 150;
 /** 放大/恢复状态刚切换后阻止同手势连锁触发评论收起至 48vp 的冷却窗（ms） */
 export const PORTRAIT_EXPAND_COMMENT_COLLAPSE_COOLDOWN_MS: number = 380;
 
+/** 抬手前手指停顿超过该时长（ms）则清零历史速度，防止停稳后松手被旧速度误判轻拂 */
+export const PORTRAIT_EXPAND_VELOCITY_STALE_MS: number = 120;
+
 export interface PortraitStageExpandInput {
   winW: number;
   winH: number;
@@ -105,6 +108,8 @@ export interface PortraitAutoExpandInput {
   userTouchedInSession: boolean;
   videoCollapsed: boolean;
   hasCommentJump: boolean;
+  /** 手动播放首帧前是否锁定标准 16:9 封面舞台，待真正出帧后再平滑展开半屏（#778） */
+  holdDefaultStageForManualCover?: boolean;
 }
 
 export interface PortraitCompositorRenderBox {
@@ -203,6 +208,21 @@ export interface PanelTouchEndOutcome {
   wasDragging: boolean;
   targetExpanded: boolean;
   changed: boolean;
+  velocityY?: number;
+}
+
+export interface PortraitExpandCoverPose {
+  scale: number;
+  translateY: number;
+}
+
+export interface PortraitExpandSettleCurveSpec {
+  useSpring: boolean;
+  normalizedVelocity: number;
+  stiffness: number;
+  damping: number;
+  durationMs: number;
+  fallbackMs: number;
 }
 
 /**
@@ -418,7 +438,8 @@ export function resolvePortraitAutoExpandOnEnter(input: PortraitAutoExpandInput)
     !input.alreadyAppliedInSession &&
     !input.userTouchedInSession &&
     !input.videoCollapsed &&
-    !input.hasCommentJump;
+    !input.hasCommentJump &&
+    input.holdDefaultStageForManualCover !== true;
 }
 
 /**
@@ -775,6 +796,204 @@ export function resolvePortraitExpandSettleFallbackMs(
   return Math.round(isFlagship ? (safeMs * 1.85 + 220) : (safeMs + 140));
 }
 
+/**
+ * 按剩余位移比例与松手速度自适应计算竖屏展开/恢复的落位基准时长（ms），
+ * 随后经 `Motion.scaleDuration` 适配优雅/均衡/快速三档速度，消除半程松手拖尾迟滞感。
+ */
+export function resolvePortraitExpandSettleBaseMs(
+  fromH: number,
+  toH: number,
+  spanVp: number,
+  velocityY: number = 0,
+  fullDurationMs: number = 250
+): number {
+  const safeFull: number = Number.isFinite(fullDurationMs) && fullDurationMs > 80 ? fullDurationMs : 250;
+  const safeSpan: number = Number.isFinite(spanVp) && spanVp > 1 ? spanVp : 1;
+  const distRatio: number = (Number.isFinite(fromH) && Number.isFinite(toH))
+    ? Math.max(0, Math.min(1, Math.abs(toH - fromH) / safeSpan))
+    : 1;
+  const absVel: number = Number.isFinite(velocityY) ? Math.abs(velocityY) : 0;
+  const velBoost: number = absVel > PORTRAIT_EXPAND_FLING_VELOCITY_VP
+    ? Math.min(0.22, ((absVel - PORTRAIT_EXPAND_FLING_VELOCITY_VP) / 1600) * 0.22)
+    : 0;
+  const raw: number = Math.round(safeFull * (0.48 + 0.52 * distRatio) * (1 - velBoost));
+  return Math.max(115, Math.min(safeFull, raw));
+}
+
+/**
+ * 解析竖屏半屏展开/恢复的临界阻尼落位曲线规格（零过冲 + 继承手指抬手速度）：
+ * - 取代原欠阻尼 `sheetSpring(0.88)`（会在 `expandedH` 底部过冲扯出浅色亮缝或在 `normalH` 过冲盖压底边），
+ *   采用 `dampingRatio = 0.99` 临界阻尼 `interpolatingSpring` 确保 0.00vp 过冲；
+ * - 拖拽轻拂松手（`|velocityY| >= 80 vp/s` 且剩余行程 `>= 10vp`）无缝继承指尖释放速度，零速度断层；
+ * - 经典档位零速点按保持 `smoothDecel` 确定时长曲线。
+ */
+export function resolvePortraitExpandSettleCurveSpec(
+  fromH: number,
+  toH: number,
+  velocityY: number,
+  spanVp: number,
+  scaledDurationMs: number,
+  animationSpeed: string = 'balanced',
+  isFlagship: boolean = true
+): PortraitExpandSettleCurveSpec {
+  const safeDur: number = Number.isFinite(scaledDurationMs) && scaledDurationMs > 80
+    ? Math.round(scaledDurationMs)
+    : 250;
+  const deltaH: number = (Number.isFinite(fromH) && Number.isFinite(toH)) ? (toH - fromH) : 0;
+  const safeSpan: number = Number.isFinite(spanVp) && spanVp > 1 ? spanVp : 0;
+  const safeVelY: number = Number.isFinite(velocityY) ? velocityY : 0;
+  const remainingVp: number = Math.abs(deltaH);
+  const stiffness: number = animationSpeed === 'fast'
+    ? 660
+    : (animationSpeed === 'elegant' ? 220 : 410);
+  const damping: number = Math.round(2 * Math.sqrt(stiffness) * 0.99 * 10) / 10;
+  const springFallbackMs: number = animationSpeed === 'fast'
+    ? 380
+    : (animationSpeed === 'elegant' ? 760 : 540);
+  const hasFlickVel: boolean = Math.abs(safeVelY) >= 80 && remainingVp >= 10 && safeSpan > 1;
+  if (hasFlickVel) {
+    // 向下拖拽 velocityY > 0 对应 stageH 增大（deltaH > 0）；向上拖拽 velocityY < 0 对应 stageH 减小（deltaH < 0）
+    const rawNorm: number = deltaH !== 0 ? (safeVelY / deltaH) : 0;
+    const normVel: number = Number.isFinite(rawNorm) ? Math.max(0, Math.min(18, rawNorm)) : 0;
+    return {
+      useSpring: true,
+      normalizedVelocity: normVel,
+      stiffness: stiffness,
+      damping: damping,
+      durationMs: safeDur,
+      fallbackMs: springFallbackMs
+    };
+  }
+  if (isFlagship) {
+    return {
+      useSpring: true,
+      normalizedVelocity: 0,
+      stiffness: stiffness,
+      damping: damping,
+      durationMs: safeDur,
+      fallbackMs: springFallbackMs
+    };
+  }
+  return {
+    useSpring: false,
+    normalizedVelocity: 0,
+    stiffness: 0,
+    damping: 0,
+    durationMs: safeDur,
+    fallbackMs: resolvePortraitExpandSettleFallbackMs(false, safeDur)
+  };
+}
+
+/**
+ * 解算竖屏半屏展开合成态下首帧前封面图（`ImageFit.Contain`）的纯 GPU 居中缩放与位移：
+ * - 同时兼容 16:9 横版封面（保持 scale = 1.0 仅随舞台视觉中心平顺移动）、16:10 封面与 9:16/3:4/1:1 竖版封面
+ *   （随 `visualStageH` 等比缩放），根治未开播/暂停首帧态拖拽或点按拉手时 `ImageFit.Cover` 瞬间 2.38x 放大裁切与落位硬跳。
+ */
+export function resolvePortraitExpandCoverPose(
+  compositing: boolean,
+  bounds: PortraitStageExpandBounds,
+  stageW: number,
+  visualStageH: number,
+  coverW: number,
+  coverH: number
+): PortraitExpandCoverPose {
+  if (!compositing || !bounds.eligible || bounds.spanVp <= 0) {
+    return { scale: 1, translateY: 0 };
+  }
+  const rawVis: number = Number.isFinite(visualStageH) && visualStageH > 0
+    ? visualStageH
+    : bounds.normalH;
+  const clampedH: number = Math.max(bounds.normalH, Math.min(bounds.expandedH, rawVis));
+  const ty: number = (clampedH - bounds.expandedH) * 0.5;
+  if (!Number.isFinite(coverW) || !Number.isFinite(coverH) || coverW <= 0 || coverH <= 0) {
+    return { scale: 1, translateY: ty === 0 ? 0 : ty };
+  }
+  const anchorBox: PortraitCompositorRenderBox = computePortraitCompositorRenderBox(
+    stageW,
+    bounds.expandedH,
+    coverW,
+    coverH,
+    'fit'
+  );
+  const curBox: PortraitCompositorRenderBox = computePortraitCompositorRenderBox(
+    stageW,
+    clampedH,
+    coverW,
+    coverH,
+    'fit'
+  );
+  const safeAnchorH: number = anchorBox.h > 1 ? anchorBox.h : 1;
+  const scale: number = Math.max(0.1, Math.min(4.0, curBox.h / safeAnchorH));
+  return {
+    scale: scale,
+    translateY: ty === 0 ? 0 : ty
+  };
+}
+
+/**
+ * 120Hz DisplaySync 拖拽舞台高度合批器（零 SDK 依赖，支持独立单测）：
+ * 将单 VSync 内多次高频 TouchMove 合并为 1 次最新高度提交，同时始终保留端点精确值（`minH`/`maxH`）。
+ */
+export class PortraitExpandFrameCoalescer {
+  private pending: boolean = false;
+  private pendingH: number = 0;
+  private lastCommitted: number = Number.NaN;
+  private minBound: number = 0;
+  private maxBound: number = 0;
+
+  reset(initialH?: number, minH?: number, maxH?: number): void {
+    this.pending = false;
+    this.minBound = (minH !== undefined && Number.isFinite(minH)) ? minH : 0;
+    this.maxBound = (maxH !== undefined && Number.isFinite(maxH)) ? maxH : 0;
+    if (initialH !== undefined && Number.isFinite(initialH) && initialH > 0) {
+      this.pendingH = initialH;
+      this.lastCommitted = initialH;
+    } else {
+      this.pendingH = 0;
+      this.lastCommitted = Number.NaN;
+    }
+  }
+
+  private isEndpoint(h: number): boolean {
+    return (this.minBound > 0 && Math.abs(h - this.minBound) < 0.01) ||
+      (this.maxBound > 0 && Math.abs(h - this.maxBound) < 0.01);
+  }
+
+  queue(stageH: number): boolean {
+    if (!Number.isFinite(stageH) || stageH <= 0) {
+      return false;
+    }
+    this.pendingH = stageH;
+    if (!Number.isFinite(this.lastCommitted) ||
+      Math.abs(stageH - this.lastCommitted) >= 0.25 ||
+      (this.isEndpoint(stageH) && stageH !== this.lastCommitted)) {
+      this.pending = true;
+      return true;
+    }
+    this.pending = false;
+    return false;
+  }
+
+  hasPending(): boolean {
+    return this.pending;
+  }
+
+  drain(): number | null {
+    if (!this.pending) {
+      return null;
+    }
+    const next: number = this.pendingH;
+    this.pending = false;
+    if (Number.isFinite(this.lastCommitted) &&
+      Math.abs(next - this.lastCommitted) < 0.25 &&
+      !this.isEndpoint(next)) {
+      return null;
+    }
+    this.lastCommitted = next;
+    return next;
+  }
+}
+
 const EMPTY_EXPAND_BOUNDS: PortraitStageExpandBounds = {
   eligible: false,
   normalH: 220,
@@ -834,6 +1053,11 @@ export class PortraitExpandHostState {
   private memoATAnchorW: number = -1;
   private memoATAnchorH: number = -1;
   private memoATResult: ComposedPortraitVideoTransform = { scaleX: 1, scaleY: 1, translateX: 0, translateY: 0 };
+  private settleActive: boolean = false;
+  private settleStartMs: number = 0;
+  private settleDurationMs: number = 220;
+  private settleFromH: number = 220;
+  private settleTargetH: number = 220;
 
   stableBounds(next: PortraitStageExpandBounds): PortraitStageExpandBounds {
     const c: PortraitStageExpandBounds = this.cachedBounds;
@@ -867,6 +1091,42 @@ export class PortraitExpandHostState {
   nextAnimSeq(): number {
     this.animSeq += 1;
     return this.animSeq;
+  }
+
+  markSettleStart(nowMs: number, durationMs: number, fromH: number, targetH: number): void {
+    this.settleActive = true;
+    this.settleStartMs = nowMs;
+    this.settleDurationMs = Number.isFinite(durationMs) && durationMs > 40 ? durationMs : 220;
+    this.settleFromH = Number.isFinite(fromH) && fromH > 0 ? fromH : this.compBounds.normalH;
+    this.settleTargetH = Number.isFinite(targetH) && targetH > 0 ? targetH : this.compBounds.normalH;
+  }
+
+  clearSettleTracking(): void {
+    this.settleActive = false;
+  }
+
+  /**
+   * 估算在途落位弹簧/减速动画当前视觉舞台高度，供用户半途按住面板或拉手接管拖拽时无缝停驻，
+   * 消除此前直接读终态 `portraitExpandDragH` 导致瞬间跳至目标端点的闪断。
+   */
+  estimateInFlightHeight(nowMs: number): number {
+    const minH: number = this.compBounds.normalH;
+    const maxH: number = this.compBounds.expandedH >= minH ? this.compBounds.expandedH : minH;
+    if (!this.settleActive || this.settleDurationMs <= 0) {
+      return Math.max(minH, Math.min(maxH, this.settleTargetH));
+    }
+    const elapsed: number = nowMs - this.settleStartMs;
+    if (elapsed <= 0) {
+      return Math.max(minH, Math.min(maxH, this.settleFromH));
+    }
+    if (elapsed >= this.settleDurationMs) {
+      return Math.max(minH, Math.min(maxH, this.settleTargetH));
+    }
+    const t: number = elapsed / this.settleDurationMs;
+    const inv: number = 1 - t;
+    const eased: number = 1 - inv * inv * inv;
+    const est: number = this.settleFromH + (this.settleTargetH - this.settleFromH) * eased;
+    return Math.max(minH, Math.min(maxH, Math.round(est * 2) / 2));
   }
 
   poseFor(
@@ -980,6 +1240,7 @@ export class PortraitExpandHostState {
     this.userTouched = false;
     this.pendingAutoExpandAfterHero = false;
     this.activePanelDragBounds = null;
+    this.settleActive = false;
   }
 }
 
@@ -1204,7 +1465,9 @@ export class PortraitExpandDragTracker {
     const wasDragging: boolean = this.lockedMode === 'drag';
     const curH: number = this.currentDragH > 0 ? this.currentDragH : this.startStageH;
     const startH: number = this.startStageH;
-    const velY: number = this.velocityY;
+    const velY: number = (this.lastTs > 0 && nowMs >= this.lastTs && (nowMs - this.lastTs) > PORTRAIT_EXPAND_VELOCITY_STALE_MS)
+      ? 0
+      : this.velocityY;
     this.touchActive = false;
     this.lockedMode = '';
     this.currentDragH = -1;
@@ -1212,11 +1475,11 @@ export class PortraitExpandDragTracker {
     this.lastHitMin = false;
     this.lastHitMax = false;
     if (!wasDragging) {
-      return { wasDragging: false, targetExpanded: wasExpanded, changed: false };
+      return { wasDragging: false, targetExpanded: wasExpanded, changed: false, velocityY: 0 };
     }
     this.lastDragEndedAt = nowMs;
     if (cancelled) {
-      return { wasDragging: true, targetExpanded: wasExpanded, changed: false };
+      return { wasDragging: true, targetExpanded: wasExpanded, changed: false, velocityY: 0 };
     }
     const fin: PortraitExpandDragFinishResult = resolvePortraitExpandDragFinish(
       bounds,
@@ -1231,7 +1494,8 @@ export class PortraitExpandDragTracker {
     return {
       wasDragging: true,
       targetExpanded: fin.targetExpanded,
-      changed: fin.changed
+      changed: fin.changed,
+      velocityY: velY
     };
   }
 

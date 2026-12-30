@@ -145,6 +145,8 @@ import {
 } from '../player/PlayerSubRoutePlayPolicy';
 import {
   PlayerInfoBoxStyle,
+  formatPlayerPanelTopRoundedSubtitle,
+  formatPlayerPanelTopRoundedToast,
   normalizePlayerInfoBoxStyle,
   playerInfoBoxStyleShortLabel,
   playerInfoBoxStyleToastText
@@ -3854,6 +3856,22 @@ export struct SettingsPlayerPage {
                 .id('settings_player_info_box_style_row_simple')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.play_round_rectangle'),
+                  title: '详情页信息面板顶部圆角',
+                  subtitle: formatPlayerPanelTopRoundedSubtitle(true),
+                  isOn: this.cfg.playerPanelTopRounded,
+                  showNewBadge: isSettingNewBadgeActive('player_panel_top_rounded', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_player_panel_top_rounded_simple',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerPanelTopRounded = v; });
+                    Toast.ok(formatPlayerPanelTopRoundedToast(v));
+                  }
+                })
+                .id('settings_player_panel_top_rounded_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '详情页合集显示视频预览',
                   subtitle: '默认在简介页展开合集视频预览条；关闭后改为官方精简横条，点击再展开选集，减少左滑进评论区误滑合集',
@@ -4134,6 +4152,7 @@ export struct SettingsPlayerPage {
                 (this.simpleSettingsMode && (this.highlightAnchor === 'panel_tabs' ||
                   this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'info_box_style' ||
+                  this.highlightAnchor === 'panel_top_rounded' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
                   this.highlightAnchor === 'intro_collapse_chapters' ||
@@ -4170,6 +4189,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('panel_tabs', n);
                 this.recordAnchor('action_bar', n);
                 this.recordAnchor('info_box_style', n);
+                this.recordAnchor('panel_top_rounded', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
                 this.recordAnchor('intro_collapse_chapters', n);
@@ -4826,6 +4846,22 @@ export struct SettingsPlayerPage {
                   .id('settings_player_info_box_style_row')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.play_round_rectangle'),
+                  title: '详情页信息面板顶部圆角',
+                  subtitle: formatPlayerPanelTopRoundedSubtitle(false),
+                  isOn: this.cfg.playerPanelTopRounded,
+                  showNewBadge: isSettingNewBadgeActive('player_panel_top_rounded', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_player_panel_top_rounded',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerPanelTopRounded = v; });
+                    Toast.ok(formatPlayerPanelTopRoundedToast(v));
+                  }
+                })
+                  .id('settings_player_panel_top_rounded_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '详情页合集显示视频预览',
                   subtitle: '默认在简介页直接展开合集视频横向预览；关闭后改为官方精简横条，点击再展开完整选集列表，减少左滑进评论区时误滑合集',
@@ -4951,6 +4987,7 @@ export struct SettingsPlayerPage {
                 this.highlightAnchor === 'panel_tabs' ||
                   this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'info_box_style' ||
+                  this.highlightAnchor === 'panel_top_rounded' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
                   this.highlightAnchor === 'intro_collapse_chapters' ||
@@ -4978,6 +5015,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('panel_tabs', n);
                 this.recordAnchor('action_bar', n);
                 this.recordAnchor('info_box_style', n);
+                this.recordAnchor('panel_top_rounded', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
                 this.recordAnchor('intro_collapse_chapters', n);

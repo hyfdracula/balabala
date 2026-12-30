@@ -197,6 +197,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'defaultExpandDesc',
   'playerSeasonShowPreview',
   'playerInfoBoxStyle',
+  'playerPanelTopRounded',
   'showVideoBgmEntry',
   'playerIntroWrapChips',
   'playerIntroCollapseChips',

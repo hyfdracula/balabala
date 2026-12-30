@@ -30,9 +30,10 @@ export struct PlayerPortraitExpandHandle {
 
   onExpandDragStart: () => void = () => {};
   onExpandDragUpdate: (stageH: number) => void = () => {};
-  onExpandDragEnd: (targetExpanded: boolean, changed: boolean) => void = () => {};
+  onExpandDragEnd: (targetExpanded: boolean, changed: boolean, velocityY?: number) => void = () => {};
   onExpandDragCancel: () => void = () => {};
   onToggle: () => void = () => {};
+  resolveDragStartH?: () => number;
 
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -105,14 +106,15 @@ export struct PlayerPortraitExpandHandle {
           .onActionStart((e: GestureEvent) => {
             this.localDragging = true;
             this.pressed = true;
-            this.dragStartH = this.currentStageH;
-            this.lastStageH = this.currentStageH;
+            this.onExpandDragStart();
+            const startH: number = this.resolveDragStartH !== undefined ? this.resolveDragStartH() : this.currentStageH;
+            this.dragStartH = startH;
+            this.lastStageH = startH;
             this.dragWasExpanded = this.expanded;
             this.dragStartGlobalY = this.extractGlobalY(e);
             this.dragStartOffsetY = Number.isFinite(e.offsetY) ? e.offsetY : 0;
-            this.lastHitMin = !this.expanded;
-            this.lastHitMax = this.expanded;
-            this.onExpandDragStart();
+            this.lastHitMin = startH <= this.bounds.normalH + 0.5;
+            this.lastHitMax = startH >= this.bounds.expandedH - 0.5;
           })
           .onActionUpdate((e: GestureEvent) => {
             const curGy: number = this.extractGlobalY(e);
@@ -125,7 +127,7 @@ export struct PlayerPortraitExpandHandle {
             }
             this.lastHitMin = step.hitMinBound;
             this.lastHitMax = step.hitMaxBound;
-            if (Math.abs(step.stageH - this.lastStageH) >= 0.25) {
+            if (Math.abs(step.stageH - this.lastStageH) >= 0.25 || ((step.hitMinBound || step.hitMaxBound) && step.stageH !== this.lastStageH)) {
               this.lastStageH = step.stageH;
               this.onExpandDragUpdate(step.stageH);
             }
@@ -141,7 +143,7 @@ export struct PlayerPortraitExpandHandle {
             );
             this.localDragging = false;
             this.pressed = false;
-            this.onExpandDragEnd(fin.targetExpanded, fin.changed);
+            this.onExpandDragEnd(fin.targetExpanded, fin.changed, velY);
           })
           .onActionCancel(() => {
             this.localDragging = false;

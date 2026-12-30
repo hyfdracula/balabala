@@ -2330,6 +2330,18 @@ export struct DanmakuOverlay {
     }
   }
 
+  /**
+   * 转场/竖屏展开合成期画布尺寸变化会清空系统 Canvas 缓冲：
+   * 不新建精灵、不 measureText，仅把已冻结精灵按冻结帧尺寸零重排回绘一次，
+   * 过渡落定后再由 needsRelayoutAfterTransition 统一重排，杜绝切换瞬间整屏弹幕闪烁消失。
+   */
+  private repaintFrozenDanmakuDuringTransition(): void {
+    if (this.dmEnabled && this.canvasW > 0 && this.canvasH > 0 && this.active.length > 0) {
+      this.spritesBuiltThisFrame = 999;
+      this.renderCurrentFrame();
+    }
+  }
+
   private stepAndRender(dtSec: number, clockMs: number): void {
     let writeIdx: number = 0;
     for (let i = 0; i < this.active.length; i++) {
@@ -2373,12 +2385,13 @@ export struct DanmakuOverlay {
         this.lastDirtyMaxY = 0;
         const cw: number = this.ctx.width;
         const ch: number = this.ctx.height;
-        if (Number.isFinite(cw) && cw > 0 && Number.isFinite(ch) && ch > 0 && (this.canvasW <= 0 || this.canvasH <= 0)) {
+        if (Number.isFinite(cw) && cw > 0 && Number.isFinite(ch) && ch > 0) {
           this.canvasW = cw;
           this.canvasH = ch;
         }
         if (this.pausedForTransition) {
           this.needsRelayoutAfterTransition = true;
+          this.repaintFrozenDanmakuDuringTransition();
           return;
         }
         if (this.dmEnabled && this.canvasW > 0 && this.canvasH > 0 && this.active.length > 0) {
@@ -2402,8 +2415,11 @@ export struct DanmakuOverlay {
           this.lastDirtyMinY = 0;
           this.lastDirtyMaxY = 0;
           if (this.pausedForTransition) {
-            // 转场/横竖屏旋转过渡期仅记录最新尺寸，待过渡落定后一次性重排重绘，避免每帧 measureText/Canvas 抢占主线程
+            // 转场/横竖屏旋转过渡期仅记录最新尺寸，待过渡落定后一次性重排；同时零新建精灵回绘冻结帧防 Canvas 清空闪烁
             this.needsRelayoutAfterTransition = true;
+            if (this.canvasReady) {
+              this.repaintFrozenDanmakuDuringTransition();
+            }
             return;
           }
           if (this.dmEnabled && w > 0 && h > 0 && this.active.length > 0) {

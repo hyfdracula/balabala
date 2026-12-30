@@ -122,6 +122,7 @@ export const PREFS_TELEMETRY_PRIMITIVE_KEYS: string[] = [
   'defaultExpandDesc',
   'playerSeasonShowPreview',
   'playerInfoBoxStyle',
+  'playerPanelTopRounded',
   'showVideoBgmEntry',
   'playerIntroWrapChips',
   'playerIntroCollapseChips',

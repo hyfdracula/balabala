@@ -31,12 +31,16 @@ import {
   IM_NEW_FACE_VERSION,
   ImEmotionInfo,
   ImGrpcSendEvalResult,
+  ImShareRelationCandidate,
   ImShareSessionRaw,
   isImAuthFailureCode,
   isImBusinessRejectCode,
   isImGrpcResponseTerminal,
+  isWhisperSessionSystemAccount,
   mergeWhisperShareContacts,
+  parseShareRelationCandidates,
   parseWhisperEInfosJson,
+  parseWhisperUserCardsMap,
   WhisperSendResult,
   WhisperVideoCardBuildResult
 } from './BiliImGrpcCodec';
@@ -640,15 +644,20 @@ export class BiliMessageApi {
   }
 
   private static async getVcJsonWithWbiRetry(path: string, params: Record<string, string>): Promise<HttpJsonResult> {
+    await BiliHttp.ensureBuvid();
     const msgHeaders: Record<string, string> = {
       'referer': 'https://message.bilibili.com/',
       'origin': 'https://message.bilibili.com'
     };
-    let res: HttpJsonResult = await BiliHttp.getJson(BILI_VC_BASE + path, params, msgHeaders, true);
-    if (!res.ok && (res.code === -352 || res.code === -403)) {
+    const signed: Record<string, string> = await BiliHttp.signWbiParams(params);
+    let res: HttpJsonResult = await BiliHttp.getJson(BILI_VC_BASE + path, signed, msgHeaders, true);
+    if (!res.ok && (res.code === -352 || res.code === -403 || res.code === -412 || res.statusCode === 412)) {
       await BiliHttp.getWbiMixinKey(true);
-      const signed: Record<string, string> = await BiliHttp.signWbiParams(params);
-      res = await BiliHttp.getJson(BILI_VC_BASE + path, signed, msgHeaders, true);
+      const retrySigned: Record<string, string> = await BiliHttp.signWbiParams(params);
+      res = await BiliHttp.getJson(BILI_VC_BASE + path, retrySigned, msgHeaders, true);
+    }
+    if (!res.ok && res.code === -400) {
+      res = await BiliHttp.getJson(BILI_VC_BASE + path, params, msgHeaders, true);
     }
     return res;
   }
@@ -668,7 +677,8 @@ export class BiliMessageApi {
           'sort_rule': '2',
           'size': '50',
           'build': '0',
-          'mobi_app': 'web'
+          'mobi_app': 'web',
+          'web_location': '333.1296'
         }
       ),
       BiliMessageApi.getVcJsonWithWbiRetry(
@@ -679,7 +689,8 @@ export class BiliMessageApi {
           'unfollow_fold': '0',
           'size': '100',
           'build': '0',
-          'mobi_app': 'web'
+          'mobi_app': 'web',
+          'web_location': '333.1296'
         }
       )
     ]);
@@ -726,7 +737,9 @@ export class BiliMessageApi {
         const maxSeqno: string = (rawMaxSeq !== '' && rawMaxSeq !== '0') ? rawMaxSeq : lastMsgSeq;
         const acc: Record<string, Object> | null = asObj(o['account_info']);
         const sysType: number = Math.floor(asNum(o['system_msg_type'], 0));
-        const isSysAccount: boolean = sysType > 0 || acc !== null;
+        const accName: string = acc !== null ? asStr(acc['name']).trim() : '';
+        const accPic: string = acc !== null ? asStr(acc['pic_url']).trim() : '';
+        const isSysAccount: boolean = isWhisperSessionSystemAccount(talkerId, sysType, accName, accPic);
         let lastText: string = '';
         if (lastObj !== null) {
           const lastType: number = Math.floor(asNum(lastObj['msg_type'], 1));
@@ -734,7 +747,7 @@ export class BiliMessageApi {
           const parsedLast: ParsedWhisperContent = parseWhisperMessageContent(lastType, rawC);
           lastText = parsedLast.summary;
         }
-        let uname: string = acc !== null ? asStr(acc['name']).trim() : '';
+        let uname: string = accName;
         if (uname === '') {
           uname = asStr(o['group_name']).trim();
         }
@@ -745,7 +758,7 @@ export class BiliMessageApi {
             uname = '哔哩哔哩客服';
           }
         }
-        let face: string = acc !== null ? Format.imgUrl(asStr(acc['pic_url']), 100) : '';
+        let face: string = accPic !== '' ? Format.imgUrl(accPic, 100) : '';
         if (face === '') {
           face = Format.imgUrl(asStr(o['group_cover']), 100);
         }
@@ -811,26 +824,55 @@ export class BiliMessageApi {
       out.push(item);
     });
 
-    // 批量补全缺少昵称/头像的私信对象卡片
+    // 批量补全缺少昵称/头像的私信对象卡片（主接口 pc-electron + VC 官方 account/v1/user/cards 双通道兜底）
     if (needInfoMids.length > 0) {
+      const cardHeaders: Record<string, string> = { 'referer': 'https://message.bilibili.com/' };
       const cardRes: HttpJsonResult = await BiliHttp.getJson(
         BILI_API_BASE + '/x/polymer/pc-electron/v1/user/cards',
-        { 'uids': needInfoMids.join(',') }
+        { 'uids': needInfoMids.join(',') },
+        cardHeaders
       );
-      if (cardRes.ok && cardRes.raw !== null) {
-        const cd: Record<string, Object> | null = asObj(cardRes.raw['data']);
-        if (cd !== null) {
-          for (let i = 0; i < out.length; i++) {
-            const uo: Record<string, Object> | null = asObj(cd[String(out[i].talkerId)]);
-            if (uo !== null) {
-              const nm: string = asStr(uo['name']).trim();
-              const fc: string = Format.imgUrl(asStr(uo['face']), 100);
-              if (nm !== '') {
-                out[i].uname = nm;
-              }
-              if (fc !== '') {
-                out[i].face = fc;
-              }
+      const cardMap: Map<number, ImShareRelationCandidate> = cardRes.ok && cardRes.raw !== null
+        ? parseWhisperUserCardsMap(cardRes.raw['data'])
+        : new Map<number, ImShareRelationCandidate>();
+      const missingMids: number[] = [];
+      for (let i = 0; i < needInfoMids.length; i++) {
+        const mid: number = needInfoMids[i];
+        const hit: ImShareRelationCandidate | undefined = cardMap.get(mid);
+        if (hit === undefined || hit.uname === '') {
+          missingMids.push(mid);
+        }
+      }
+      if (missingMids.length > 0) {
+        const vcCardRes: HttpJsonResult = await BiliHttp.getJson(
+          BILI_VC_BASE + '/account/v1/user/cards',
+          { 'uids': missingMids.join(','), 'build': '0', 'mobi_app': 'web' },
+          cardHeaders
+        );
+        if (vcCardRes.ok && vcCardRes.raw !== null) {
+          const vcMap: Map<number, ImShareRelationCandidate> = parseWhisperUserCardsMap(vcCardRes.raw['data']);
+          vcMap.forEach((val: ImShareRelationCandidate, k: number) => {
+            const prev: ImShareRelationCandidate | undefined = cardMap.get(k);
+            if (prev === undefined || (prev.uname === '' && val.uname !== '') || (prev.face === '' && val.face !== '')) {
+              cardMap.set(k, {
+                mid: k,
+                uname: (prev !== undefined && prev.uname !== '') ? prev.uname : val.uname,
+                face: (prev !== undefined && prev.face !== '') ? prev.face : val.face
+              });
+            }
+          });
+        }
+      }
+      if (cardMap.size > 0) {
+        for (let i = 0; i < out.length; i++) {
+          const uo: ImShareRelationCandidate | undefined = cardMap.get(out[i].talkerId);
+          if (uo !== undefined) {
+            if (uo.uname !== '') {
+              out[i].uname = uo.uname;
+            }
+            const fc: string = Format.imgUrl(uo.face, 100);
+            if (fc !== '') {
+              out[i].face = fc;
             }
           }
         }
@@ -968,26 +1010,36 @@ export class BiliMessageApi {
       if (isImGrpcResponseTerminal(res.ok, res.headers, res.data)) {
         return res;
       }
-      DiagLog.record('MSG', 'im_grpc_host_miss idx=' + String(i) + ' http=' + String(res.statusCode));
-      hilog.warn(0x0000, IM_LOG_TAG, 'im_grpc host_miss idx=%{public}d path=%{public}s http=%{public}d', i, path, res.statusCode);
+      const missSt: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(res.headers);
+      DiagLog.record('MSG', 'im_grpc_host_miss idx=' + String(i) + ' http=' + String(res.statusCode) +
+        ' grpc=' + String(missSt.grpcStatus));
+      hilog.warn(0x0000, IM_LOG_TAG, 'im_grpc host_miss idx=%{public}d path=%{public}s http=%{public}d grpc=%{public}d',
+        i, path, res.statusCode, missSt.grpcStatus);
     }
     return lastRes;
   }
 
-  /** 拉取官方 App gRPC 最近分享好友列表（ImInterface/ShareList），失败时返回空数组不阻断 Web 会话兜底 */
+  /** 拉取官方 App gRPC 最近分享好友列表（ImInterface/ShareList），失败时返回空数组不阻断 Web 会话与互关好友兜底 */
   private static async fetchImGrpcShareList(limit: number = 12): Promise<ImShareSessionRaw[]> {
     if (!BiliHttp.hasLoginCookie()) {
       return [];
     }
     const myMid: number = await BiliAuthApi.resolveLoggedInMid();
-    const accessKey: string = await BiliAuthApi.ensureAppAccessKey();
+    let accessKey: string = await BiliAuthApi.ensureAppAccessKey();
+    let forcedBeforeAttempt: boolean = false;
+    if (myMid > 0 && accessKey === '') {
+      // 用户主动打开转发浮层或手动重试时，绕过后台 90s 冷却现换一次 App 凭据（对齐 sendImGrpcMessage）
+      forcedBeforeAttempt = true;
+      accessKey = await BiliAuthApi.ensureAppAccessKey(true);
+    }
     if (myMid <= 0 || accessKey === '') {
+      DiagLog.record('MSG', 'im_share_list no_ak mid=' + String(myMid));
       return [];
     }
     const reqBytes: Uint8Array = encodeImShareListReq(limit, 0);
     let res: HttpBytesResult = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_SHARE_LIST, reqBytes, accessKey, myMid);
     let st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(res.headers);
-    if (st.grpcStatus > 0 && isImAuthFailureCode(st.bizCode, st.grpcStatus)) {
+    if (st.grpcStatus > 0 && isImAuthFailureCode(st.bizCode, st.grpcStatus) && !forcedBeforeAttempt) {
       BiliAuthApi.invalidateAppAccessKey('im_share_list_' + String(st.bizCode !== 0 ? st.bizCode : st.grpcStatus));
       const refreshed: string = await BiliAuthApi.ensureAppAccessKey(true);
       if (refreshed !== '') {
@@ -996,6 +1048,8 @@ export class BiliMessageApi {
       }
     }
     if (!canDecodeImShareListResponse(res.ok, res.headers, res.data) || res.data === null || res.data.byteLength < 5) {
+      DiagLog.record('MSG', 'im_share_list skip grpc=' + String(st.grpcStatus) + ' biz=' + String(st.bizCode) +
+        ' http=' + String(res.statusCode));
       hilog.warn(0x0000, IM_LOG_TAG, 'im_share_list skip grpc=%{public}d biz=%{public}d http=%{public}d',
         st.grpcStatus, st.bizCode, res.statusCode);
       return [];
@@ -1009,19 +1063,94 @@ export class BiliMessageApi {
     return items;
   }
 
-  /** 拉取视频转发浮层专用的「最近可转发私信好友」列表（合并官方 ShareList 与去系统号后的最近私信会话） */
+  /** 拉取当前账号 B 站互关好友（GET /x/relation/friends，作为私信分享浮层的好友补全通道） */
+  private static async fetchMutualFriendsForShare(myMid: number, pageSize: number = 30): Promise<ImShareRelationCandidate[]> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return [];
+    }
+    await BiliHttp.ensureBuvid();
+    const ps: number = Math.max(10, Math.min(50, Math.floor(pageSize)));
+    const params: Record<string, string> = { 'pn': '1', 'ps': String(ps) };
+    const headers: Record<string, string> = {
+      'referer': myMid > 0 ? ('https://space.bilibili.com/' + String(myMid) + '/fans/follow') : 'https://message.bilibili.com/'
+    };
+    let res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/relation/friends', params, headers);
+    if (!res.ok && (res.code === -352 || res.code === -403 || res.code === -412 || res.statusCode === 412)) {
+      res = await BiliHttp.getWbiJson(BILI_API_BASE + '/x/relation/friends', params, headers);
+    }
+    if (!res.ok || res.raw === null) {
+      DiagLog.record('MSG', 'share_friends fail http=' + String(res.statusCode) + ' code=' + String(res.code));
+      return [];
+    }
+    return parseShareRelationCandidates(res.raw);
+  }
+
+  /** 拉取常访问/最近关注列表（仅在最近私信好友与互关好友均为空时兜底，避免无私信历史用户看到空列表） */
+  private static async fetchFollowingsFallbackForShare(myMid: number, pageSize: number = 20): Promise<ImShareRelationCandidate[]> {
+    if (!BiliHttp.hasLoginCookie() || myMid <= 0) {
+      return [];
+    }
+    await BiliHttp.ensureBuvid();
+    const ps: number = Math.max(10, Math.min(50, Math.floor(pageSize)));
+    const headers: Record<string, string> = {
+      'referer': 'https://space.bilibili.com/' + String(myMid) + '/fans/follow'
+    };
+    const fetchWithOrder = async (orderType: string): Promise<ImShareRelationCandidate[]> => {
+      const params: Record<string, string> = {
+        'vmid': String(Math.floor(myMid)),
+        'pn': '1',
+        'ps': String(ps),
+        'order': 'desc'
+      };
+      if (orderType !== '') {
+        params['order_type'] = orderType;
+      }
+      let res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/relation/followings', params, headers);
+      if (!res.ok && (res.code === -352 || res.code === -403 || res.code === -412 || res.statusCode === 412)) {
+        res = await BiliHttp.getWbiJson(BILI_API_BASE + '/x/relation/followings', params, headers);
+      }
+      if (!res.ok || res.raw === null) {
+        return [];
+      }
+      return parseShareRelationCandidates(res.raw);
+    };
+    const attentionList: ImShareRelationCandidate[] = await fetchWithOrder('attention');
+    if (attentionList.length > 0) {
+      return attentionList;
+    }
+    return await fetchWithOrder('');
+  }
+
+  /** 拉取视频转发浮层专用的「可转发好友」列表（gRPC ShareList -> Web 最近私信 -> B 站互关好友 -> 常访问关注兜底） */
   static async fetchWhisperShareContacts(limit: number = 12): Promise<WhisperSessionItem[]> {
     if (!BiliHttp.hasLoginCookie()) {
       return [];
     }
+    const maxItems: number = Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 12));
     const myMid: number = await BiliAuthApi.resolveLoggedInMid();
-    const grpcTask: Promise<ImShareSessionRaw[]> = BiliMessageApi.fetchImGrpcShareList(limit).catch((): ImShareSessionRaw[] => []);
+    const grpcTask: Promise<ImShareSessionRaw[]> = BiliMessageApi.fetchImGrpcShareList(maxItems).catch((): ImShareSessionRaw[] => []);
     const webTask: Promise<WhisperSessionsResult> = BiliMessageApi.fetchWhisperSessionsResult().catch((): WhisperSessionsResult => {
       return { ok: false, items: [] };
     });
     const grpcItems: ImShareSessionRaw[] = await grpcTask;
     const webRes: WhisperSessionsResult = await webTask;
-    return mergeWhisperShareContacts(grpcItems, webRes.items, myMid, limit);
+    let merged: WhisperSessionItem[] = mergeWhisperShareContacts(grpcItems, webRes.items, myMid, maxItems);
+    if (merged.length >= maxItems) {
+      return merged;
+    }
+    const mutualFriends: ImShareRelationCandidate[] = await BiliMessageApi.fetchMutualFriendsForShare(
+      myMid,
+      Math.min(50, Math.max(20, maxItems))
+    ).catch((): ImShareRelationCandidate[] => []);
+    merged = mergeWhisperShareContacts(grpcItems, webRes.items, myMid, maxItems, mutualFriends);
+    if (merged.length > 0) {
+      return merged;
+    }
+    const followings: ImShareRelationCandidate[] = await BiliMessageApi.fetchFollowingsFallbackForShare(
+      myMid,
+      Math.min(30, Math.max(12, maxItems))
+    ).catch((): ImShareRelationCandidate[] => []);
+    return mergeWhisperShareContacts(grpcItems, webRes.items, myMid, maxItems, mutualFriends, followings);
   }
 
   /** 通过官方 App gRPC 通道发送私信（支持 msg_type=7 视频/番剧卡片、msg_type=1 文本与 msg_type=5 撤回） */

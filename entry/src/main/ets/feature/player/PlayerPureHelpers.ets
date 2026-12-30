@@ -86,6 +86,8 @@ export interface StageCoverLayoutInput {
   isWideSplit: boolean;
   isPortraitSplit: boolean;
   isPortraitStageExpanded: boolean;
+  /** 竖屏半屏拖拽/弹簧纯 GPU 合成期间同步维持 Contain，杜绝合成期整高 Cover 放大、提交瞬间硬切 Contain（#778） */
+  isPortraitExpandCompositing?: boolean;
   heroPopTargetPip: boolean;
   isBangumi: boolean;
   hasHeroSource: boolean;
@@ -112,7 +114,7 @@ export interface StageCoverLayout {
 export function playerResolveStageCoverLayout(input: StageCoverLayoutInput): StageCoverLayout {
   const safeW: number = input.stageW > 100 ? input.stageW : 390;
   const safeH: number = input.stageH > 60 ? input.stageH : 220;
-  if (input.heroPopTargetPip || input.isPortraitSplit || input.isPortraitStageExpanded) {
+  if (input.heroPopTargetPip || input.isPortraitSplit || input.isPortraitStageExpanded || input.isPortraitExpandCompositing === true) {
     return { useBoxSize: false, width: safeW, height: safeH, fit: ImageFit.Contain };
   }
   if (input.isFullscreen) {
@@ -131,9 +133,16 @@ export function playerResolveStageCoverLayout(input: StageCoverLayoutInput): Sta
     }
     return { useBoxSize: false, width: safeW, height: safeH, fit: ImageFit.Contain };
   }
-  if (!input.isBangumi && input.hasHeroSource && input.heroSrcWidth > input.heroSrcHeight * 1.08) {
+  if (!input.isBangumi && (!input.hasHeroSource || input.heroSrcWidth > input.heroSrcHeight * 1.08)) {
     const stageAspect: number = safeW / safeH;
     if (stageAspect >= 1.35 && stageAspect <= 2.08) {
+      if (input.hasHeroSource && input.heroSrcWidth > 0 && input.heroSrcHeight > 0) {
+        const srcAspect: number = input.heroSrcWidth / input.heroSrcHeight;
+        const ratioDiff: number = Math.max(srcAspect / stageAspect, stageAspect / srcAspect);
+        if (ratioDiff > 1.65) {
+          return { useBoxSize: false, width: safeW, height: safeH, fit: ImageFit.Contain };
+        }
+      }
       return { useBoxSize: false, width: safeW, height: safeH, fit: ImageFit.Cover };
     }
   }

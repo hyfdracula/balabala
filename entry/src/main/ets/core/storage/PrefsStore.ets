@@ -128,8 +128,10 @@ import {
 } from '../comment/CommentSpacingPolicy';
 import {
   PLAYER_INFO_BOX_STYLE_DEFAULT,
+  PLAYER_PANEL_TOP_ROUNDED_DEFAULT,
   PlayerInfoBoxStyle,
-  normalizePlayerInfoBoxStyle
+  normalizePlayerInfoBoxStyle,
+  normalizePlayerPanelTopRounded
 } from '../../feature/player/PlayerInfoBoxStylePolicy';
 import {
   COMMENT_COPY_DEFAULT,
@@ -847,6 +849,7 @@ export interface AppSettings extends DockCustomSnapshot {
   defaultExpandDesc: boolean; // 默认展开视频简介
   playerSeasonShowPreview: boolean; // 视频详情页合集列表直接显示横向视频预览（默认开启；关闭后改为官方精简单行横条）
   playerInfoBoxStyle: PlayerInfoBoxStyle; // 播放页信息区（评论/相关推荐/直播弹幕流及兄弟评论区）展示样式（card 圆角卡片式默认 | continuous 官方接续式）
+  playerPanelTopRounded: boolean; // 视频详情页下方信息面板顶部左右两角 14vp 圆角开关（默认关闭保持 #751 平直交界，开启恢复历史圆角）
   showVideoBgmEntry: boolean; // 视频详情页显示「发现视频音乐」入口（默认关闭，保持原有简洁简介页）
   playerIntroWrapChips: boolean; // 视频详情页「合集·系列」与「视频标签」多行换行完整显示（默认开启；关闭后可切回单行横向滑动）
   playerIntroCollapseChips: boolean; // 视频详情页默认收起「合集·系列」与「视频标签」为单行入口（默认开启；关闭后恢复直接展开显示）
@@ -1312,6 +1315,7 @@ export function defaultAppSettings(): AppSettings {
     defaultExpandDesc: false,
     playerSeasonShowPreview: true,
     playerInfoBoxStyle: PLAYER_INFO_BOX_STYLE_DEFAULT,
+    playerPanelTopRounded: PLAYER_PANEL_TOP_ROUNDED_DEFAULT,
     showVideoBgmEntry: false,
     playerIntroWrapChips: PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
     playerIntroCollapseChips: PLAYER_INTRO_COLLAPSE_CHIPS_DEFAULT,
@@ -2472,6 +2476,9 @@ export class PrefsStore {
         out.defaultExpandDesc = mergeBool('defaultExpandDesc', def.defaultExpandDesc);
         out.playerSeasonShowPreview = mergeBool('playerSeasonShowPreview', def.playerSeasonShowPreview);
         out.playerInfoBoxStyle = normalizePlayerInfoBoxStyle(mergeStr('playerInfoBoxStyle', def.playerInfoBoxStyle));
+        out.playerPanelTopRounded = normalizePlayerPanelTopRounded(
+          mergeBool('playerPanelTopRounded', def.playerPanelTopRounded)
+        );
         out.showVideoBgmEntry = mergeBool('showVideoBgmEntry', def.showVideoBgmEntry);
         out.playerIntroWrapChips = mergeBool('playerIntroWrapChips', def.playerIntroWrapChips);
         const introWrapMig: PlayerIntroWrapChipsMigrationResult = resolvePlayerIntroWrapChipsMigration(
@@ -3574,6 +3581,7 @@ export class PrefsStore {
     next.commentSubPreviewCount = normalizeCommentSubPreviewCount(next.commentSubPreviewCount);
     next.commentCardSpacing = normalizeCommentCardSpacing(next.commentCardSpacing);
     next.playerInfoBoxStyle = normalizePlayerInfoBoxStyle(next.playerInfoBoxStyle);
+    next.playerPanelTopRounded = normalizePlayerPanelTopRounded(next.playerPanelTopRounded);
     next.commentCopyMode = normalizeCommentCopyMode(next.commentCopyMode);
     next.subReplyInputMode = normalizeSubReplyInputMode(next.subReplyInputMode);
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
@@ -4001,6 +4009,10 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT, cfg.playerLandscapeFsFillKeepFit);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
+    AppStorage.setOrCreate(
+      StorageKeys.PLAYER_PANEL_TOP_ROUNDED,
+      normalizePlayerPanelTopRounded(cfg.playerPanelTopRounded)
+    );
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_WRAP_CHIPS, cfg.playerIntroWrapChips);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS, cfg.playerIntroCollapseChips);

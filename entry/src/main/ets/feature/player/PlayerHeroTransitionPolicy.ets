@@ -71,6 +71,70 @@ export function resolvePlayerHeroFlyerBg(themeDark: boolean): string {
   return themeDark ? '#1A1A1E' : '#EAECEF';
 }
 
+/**
+ * 计算独立共享封面飞行层容器背景色：
+ * - 当飞行层采用 `ImageFit.Contain`（竖屏/1:1/4:3/番剧海报等上下或左右存在留白区域）时，
+ *   一律使用 `#000000` 与播放页黑色舞台严格对齐，根治浅色模式下飞行期露出大片 `#EAECEF` 灰边并在落位瞬间闪黑（#778）；
+ * - 采用 `ImageFit.Cover` 铺满盒体时沿用中性卡片占位底色，兼顾未解码帧防黑块。
+ */
+export function resolvePlayerHeroFlyerSurfaceBg(themeDark: boolean, flyerFit: ImageFit): string {
+  return flyerFit === ImageFit.Contain ? '#000000' : resolvePlayerHeroFlyerBg(themeDark);
+}
+
+/**
+ * 判定一镜到底封面飞行层是否应强制采用 `ImageFit.Contain`，确保飞行落位与舞台首帧前封面填充模式严格一致，
+ * 杜绝 4:3 / 1:1 / 21:9 / 竖屏分栏等场景飞行期 `Cover` 铺满、落位瞬间硬切回 `Contain` 引发封面二次跳变（#778）。
+ */
+export function shouldHeroFlyerForceContain(
+  isBangumi: boolean,
+  stageCoverFit: ImageFit,
+  toPip: boolean = false
+): boolean {
+  return toPip || isBangumi || stageCoverFit === ImageFit.Contain;
+}
+
+/**
+ * 解析播放页舞台首帧前静态封面来源（单会话锁定入场封面真源，#778）：
+ * - 只要入场卡片/切集携带有效封面且未加载失败，优先保持该已解码封面不变，
+ *   彻底根治一镜到底展开到位 +32ms 后因 `detail.cover`（`@960w.webp` 或与信息流不同的 `view.pic`）到达引发二次闪烁或换图；
+ * - 仅在无入场封面（如深链/纯 BV 入口）或入场封面加载失败时回退 `detailCover`。
+ */
+export function resolvePlayerStageCoverSrc(
+  entryCover: string,
+  detailCover: string,
+  entryCoverFailed: boolean = false
+): string {
+  if (!entryCoverFailed && entryCover !== '') {
+    return entryCover;
+  }
+  if (detailCover !== '') {
+    return detailCover;
+  }
+  return entryCover;
+}
+
+/**
+ * 判定手动播放首帧前是否应锁定非全屏标准 16:9 封面舞台（#778）：
+ * - 当会话处于待手动起播（`awaitingManualStart`）或省流/蜂窝流量确认拦截且尚未出首帧、非纯音频且无报错时返回 `true`；
+ * - 用户点击播放后至首帧上屏（`firstFrameReady`）前的极短缓冲窗继续保持锁定（`wasHolding`），
+ *   直到真正出帧隐藏封面后再无缝平滑展开竖屏/1:1 半屏舞台或 4:3/21:9 自适应视窗，
+ *   彻底消除手动播放时封面展开到位后二次变形及 16:9 横图封面横在竖屏/4:3/1:1 舞台中间的问题。
+ */
+export function shouldHoldDefaultStageForManualCover(
+  awaitingManualStart: boolean,
+  wasHolding: boolean,
+  firstFrameReady: boolean,
+  audioOnlyMode: boolean,
+  playError: string,
+  dataSaverHold: boolean = false,
+  cellularConfirmHold: boolean = false
+): boolean {
+  if (firstFrameReady || audioOnlyMode || playError !== '') {
+    return false;
+  }
+  return awaitingManualStart || dataSaverHold || cellularConfirmHold || wasHolding;
+}
+
 /** 判定飞行层/舞台封面是否应启用同步解码（本地文件或已命中卡片内存解码缓存时首帧直出，零空帧闪黑） */
 export function shouldSyncLoadHeroCover(coverSrc: string, memoryDecodedReady: boolean): boolean {
   if (coverSrc === '') {
