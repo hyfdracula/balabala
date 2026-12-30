@@ -21,6 +21,12 @@ import {
   danmakuFontDisplayLabel
 } from './DanmakuFontManager';
 import {
+  STORY_DANMAKU_FONT_SCALE_FOLLOW,
+  formatStoryDanmakuFontScaleSummary,
+  normalizeStoryDanmakuFontScale,
+  resolveEffectiveDanmakuFontScale
+} from './DanmakuFontScaleRules';
+import {
   computeDanmakuBaseFont,
   danmakuFontString,
   renderStyledDanmakuText
@@ -359,6 +365,14 @@ export struct DanmakuQuickPanel {
     return this.cfg.danmakuArea;
   }
 
+  private effectivePreviewFontScale(): number {
+    return resolveEffectiveDanmakuFontScale(
+      this.cfg.danmakuFontScale,
+      this.cfg.storyDanmakuFontScale,
+      this.isStory
+    );
+  }
+
   private exportRulesJson(): void {
     const payload: Record<string, Object> = {};
     payload['danmakuBlockedWords'] = this.cfg.danmakuBlockedWords;
@@ -498,7 +512,7 @@ export struct DanmakuQuickPanel {
       Column({ space: 14 }) {
         DanmakuPreviewCard({
           opacityLevel: this.cfg.danmakuOpacity,
-          fontScale: this.cfg.danmakuFontScale,
+          fontScale: this.effectivePreviewFontScale(),
           displayArea: this.effectivePreviewArea(),
           lineHeightScale: this.cfg.danmakuLineHeight,
           strokeStyle: this.cfg.danmakuStrokeStyle,
@@ -616,35 +630,98 @@ export struct DanmakuQuickPanel {
             }.width('100%')
           }.width('100%')
 
-          // 2. 字号缩放（50% ~ 160%）+ 快捷档位
+          // 2. 字号缩放（50% ~ 160%）+ 快捷档位（Story 模式支持默认跟随全局或单独设置竖屏字号）
           Column({ space: 6 }) {
-            Row() {
-              Text('弹幕字号').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-              Blank()
-              Text(Math.round(this.cfg.danmakuFontScale * 100) + '%').fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.accent)
-            }.width('100%')
-            Slider({ value: Math.round(this.cfg.danmakuFontScale * 100), min: 50, max: 160, step: 5 })
-              .selectedColor(Tokens.accent)
-              .onChange((v: number) => {
-                this.mutate((c: AppSettings) => { c.danmakuFontScale = Math.round(v) / 100; });
-              })
-            Row({ space: 6 }) {
-              ForEach(DANMAKU_FONT_QUICK_SCALES, (sc: number) => {
-                Text(sc === 0.65 ? '极小' : (sc === 0.8 ? '偏小' : (sc === 0.9 ? '标准' : (sc === 1.05 ? '偏大' : '超大'))))
-                  .fontSize(11)
-                  .fontWeight(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accentInk : Tokens.fg)
+            if (this.isStory) {
+              Row({ space: 6 }) {
+                Text('Story 弹幕字号')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .layoutWeight(1)
-                  .textAlign(TextAlign.Center)
-                  .padding({ top: 5, bottom: 5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accent : Tokens.surface2)
-                  .onClick(() => {
-                    Haptics.tick();
-                    this.mutate((c: AppSettings) => { c.danmakuFontScale = sc; });
-                  })
-              }, (sc: number) => 'fqs_' + sc)
-            }.width('100%')
+                if (this.cfg.storyDanmakuFontScale > 0) {
+                  Text('恢复跟随')
+                    .id('story_dm_panel_font_follow_btn')
+                    .fontSize(11)
+                    .fontColor(Tokens.fg)
+                    .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .flexShrink(0)
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.mutate((c: AppSettings) => { c.storyDanmakuFontScale = STORY_DANMAKU_FONT_SCALE_FOLLOW; });
+                      Toast.info('Story 弹幕字号已恢复跟随全局');
+                    })
+                }
+                Text(formatStoryDanmakuFontScaleSummary(this.cfg.danmakuFontScale, this.cfg.storyDanmakuFontScale))
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.accent)
+                  .flexShrink(0)
+              }.width('100%').alignItems(VerticalAlign.Center)
+              Text('默认与横屏全屏统一；调节滑块或档位可单独设置 Story 字号')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .width('100%')
+              Slider({ value: Math.round(this.effectivePreviewFontScale() * 100), min: 50, max: 160, step: 5 })
+                .id('story_dm_panel_font_slider')
+                .selectedColor(Tokens.accent)
+                .onChange((v: number) => {
+                  const nextScale: number = Math.round(v) / 100;
+                  const curEffective: number = this.effectivePreviewFontScale();
+                  if (Math.abs(nextScale - curEffective) < 0.005) {
+                    return;
+                  }
+                  this.mutate((c: AppSettings) => { c.storyDanmakuFontScale = normalizeStoryDanmakuFontScale(nextScale); });
+                })
+              Row({ space: 6 }) {
+                ForEach(DANMAKU_FONT_QUICK_SCALES, (sc: number) => {
+                  Text(sc === 0.65 ? '极小' : (sc === 0.8 ? '偏小' : (sc === 0.9 ? '标准' : (sc === 1.05 ? '偏大' : '超大'))))
+                    .fontSize(11)
+                    .fontWeight(this.cfg.storyDanmakuFontScale > 0 && Math.abs(this.cfg.storyDanmakuFontScale - sc) < 0.04 ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.cfg.storyDanmakuFontScale > 0 && Math.abs(this.cfg.storyDanmakuFontScale - sc) < 0.04 ? Tokens.accentInk : Tokens.fg)
+                    .layoutWeight(1)
+                    .textAlign(TextAlign.Center)
+                    .padding({ top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.cfg.storyDanmakuFontScale > 0 && Math.abs(this.cfg.storyDanmakuFontScale - sc) < 0.04 ? Tokens.accent : Tokens.surface2)
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.mutate((c: AppSettings) => { c.storyDanmakuFontScale = normalizeStoryDanmakuFontScale(sc); });
+                    })
+                }, (sc: number) => 'sfqs_' + sc + '_' + (this.cfg.storyDanmakuFontScale > 0 && Math.abs(this.cfg.storyDanmakuFontScale - sc) < 0.04 ? '1' : '0'))
+              }.width('100%')
+            } else {
+              Row() {
+                Text('弹幕字号').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+                Blank()
+                Text(Math.round(this.cfg.danmakuFontScale * 100) + '%').fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.accent)
+              }.width('100%')
+              Slider({ value: Math.round(this.cfg.danmakuFontScale * 100), min: 50, max: 160, step: 5 })
+                .selectedColor(Tokens.accent)
+                .onChange((v: number) => {
+                  this.mutate((c: AppSettings) => { c.danmakuFontScale = Math.round(v) / 100; });
+                })
+              Row({ space: 6 }) {
+                ForEach(DANMAKU_FONT_QUICK_SCALES, (sc: number) => {
+                  Text(sc === 0.65 ? '极小' : (sc === 0.8 ? '偏小' : (sc === 0.9 ? '标准' : (sc === 1.05 ? '偏大' : '超大'))))
+                    .fontSize(11)
+                    .fontWeight(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accentInk : Tokens.fg)
+                    .layoutWeight(1)
+                    .textAlign(TextAlign.Center)
+                    .padding({ top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accent : Tokens.surface2)
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.mutate((c: AppSettings) => { c.danmakuFontScale = sc; });
+                    })
+                }, (sc: number) => 'fqs_' + sc)
+              }.width('100%')
+            }
           }.width('100%')
 
           // 3. 显示区域 + 顶部起始位置 + 顶栏避让开关

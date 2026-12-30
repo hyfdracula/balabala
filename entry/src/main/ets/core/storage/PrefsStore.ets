@@ -333,6 +333,12 @@ import {
   normalizeShowControlsOnAutoPlay
 } from '../../feature/player/PlayerControlsVisibilityPolicy';
 import {
+  SEEK_PREVIEW_STYLE_DEFAULT,
+  SLIDE_SEEK_STEP_SEC_DEFAULT,
+  normalizeSeekPreviewStyle,
+  normalizeSlideSeekStepSec
+} from '../../feature/player/PlayerSeekPreviewRules';
+import {
   PLAYER_SHOW_COVER_DEFAULT,
   normalizePlayerShowCover
 } from '../../feature/player/PlayerCoverDisplayPolicy';
@@ -348,6 +354,10 @@ import {
   COMMENT_SEND_IMMERSIVE_DEFAULT,
   normalizeCommentSendImmersive
 } from '../../common/CommentSendGlassPolicy';
+import {
+  COMMENT_WORD_SEARCH_DEFAULT,
+  normalizeCommentWordSearch
+} from '../comment/CommentWordSearchPolicy';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
   FLOATING_GLASS_INVERT_DEFAULT,
@@ -460,6 +470,10 @@ import {
   normalizeDanmakuFontFamily
 } from '../danmaku/DanmakuFontManager';
 import { DANMAKU_AVOID_TOP_CONTROLS_DEFAULT } from '../danmaku/DanmakuTopAvoidRules';
+import {
+  STORY_DANMAKU_FONT_SCALE_FOLLOW,
+  normalizeStoryDanmakuFontScale
+} from '../danmaku/DanmakuFontScaleRules';
 import {
   LiveEmoteUsageEntry,
   parseLiveEmoteUsageJson,
@@ -957,7 +971,9 @@ export interface AppSettings extends DockCustomSnapshot {
   doubleTapStackSeek: boolean; // 连续双击累加快进/快退（-10s -> -20s -> -30s）
   slideSeekOn: boolean;
   slideSeekRange: string; // 'full' | '60' | '90' | '180'
-  slideSeekCancelUp: boolean; // 横滑调节进度时上滑取消跳转
+  slideSeekStepSec: number; // 1 | 5 | 10（横向滑动快进步进秒数，默认 1 秒精细连续；直接拖进度条保持精细）
+  seekPreviewStyle: string; // 'follow_bar' | 'center'（进度拖动缩略图预览位置：进度条上方跟手 / 画面居中经典）
+  slideSeekCancelUp: boolean; // 横滑/拖动进度条调节进度时上滑取消跳转
   verticalGestureMode: string; // 'left_bright_right_vol' | 'left_vol_right_bright' | 'off'
   leftSlideBrightness: boolean;
   rightSlideVolume: boolean;
@@ -1062,6 +1078,7 @@ export interface AppSettings extends DockCustomSnapshot {
   commentSubPreviewCount: number; // 外层评论列表楼中楼预览条数（0 关闭仅显示入口 | 2 条默认 | 3 条）
   commentCardSpacing: CommentCardSpacingMode; // 评论信息框上下左右留白与卡片间距（tight 极紧凑 | compact 紧凑 | standard 标准默认 | relaxed 宽松）
   commentCopyMode: CommentCopyMode; // 评论长按复制方式（whole 整条快速复制默认 | select 自由选字复制漫游风格 | off 关闭）
+  commentWordSearch: boolean; // 评论区关键词高亮点击直接搜索（官方蓝字放大镜体验，默认开启）
   subReplyInputMode: SubReplyInputMode; // 楼中楼回复栏样式（bar 底部常驻默认 | fab 悬浮按钮点击弹出）
   subReplyShowRoot: boolean; // 评论详情/楼中楼顶部是否直接展示已展开的楼主原评论（默认开启）
   defaultCommentSort: number; // 3 按热度 | 2 按时间
@@ -1154,7 +1171,8 @@ export interface AppSettings extends DockCustomSnapshot {
   // 弹幕（全面对齐并超越 PiliNara：高清样式、自适应字号、Pakku 合并缩放、智能分级与直播专属定制）
   danmakuOn: boolean;
   danmakuOpacity: number;
-  danmakuFontScale: number; // 0.5–1.6，默认 0.90
+  danmakuFontScale: number; // 0.5–1.6，默认 1.05
+  storyDanmakuFontScale: number; // Story 竖屏连刷独立弹幕字号（0 跟随全局 | 0.5–1.6）
   danmakuArea: number; // 0.17–1.0（1/6、1/4、1/3、半屏、3/4、满屏）
   danmakuSpeed: number; // 0.5–2.0
   danmakuLineHeight: number; // 弹幕行高倍率（1.05–2.0，默认 1.28）
@@ -1427,6 +1445,8 @@ export function defaultAppSettings(): AppSettings {
     doubleTapStackSeek: true,
     slideSeekOn: true,
     slideSeekRange: 'full',
+    slideSeekStepSec: SLIDE_SEEK_STEP_SEC_DEFAULT,
+    seekPreviewStyle: SEEK_PREVIEW_STYLE_DEFAULT,
     slideSeekCancelUp: true,
     verticalGestureMode: 'left_bright_right_vol',
     leftSlideBrightness: true,
@@ -1529,6 +1549,7 @@ export function defaultAppSettings(): AppSettings {
     commentSubPreviewCount: COMMENT_SUB_PREVIEW_DEFAULT,
     commentCardSpacing: COMMENT_SPACING_DEFAULT,
     commentCopyMode: COMMENT_COPY_DEFAULT,
+    commentWordSearch: COMMENT_WORD_SEARCH_DEFAULT,
     subReplyInputMode: SUB_REPLY_INPUT_DEFAULT,
     subReplyShowRoot: SUB_REPLY_SHOW_ROOT_DEFAULT,
     defaultCommentSort: 3,
@@ -1615,6 +1636,7 @@ export function defaultAppSettings(): AppSettings {
     danmakuOn: true,
     danmakuOpacity: 0.85,
     danmakuFontScale: 1.05,
+    storyDanmakuFontScale: STORY_DANMAKU_FONT_SCALE_FOLLOW,
     danmakuArea: 0.25,
     danmakuSpeed: 1.0,
     danmakuLineHeight: 1.28,
@@ -2673,6 +2695,8 @@ export class PrefsStore {
         out.doubleTapStackSeek = mergeBool('doubleTapStackSeek', def.doubleTapStackSeek);
         out.slideSeekOn = mergeBool('slideSeekOn', def.slideSeekOn);
         out.slideSeekRange = mergeStr('slideSeekRange', def.slideSeekRange);
+        out.slideSeekStepSec = normalizeSlideSeekStepSec(mergeNum('slideSeekStepSec', def.slideSeekStepSec));
+        out.seekPreviewStyle = normalizeSeekPreviewStyle(mergeStr('seekPreviewStyle', def.seekPreviewStyle));
         out.slideSeekCancelUp = mergeBool('slideSeekCancelUp', def.slideSeekCancelUp);
         out.verticalGestureMode = mergeStr('verticalGestureMode', def.verticalGestureMode);
         out.leftSlideBrightness = mergeBool('leftSlideBrightness', def.leftSlideBrightness);
@@ -2998,6 +3022,7 @@ export class PrefsStore {
         out.commentSubPreviewCount = normalizeCommentSubPreviewCount(mergeNum('commentSubPreviewCount', def.commentSubPreviewCount));
         out.commentCardSpacing = normalizeCommentCardSpacing(mergeStr('commentCardSpacing', def.commentCardSpacing));
         out.commentCopyMode = normalizeCommentCopyMode(mergeStr('commentCopyMode', def.commentCopyMode));
+        out.commentWordSearch = normalizeCommentWordSearch(mergeBool('commentWordSearch', def.commentWordSearch));
         out.subReplyInputMode = normalizeSubReplyInputMode(mergeStr('subReplyInputMode', def.subReplyInputMode));
         out.subReplyShowRoot = mergeBool('subReplyShowRoot', def.subReplyShowRoot);
         const subRootMig: SubReplyRootMigrationResult = resolveSubReplyRootMigration(
@@ -3225,6 +3250,7 @@ export class PrefsStore {
         out.danmakuOn = mergeBool('danmakuOn', def.danmakuOn);
         out.danmakuOpacity = Math.max(0.15, Math.min(1.0, mergeNum('danmakuOpacity', def.danmakuOpacity)));
         out.danmakuFontScale = Math.max(0.5, Math.min(1.6, mergeNum('danmakuFontScale', def.danmakuFontScale)));
+        out.storyDanmakuFontScale = normalizeStoryDanmakuFontScale(mergeNum('storyDanmakuFontScale', def.storyDanmakuFontScale));
         out.danmakuArea = Math.max(0.15, Math.min(1.0, mergeNum('danmakuArea', def.danmakuArea)));
         out.danmakuSpeed = Math.max(0.5, Math.min(2.0, mergeNum('danmakuSpeed', def.danmakuSpeed)));
         out.danmakuLineHeight = Math.max(1.05, Math.min(2.2, mergeNum('danmakuLineHeight', def.danmakuLineHeight)));
@@ -3533,6 +3559,8 @@ export class PrefsStore {
       next.speedLockUnlockMode = 'long_press';
     }
     next.volumeSlideSensitivity = normalizeVolumeSlideSensitivity(next.volumeSlideSensitivity);
+    next.slideSeekStepSec = normalizeSlideSeekStepSec(next.slideSeekStepSec);
+    next.seekPreviewStyle = normalizeSeekPreviewStyle(next.seekPreviewStyle);
     next.longPressHideControls = normalizeLongPressHideControls(next.longPressHideControls);
     next.longPressHudScalePct = normalizeLongPressHudScalePct(next.longPressHudScalePct);
     next.longPressHudAutoHideMode = normalizeLongPressHudAutoHideMode(next.longPressHudAutoHideMode);
@@ -4235,6 +4263,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.COMMENT_SUB_PREVIEW_COUNT, normalizeCommentSubPreviewCount(cfg.commentSubPreviewCount));
     AppStorage.setOrCreate(StorageKeys.COMMENT_CARD_SPACING, normalizeCommentCardSpacing(cfg.commentCardSpacing));
     AppStorage.setOrCreate(StorageKeys.COMMENT_COPY_MODE, normalizeCommentCopyMode(cfg.commentCopyMode));
+    AppStorage.setOrCreate(StorageKeys.COMMENT_WORD_SEARCH, normalizeCommentWordSearch(cfg.commentWordSearch));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_INPUT_MODE, normalizeSubReplyInputMode(cfg.subReplyInputMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SHOW_ROOT, cfg.subReplyShowRoot);
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SORT_MODE, normalizeSubReplySortMode(cfg.subReplySortMode));
@@ -4263,6 +4292,14 @@ export class PrefsStore {
     AppStorage.setOrCreate(
       StorageKeys.LONG_PRESS_HIDE_CONTROLS,
       normalizeLongPressHideControls(cfg.longPressHideControls)
+    );
+    AppStorage.setOrCreate(
+      StorageKeys.SEEK_PREVIEW_STYLE,
+      normalizeSeekPreviewStyle(cfg.seekPreviewStyle)
+    );
+    AppStorage.setOrCreate(
+      StorageKeys.SLIDE_SEEK_STEP_SEC,
+      normalizeSlideSeekStepSec(cfg.slideSeekStepSec)
     );
     const domainChanges: PrefsDomainChanges = computeChangedPrefsDomains(PrefsStore.lastSyncedSettingsSnap, cfg);
     if (PrefsStore.lastSyncedSettingsSnap !== null && domainChanges.any) {

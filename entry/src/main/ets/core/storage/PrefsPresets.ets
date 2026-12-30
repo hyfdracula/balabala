@@ -109,6 +109,7 @@ export function resetDanmakuDefaultsTo(cfg: AppSettings): void {
   cfg.danmakuOn = def.danmakuOn;
   cfg.danmakuOpacity = def.danmakuOpacity;
   cfg.danmakuFontScale = def.danmakuFontScale;
+  cfg.storyDanmakuFontScale = def.storyDanmakuFontScale;
   cfg.danmakuArea = def.danmakuArea;
   cfg.danmakuSpeed = def.danmakuSpeed;
   cfg.danmakuLineHeight = def.danmakuLineHeight;

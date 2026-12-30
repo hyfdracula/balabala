@@ -1,5 +1,10 @@
 import { DiagLog } from '../../common/DiagLog';
-import { CommentJumpExtractResult, extractCommentJumpMeta } from '../../common/CommentLinkHelper';
+import {
+  CommentJumpExtractResult,
+  extractCommentJumpMeta,
+  mergeWordSearchLinksByRpid,
+  shouldEnrichWordSearchViaGrpc
+} from '../../common/CommentLinkHelper';
 import {
   buildMentionAtNameToMidPayload,
   CommentMentionUser,
@@ -133,6 +138,8 @@ interface CommentCursorState {
   staleStreak: number;
   pageNum: number;
   deferredHotItems: CommentItem[];
+  wsGrpcOffset?: string;
+  wsGrpcCursor?: number;
 }
 
 interface SubReplyCursorState {
@@ -459,6 +466,9 @@ function extractGrpcJumpMeta(raw: GrpcReplyRaw): CommentJumpExtractResult {
       'icon_position': u.iconPosition > 0 ? String(u.iconPosition) : '',
       'extra': extraRec
     };
+    if (u.matchOnce !== undefined) {
+      entryRec['match_once'] = u.matchOnce;
+    }
     jumpUrlDict[u.key] = entryRec;
   }
   const atNameDict: Record<string, Object> = {};
@@ -1384,7 +1394,8 @@ export class BiliCommentApi {
     const tryGrpcMain = async (
       offsetStr: string,
       cursorNext: number,
-      includeSeek: boolean
+      includeSeek: boolean,
+      silentMode: boolean = false
     ): Promise<ParsedCommentPage | null> => {
       const reqBytes: Uint8Array | null = encodeMainListReq(
         effectiveOid,
@@ -1396,12 +1407,14 @@ export class BiliCommentApi {
       );
       const tr: GrpcTransportResult = await BiliCommentApi.postReplyGrpc(BILI_GRPC_REPLY_MAIN_LIST, reqBytes);
       if (!tr.ok || tr.payload === null) {
-        if (tr.closed) {
-          closedCode = tr.bizCode;
-          closedMsg = tr.errorMsg;
-        } else {
-          lastFailCode = tr.bizCode !== 0 ? tr.bizCode : -1;
-          lastFailMsg = tr.errorMsg !== '' ? tr.errorMsg : '评论加载失败';
+        if (!silentMode) {
+          if (tr.closed) {
+            closedCode = tr.bizCode;
+            closedMsg = tr.errorMsg;
+          } else {
+            lastFailCode = tr.bizCode !== 0 ? tr.bizCode : -1;
+            lastFailMsg = tr.errorMsg !== '' ? tr.errorMsg : '评论加载失败';
+          }
         }
         return null;
       }
@@ -1616,6 +1629,8 @@ export class BiliCommentApi {
     let effectivePageNum: number = isFirstPage ? 1 : Math.max(2, page);
     let nextIsEnd: boolean = false;
     let prevDeferredHot: CommentItem[] = [];
+    let prevWsGrpcOffset: string = '';
+    let prevWsGrpcCursor: number = 0;
 
     const hasNextCursorFor = (src: string, p: ParsedCommentPage, prev: CommentCursorState | undefined, curPn: number): boolean => {
       if (src === 'grpc_main' || src === 'wbi_main') {
@@ -1825,6 +1840,8 @@ export class BiliCommentApi {
       seenRpids = prevCursor !== undefined ? prevCursor.seenRpids : new Set<string>();
       staleStreak = prevCursor !== undefined ? prevCursor.staleStreak : 0;
       prevDeferredHot = prevCursor !== undefined ? prevCursor.deferredHotItems : [];
+      prevWsGrpcOffset = prevCursor !== undefined ? (prevCursor.wsGrpcOffset ?? '') : '';
+      prevWsGrpcCursor = prevCursor !== undefined ? (prevCursor.wsGrpcCursor ?? 0) : 0;
       let curCursor: CommentCursorState | undefined = prevCursor;
       effectivePageNum = prevCursor !== undefined ? (prevCursor.pageNum + 1) : Math.max(2, page);
 
@@ -1956,6 +1973,36 @@ export class BiliCommentApi {
       return [];
     }
 
+    // 已登录 Web 评论接口若未下发 word_search 蓝字搜索词，按 rpid 从客户端 gRPC MainList 无感补全，
+    // 严格保留主通道登录态（点赞/点踩 action、排序与分页游标），补全异常静默降级绝不阻断评论展示。
+    let nextWsGrpcOffset: string = prevWsGrpcOffset;
+    let nextWsGrpcCursor: number = prevWsGrpcCursor;
+    if (shouldEnrichWordSearchViaGrpc(
+      hasLogin,
+      acceptedSource,
+      PrefsStore.settings().commentWordSearch,
+      acceptedPage.items
+    )) {
+      if (isFirstPage || prevWsGrpcOffset !== '' || prevWsGrpcCursor > 0) {
+        try {
+          const wsDonor: ParsedCommentPage | null = await tryGrpcMain(
+            isFirstPage ? '' : prevWsGrpcOffset,
+            isFirstPage ? 0 : prevWsGrpcCursor,
+            isFirstPage && cleanSeekRpid !== '',
+            true
+          );
+          if (wsDonor !== null) {
+            if (wsDonor.items.length > 0) {
+              mergeWordSearchLinksByRpid(acceptedPage.items, wsDonor.items);
+            }
+            nextWsGrpcOffset = wsDonor.nextOffset;
+            nextWsGrpcCursor = wsDonor.nextCursor;
+          }
+        } catch (_wsErr) {
+        }
+      }
+    }
+
     let preparedItems: CommentItem[] = acceptedPage.items;
     let nextDeferredHot: CommentItem[] = [];
     if (mode === 3 && cleanSeekRpid === '') {
@@ -1979,7 +2026,9 @@ export class BiliCommentApi {
       seenRpids: seenRpids,
       staleStreak: staleStreak,
       pageNum: effectivePageNum,
-      deferredHotItems: nextDeferredHot
+      deferredHotItems: nextDeferredHot,
+      wsGrpcOffset: nextWsGrpcOffset,
+      wsGrpcCursor: nextWsGrpcCursor
     });
 
     enrichCommentListReplyMentions(preparedItems);

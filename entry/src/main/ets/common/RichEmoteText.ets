@@ -30,6 +30,7 @@ import {
   shouldRetryOverflowBeforeParagraphMeasure
 } from '../core/comment/CommentFoldPolicy';
 import { EmoteImageCache } from '../core/storage/EmoteImageCache';
+import { PrefsStore } from '../core/storage/PrefsStore';
 
 const NOOP_EDIT_MENU_OPTIONS: EditMenuOptions = {
   onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => menuItems,
@@ -76,6 +77,8 @@ export struct RichEmoteText {
   onCopyAllText?: () => void;
   onOverflowChange?: (overflowing: boolean) => void;
   @StorageLink('emoteMapRev') @Watch('onOverflowDepsChange') emoteMapRev: number = 0;
+  @StorageLink(StorageKeys.COMMENT_WORD_SEARCH) @Watch('onOverflowDepsChange') commentWordSearch: boolean =
+    PrefsStore.settings().commentWordSearch;
   @StorageLink(StorageKeys.EFFECTIVE_FONT_SCALE) @Watch('onOverflowDepsChange') effectiveFontScale: number = 1.0;
   @StorageLink(StorageKeys.EFFECTIVE_UI_SCALE) @Watch('onOverflowDepsChange') effectiveUiScale: number = 1.0;
   @StorageLink(StorageKeys.WIN_WIDTH_VP) winWidthVp: number = 0;
@@ -94,6 +97,7 @@ export struct RichEmoteText {
   private cachedSegLinksRef: CommentJumpLink[] | null = null;
   private cachedSegLinksLen: number = -1;
   private cachedSegEnableLinks: boolean = false;
+  private cachedSegEnableWordSearch: boolean = true;
   private cachedSegEnableTs: boolean = false;
   private cachedSegMaxTs: number = -1;
   private cachedSegResult: RichTextSegment[] = [];
@@ -232,7 +236,8 @@ export struct RichEmoteText {
       return '0';
     }
     const first: CommentJumpLink = this.jumpLinks[0];
-    return buildJumpLinksOverflowSig(this.jumpLinks.length, first.key, first.title);
+    return buildJumpLinksOverflowSig(this.jumpLinks.length, first.key, first.title) +
+      (this.commentWordSearch ? ':ws1' : ':ws0');
   }
 
   private evaluateOverflowNow(): void {
@@ -358,6 +363,7 @@ export struct RichEmoteText {
       this.cachedSegLinksRef === jl &&
       this.cachedSegLinksLen === jl.length &&
       this.cachedSegEnableLinks === this.enableLinks &&
+      this.cachedSegEnableWordSearch === this.commentWordSearch &&
       this.cachedSegEnableTs === this.enableTimestamps &&
       this.cachedSegMaxTs === this.maxTimestampSec) {
       return this.cachedSegResult;
@@ -368,13 +374,15 @@ export struct RichEmoteText {
       this.enableLinks,
       this.enableTimestamps,
       this.maxTimestampSec,
-      rev
+      rev,
+      this.commentWordSearch
     );
     this.cachedSegContent = this.content;
     this.cachedSegRev = rev;
     this.cachedSegLinksRef = jl;
     this.cachedSegLinksLen = jl.length;
     this.cachedSegEnableLinks = this.enableLinks;
+    this.cachedSegEnableWordSearch = this.commentWordSearch;
     this.cachedSegEnableTs = this.enableTimestamps;
     this.cachedSegMaxTs = this.maxTimestampSec;
     this.cachedSegResult = segs;
@@ -459,7 +467,20 @@ export struct RichEmoteText {
     return resolveCommentMentionColor(this.themeDark, this.pal.accent);
   }
 
+  private wordSearchColor(): string {
+    if (this.linkColorVal !== '') {
+      return this.linkColorVal;
+    }
+    if (this.mentionColorVal !== '') {
+      return this.mentionColorVal;
+    }
+    return this.pal.accent;
+  }
+
   private linkSymbolOf(kind: string): Resource {
+    if (kind === 'word_search') {
+      return $r('sys.symbol.magnifyingglass');
+    }
     if (kind === 'view_picture') {
       return $r('sys.symbol.picture_on_square');
     }
@@ -499,7 +520,8 @@ export struct RichEmoteText {
       url: seg.url,
       kind: seg.linkKind,
       picUrls: seg.picUrls,
-      picRid: seg.picRid
+      picRid: seg.picRid,
+      searchKeyword: seg.searchKeyword
     };
     this.onLinkClick(item);
   }
@@ -559,14 +581,14 @@ export struct RichEmoteText {
               .margin({ left: 1.5, right: 1.5 })
           } else if (seg.segKind === 'link_icon') {
             SymbolSpan(this.linkSymbolOf(seg.linkKind))
-              .fontSize(Math.max(12, this.fontSizeVal - 0.5))
-              .fontColor([this.linkAccentColor()])
+              .fontSize(seg.linkKind === 'word_search' ? Math.max(10.5, this.fontSizeVal - 2) : Math.max(12, this.fontSizeVal - 0.5))
+              .fontColor([seg.linkKind === 'word_search' ? this.wordSearchColor() : this.linkAccentColor()])
           } else if (seg.segKind === 'link_text' && shouldBindRichTextLinkClick(this.clickableLinks, this.onLinkClick !== undefined)) {
             Span(seg.text)
               .fontSize(this.fontSizeVal)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.linkAccentColor())
-              .decoration(this.underlineLinks
+              .fontColor(seg.linkKind === 'word_search' ? this.wordSearchColor() : this.linkAccentColor())
+              .decoration((this.underlineLinks && seg.linkKind !== 'word_search')
                 ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
                 : { type: TextDecorationType.None })
               .onClick(() => {
@@ -576,8 +598,8 @@ export struct RichEmoteText {
             Span(seg.text)
               .fontSize(this.fontSizeVal)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.linkAccentColor())
-              .decoration(this.underlineLinks
+              .fontColor(seg.linkKind === 'word_search' ? this.wordSearchColor() : this.linkAccentColor())
+              .decoration((this.underlineLinks && seg.linkKind !== 'word_search')
                 ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
                 : { type: TextDecorationType.None })
           } else if (seg.segKind === 'mention_text' && shouldBindRichTextMentionClick(this.clickableMentions, this.onLinkClick !== undefined)) {

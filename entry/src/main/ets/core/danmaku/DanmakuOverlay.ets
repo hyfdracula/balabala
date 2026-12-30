@@ -21,6 +21,7 @@ import {
 } from '../live/LiveEmoteProtocol';
 import { BiliHttp } from '../net/BiliHttp';
 import { DANMAKU_FONT_DEFAULT, DanmakuFontManager } from './DanmakuFontManager';
+import { computeDanmakuBaseFont } from './DanmakuFontScaleRules';
 import {
   computePickedDanmakuFixedElapsedMs,
   DanmakuMotionStepResult,
@@ -56,6 +57,8 @@ import {
   resolvePipDanmakuTopMargin,
   shouldStartDanmakuBgFallbackTimer
 } from './PipDanmakuRules';
+
+export { computeDanmakuBaseFont } from './DanmakuFontScaleRules';
 
 interface ActiveDanmaku {
   activeUid: number;
@@ -260,29 +263,6 @@ function normalizePakkuKey(raw: string): string {
   s = s.replace(/6{3,}/g, '666');
   s = s.replace(/w{3,}/g, 'www');
   return s;
-}
-
-/** 根据画布尺寸与自适应开关计算基准字号（小屏半窗更精致，全屏与平板更舒展） */
-export function computeDanmakuBaseFont(
-  canvasW: number,
-  canvasH: number,
-  fontScale: number,
-  adaptiveSize: boolean
-): number {
-  const clampedScale: number = Math.max(0.5, Math.min(1.6, Number.isFinite(fontScale) ? fontScale : 0.9));
-  let refBase: number = 15;
-  if (adaptiveSize) {
-    if (canvasH > 0 && canvasH < 300) {
-      refBase = 13;
-    } else if (canvasW >= 680 && canvasH >= 520) {
-      refBase = 16.5;
-    } else if (canvasH >= 520) {
-      refBase = 15.5;
-    } else {
-      refBase = 14.5;
-    }
-  }
-  return Math.max(8, Math.min(34, Math.round(refBase * clampedScale)));
 }
 
 /** 拼装 CanvasRenderingContext2D 字体描述符 */

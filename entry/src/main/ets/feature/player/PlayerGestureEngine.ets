@@ -3,6 +3,10 @@ import {
   SCREEN_BRIGHTNESS_MIN
 } from '../../common/ScreenBrightnessRules';
 import {
+  SEEK_CANCEL_FADE_HOLD_MS,
+  SEEK_CANCEL_FADE_TOTAL_MS
+} from './PlayerSeekPreviewRules';
+import {
   formatVideoScale,
   LONG_SLIDE_SPEEDS,
   VIDEO_SCALE_MAX,
@@ -1262,8 +1266,11 @@ export class PlayerGestureHudModel {
   longPressUnlockArmed: boolean = false;
   longPressDragOffsetY: number = 0;
 
-  // 快进取消 / 三区双击累加 / 中区竖滑进退全屏 HUD
+  // 快进取消 / 取消态淡出 / 三区双击累加 / 中区竖滑进退全屏 HUD
   seekCancelArmed: boolean = false;
+  seekCancelFading: boolean = false;
+  seekCancelFadeOpacity: number = 1.0;
+  seekCancelFadeText: string = '';
   dblSeekSide: string = ''; // 'left' | 'right' | ''
   dblSeekAccumSec: number = 0;
   fsSwipeHudText: string = '';
@@ -1277,6 +1284,8 @@ export class PlayerGestureHudModel {
   private speedLockPillHideTimer: number = -1;
   private dblSeekResetTimer: number = -1;
   private vrFovHudTimer: number = -1;
+  private seekCancelFadeStepTimer: number = -1;
+  private seekCancelFadeEndTimer: number = -1;
 
   setBrightnessHud(brightness: number): void {
     const safe: number = Number.isFinite(brightness) ? brightness : 0.5;
@@ -1553,9 +1562,58 @@ export class PlayerGestureHudModel {
     this.vrFovHudVisible = false;
   }
 
+  clearSeekCancelFadeTimers(): void {
+    if (this.seekCancelFadeStepTimer >= 0) {
+      clearTimeout(this.seekCancelFadeStepTimer);
+      this.seekCancelFadeStepTimer = -1;
+    }
+    if (this.seekCancelFadeEndTimer >= 0) {
+      clearTimeout(this.seekCancelFadeEndTimer);
+      this.seekCancelFadeEndTimer = -1;
+    }
+  }
+
+  /** 立即终止上滑取消淡出态并还原不透明度（新一次拖动开始、旋转或切后台时调用）。 */
+  clearSeekCancelFadeOut(): void {
+    this.clearSeekCancelFadeTimers();
+    this.seekCancelFading = false;
+    this.seekCancelFadeOpacity = 1.0;
+    this.seekCancelFadeText = '';
+  }
+
+  /** 上滑取消跳转松手后展示短暂取消态并平滑淡出（无额外重复 Toast，不拦截后续手势）。 */
+  triggerSeekCancelFadeOut(
+    label: string = '已取消跳转',
+    holdMs: number = SEEK_CANCEL_FADE_HOLD_MS,
+    totalMs: number = SEEK_CANCEL_FADE_TOTAL_MS
+  ): void {
+    this.clearSeekCancelFadeTimers();
+    this.seekCancelArmed = false;
+    this.seekCancelFadeText = label;
+    this.seekCancelFadeOpacity = 1.0;
+    this.seekCancelFading = true;
+    const safeHold: number = Number.isFinite(holdMs) && holdMs >= 0 ? Math.round(holdMs) : SEEK_CANCEL_FADE_HOLD_MS;
+    const safeTotal: number = Number.isFinite(totalMs) && totalMs > safeHold
+      ? Math.round(totalMs)
+      : Math.max(safeHold + 120, SEEK_CANCEL_FADE_TOTAL_MS);
+    this.seekCancelFadeStepTimer = setTimeout(() => {
+      this.seekCancelFadeStepTimer = -1;
+      if (this.seekCancelFading) {
+        this.seekCancelFadeOpacity = 0.0;
+      }
+    }, safeHold);
+    this.seekCancelFadeEndTimer = setTimeout(() => {
+      this.seekCancelFadeEndTimer = -1;
+      this.seekCancelFading = false;
+      this.seekCancelFadeOpacity = 1.0;
+      this.seekCancelFadeText = '';
+    }, safeTotal);
+  }
+
   /** 清理瞬态拖拽与浮层 HUD（切后台、旋转、捏合抢占、视频切换统一调用）。 */
   resetTransientOverlays(): void {
     this.seekCancelArmed = false;
+    this.clearSeekCancelFadeOut();
     this.clearFsSwipeHud();
     this.clearCenterBarHud();
     this.hideZoomHudNow();
@@ -1568,6 +1626,7 @@ export class PlayerGestureHudModel {
     this.clearSpeedLockPillHideTimer();
     this.clearDblSeekTimer();
     this.clearVrFovHudTimer();
+    this.clearSeekCancelFadeTimers();
   }
 }
 

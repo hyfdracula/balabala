@@ -1,5 +1,6 @@
 import { matchAnyPattern } from '../filter/HomeFilterEngine';
 import { AppSettings } from '../storage/PrefsStore';
+import { resolveEffectiveDanmakuFontScale } from './DanmakuFontScaleRules';
 
 /**
  * 播放页与竖屏连刷 Story 共享的弹幕样式/屏蔽/合并配置快照：
@@ -9,6 +10,7 @@ import { AppSettings } from '../storage/PrefsStore';
 export interface DanmakuPrefsSnapshot {
   opacity: number;
   fontScale: number;
+  storyFontScale: number;
   area: number;
   speed: number;
   lineHeight: number;
@@ -44,6 +46,7 @@ export function danmakuPrefsFromSettings(cfg: AppSettings): DanmakuPrefsSnapshot
   return {
     opacity: cfg.danmakuOpacity,
     fontScale: cfg.danmakuFontScale,
+    storyFontScale: cfg.storyDanmakuFontScale,
     area: cfg.danmakuArea,
     speed: cfg.danmakuSpeed,
     lineHeight: cfg.danmakuLineHeight,
@@ -82,6 +85,7 @@ export function danmakuPrefsEqual(a: DanmakuPrefsSnapshot, b: DanmakuPrefsSnapsh
   }
   if (a.opacity !== b.opacity ||
     a.fontScale !== b.fontScale ||
+    a.storyFontScale !== b.storyFontScale ||
     a.area !== b.area ||
     a.speed !== b.speed ||
     a.lineHeight !== b.lineHeight ||
@@ -134,6 +138,7 @@ export function danmakuClonePrefs(
   return {
     opacity: base.opacity,
     fontScale: base.fontScale,
+    storyFontScale: base.storyFontScale,
     area: base.area,
     speed: base.speed,
     lineHeight: base.lineHeight,
@@ -174,6 +179,7 @@ export function danmakuWritePrefsToSettings(
   cfg.danmakuOn = danmakuOn;
   cfg.danmakuOpacity = snap.opacity;
   cfg.danmakuFontScale = snap.fontScale;
+  cfg.storyDanmakuFontScale = snap.storyFontScale;
   cfg.danmakuArea = snap.area;
   cfg.danmakuAvoidTopControls = snap.avoidTopControls;
   cfg.danmakuSpeed = snap.speed;
@@ -195,6 +201,10 @@ export function danmakuEffectiveArea(snap: DanmakuPrefsSnapshot, isLive: boolean
     return snap.liveArea;
   }
   return snap.area;
+}
+
+export function danmakuEffectiveFontScale(snap: DanmakuPrefsSnapshot, isStory: boolean): number {
+  return resolveEffectiveDanmakuFontScale(snap.fontScale, snap.storyFontScale, isStory);
 }
 
 /** 追加一条弹幕屏蔽词（自动去首尾空白与去重），无变化时返回 null。 */

@@ -276,6 +276,11 @@ import { resolvePlayerPanelUsesSurfaceBg } from '../player/PlayerInfoBoxStylePol
 import { PlayerFansMedalSheetView, PlayerQualitySheetView } from '../player/PlayerMediaSheets';
 import { PlayerMoreOptionsSheetView } from '../player/PlayerMoreOptionsSheet';
 import { PlayerLayoutQuickOverlay } from '../player/PlayerLayoutQuickOverlay';
+import {
+  normalizePlayerTopBarTitle,
+  resolveLiveTopTitlePads,
+  resolvePlayerTopBarHorizontalPads
+} from '../player/PlayerTopBarLayoutRules';
 import { VideoFrameCaptureHelper } from '../../core/player/VideoFrameCaptureHelper';
 import { PlayerSessionScope } from '../player/PlayerSessionScope';
 import {
@@ -5409,28 +5414,42 @@ export struct LivePlayerPage {
           .width(this.lm().btnSize).height(this.lm().btnSize).borderRadius(this.lm().btnSize / 2)
           .backgroundColor(this.lBg())
           .responseRegion({ x: -6, y: -6, width: this.lm().btnSize + 12, height: this.lm().btnSize + 12 })
+          .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
           .onClick(() => { this.handleBackAction(); })
 
           if (this.isFullscreen) {
-            Text(this.resolvedRoomTitle() !== '' ? this.resolvedRoomTitle() : ('直播间 ' + this.currentRoomId()))
-              .id('live_fs_room_title_text')
-              .fontSize(this.lm().titleFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh())
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-              .parallelGesture(
-                LongPressGesture({ repeat: false, duration: INTRO_TITLE_LONG_PRESS_DURATION_MS })
-                  .onAction(() => {
-                    const rawTitle: string = this.resolvedRoomTitle();
-                    if (!shouldEnableIntroTitleCopy(rawTitle)) {
-                      return;
-                    }
-                    const cleanTitle: string = resolveIntroTitleCopyText(rawTitle);
-                    if (cleanTitle !== '' && Format.copyText(cleanTitle)) {
-                      Haptics.success();
-                      Toast.ok(resolveIntroTitleCopyToast(true));
-                    }
-                  })
-              )
+            Row() {
+              Text(normalizePlayerTopBarTitle(this.resolvedRoomTitle() !== '' ? this.resolvedRoomTitle() : ('直播间 ' + this.currentRoomId())))
+                .id('live_fs_room_title_text')
+                .width('100%')
+                .fontSize(this.lm().titleFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh())
+                .textAlign(TextAlign.Start)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.END)
+                .wordBreak(WordBreak.BREAK_ALL).clip(true)
+                .parallelGesture(
+                  LongPressGesture({ repeat: false, duration: INTRO_TITLE_LONG_PRESS_DURATION_MS })
+                    .onAction(() => {
+                      const rawTitle: string = this.resolvedRoomTitle();
+                      if (!shouldEnableIntroTitleCopy(rawTitle)) {
+                        return;
+                      }
+                      const cleanTitle: string = resolveIntroTitleCopyText(rawTitle);
+                      if (cleanTitle !== '' && Format.copyText(cleanTitle)) {
+                        Haptics.success();
+                        Toast.ok(resolveIntroTitleCopyToast(true));
+                      }
+                    })
+                )
+            }
+            .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
+            .padding({
+              left: resolveLiveTopTitlePads(this.lm().topRowSpace).left,
+              right: resolveLiveTopTitlePads(this.lm().topRowSpace).right
+            })
+            .alignItems(VerticalAlign.Center)
+            .clip(true)
 
             Row({ space: 5 }) {
               if (this.resolvedAnchorFace() !== '') {
@@ -5448,6 +5467,7 @@ export struct LivePlayerPage {
             .id('live_fs_anchor_pill').accessibilityText('进入主播个人主页')
             .padding({ left: 6, right: this.lm().pillPadH, top: this.lm().pillPadV, bottom: this.lm().pillPadV })
             .borderRadius(Tokens.rPill).backgroundColor(this.lBg()).alignItems(VerticalAlign.Center)
+            .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => { this.openAnchorSpace(false); })
           } else {
@@ -5467,12 +5487,12 @@ export struct LivePlayerPage {
             .id('live_top_dm_settings_btn').width(this.lm().dmGearSize).height(this.lm().dmGearSize)
             .onClick(() => { Haptics.tap(); this.dmSettingsSheetOpen = true; })
           }
-          .borderRadius(Tokens.rPill).backgroundColor(this.lBg()).alignItems(VerticalAlign.Center)
+          .borderRadius(Tokens.rPill).backgroundColor(this.lBg()).alignItems(VerticalAlign.Center).flexShrink(0)
 
           Text(resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn))
             .id('live_quality_btn').fontSize(this.lm().pillFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh())
             .padding({ left: this.lm().pillPadH, right: this.lm().pillPadH, top: this.lm().pillPadV, bottom: this.lm().pillPadV })
-            .borderRadius(Tokens.rPill).backgroundColor(this.lBg())
+            .borderRadius(Tokens.rPill).backgroundColor(this.lBg()).flexShrink(0)
             .onClick(() => { Haptics.tap(); this.qualitySheetOpen = true; })
 
           if (!this.audioOnlyMode && this.liveLayout().screenshotBtnPos !== 'hidden') {
@@ -5483,6 +5503,7 @@ export struct LivePlayerPage {
             .width(this.lm().btnSize).height(this.lm().btnSize).borderRadius(this.lm().btnSize / 2)
             .backgroundColor(this.lBg())
             .responseRegion({ x: -4, y: -4, width: this.lm().btnSize + 8, height: this.lm().btnSize + 8 })
+            .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
             .onClick(() => { void this.captureCurrentLiveFrame(false); })
           }
@@ -5516,8 +5537,26 @@ export struct LivePlayerPage {
         }
         .width('100%')
         .padding({
-          left: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.liveLayout()),
-          right: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.liveLayout()) +
+          left: resolvePlayerTopBarHorizontalPads({
+            isLandscapeFs: this.isLandscapeFullscreen(),
+            multiWindow: SafeArea.isCurrentMultiWindow(),
+            layout: this.liveLayout(),
+            winW: this.winWidthVp,
+            winH: this.winHeightVp,
+            topPadVp: this.liveTopControlsBarPadTop(),
+            topRowH: this.lm().btnSize,
+            cutout: parseCutoutSnapshot(this.cutoutBoundsVp)
+          }).left,
+          right: resolvePlayerTopBarHorizontalPads({
+            isLandscapeFs: this.isLandscapeFullscreen(),
+            multiWindow: SafeArea.isCurrentMultiWindow(),
+            layout: this.liveLayout(),
+            winW: this.winWidthVp,
+            winH: this.winHeightVp,
+            topPadVp: this.liveTopControlsBarPadTop(),
+            topRowH: this.lm().btnSize,
+            cutout: parseCutoutSnapshot(this.cutoutBoundsVp)
+          }).right +
             ((!this.isFullscreen && !this.isWideSplitLayout()) ? this.titleBtnRightReserveVp : 0),
           top: this.liveTopControlsBarPadTop(),
           bottom: 8

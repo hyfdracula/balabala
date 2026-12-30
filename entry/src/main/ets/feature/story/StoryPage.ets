@@ -82,7 +82,7 @@ import {
   VideoRelationState
 } from '../../core/api/BiliVideoApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
-import { DanmakuPrefsSnapshot, danmakuPrefsEqual, danmakuPrefsFromSettings } from '../../core/danmaku/DanmakuPrefsModel';
+import { DanmakuPrefsSnapshot, danmakuEffectiveFontScale, danmakuPrefsEqual, danmakuPrefsFromSettings } from '../../core/danmaku/DanmakuPrefsModel';
 import { BiliDanmakuApi, DanmakuSegmentResult } from '../../core/danmaku/DanmakuProto';
 import { shouldResetDanmakuOnCidChange } from '../../core/danmaku/DanmakuResilienceRules';
 import {
@@ -197,9 +197,8 @@ import {
   storyClassifyStagePanIntent,
   storyFindSpeedIdx,
   storyLongPressStartSpeed,
-  storyPanSeekCancelArmed,
+  storyPanSeekDeltaMs,
   storyPanSeekSpanMs,
-  storyPanSeekTargetMs,
   storyShouldChildPanAccept,
   storyShouldKeepScreenOn,
   storyShouldSwiperYieldToSideGesture,
@@ -293,6 +292,15 @@ import {
   SpeedLockHintMode
 } from '../player/PlayerGestureEngine';
 import { StoryCenterGestureHudOverlay, StorySpeedHudOverlay } from './StoryGestureOverlay';
+import {
+  SeekPreviewTrackBounds,
+  SlideSeekTargetResult,
+  computeStorySeekPreviewTrack,
+  evalSeekCancelArmed,
+  normalizeSeekPreviewStyle,
+  playerApplySlideSeekStepMs
+} from '../player/PlayerSeekPreviewRules';
+import { StoryVideoShotController } from './StoryVideoShotController';
 import {
   LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP,
   resolveLongPressHudAutoHideDelayMs
@@ -450,6 +458,10 @@ export struct StoryPage {
   @State private isSeeking: boolean = false;
   @State private isPanSeeking: boolean = false;
   @State private seekPreviewMs: number = 0;
+  @State private seekAppliedDeltaMs: number = 0;
+  private readonly shotCtrl: StoryVideoShotController = new StoryVideoShotController();
+  private storySliderTouchStartY: number = 0;
+  private storySliderDragStartMs: number = 0;
   @State private likedIds: string[] = [];
   @State private favedIds: string[] = [];
   @State private followedMids: number[] = [];
@@ -756,6 +768,7 @@ export struct StoryPage {
       this.isSeeking = false;
       this.seekHaptics.reset();
       this.gestureHud.seekCancelArmed = false;
+      this.gestureHud.clearSeekCancelFadeOut();
       this.gestureHud.clearLongPressActiveFlags();
     }
     this.screenLocked = locked;
@@ -3179,24 +3192,76 @@ export struct StoryPage {
 
   private handleStoryProgressSliderChange(val: number, mode: SliderChangeMode): void {
     if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+      if (mode === SliderChangeMode.Begin) {
+        this.gestureHud.seekCancelArmed = false;
+        this.gestureHud.clearSeekCancelFadeOut();
+        this.storySliderDragStartMs = this.currentMs;
+        this.seekAppliedDeltaMs = 0;
+      }
       if (mode === SliderChangeMode.Begin || !this.isSeeking) {
         this.seekHaptics.begin(val, this.durationMs, this.durationMs);
-      } else {
+      } else if (!this.gestureHud.seekCancelArmed) {
         const seekCfg: AppSettings = PrefsStore.settings();
         if (this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
           Haptics.tick();
         }
       }
       this.isSeeking = true;
-      this.seekPreviewMs = val;
+      if (!this.gestureHud.seekCancelArmed) {
+        this.seekPreviewMs = val;
+        this.seekAppliedDeltaMs = val - this.storySliderDragStartMs;
+        this.syncStorySeekPreviewFrame(val);
+      }
     } else {
       const wasSeeking: boolean = this.isSeeking;
+      const wasCancelled: boolean = this.gestureHud.seekCancelArmed;
       this.isSeeking = false;
       this.seekHaptics.reset();
+      if (wasCancelled) {
+        this.seekPreviewMs = this.storySliderDragStartMs;
+        this.seekAppliedDeltaMs = 0;
+        this.gestureHud.triggerSeekCancelFadeOut();
+        return;
+      }
+      this.gestureHud.seekCancelArmed = false;
       if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasSeeking)) {
         return;
       }
       this.seekActiveStoryWithSponsorCheck(val, true);
+    }
+  }
+
+  private handleStoryProgressSliderTouch(ev: TouchEvent): void {
+    const t: TouchObject | undefined = ev.touches.length > 0 ? ev.touches[0] : undefined;
+    const ty: number = t !== undefined ? (Number.isFinite(t.windowY) ? t.windowY : t.y) : this.storySliderTouchStartY;
+    if (ev.type === TouchType.Down) {
+      this.storySliderTouchStartY = ty;
+      this.storySliderDragStartMs = this.currentMs;
+      this.gestureHud.seekCancelArmed = false;
+      this.gestureHud.clearSeekCancelFadeOut();
+    } else if (ev.type === TouchType.Move && this.isSeeking) {
+      const cancelNow: boolean = evalSeekCancelArmed(
+        ty - this.storySliderTouchStartY,
+        this.gestureHud.seekCancelArmed,
+        PrefsStore.settings().slideSeekCancelUp
+      );
+      if (cancelNow !== this.gestureHud.seekCancelArmed) {
+        this.gestureHud.seekCancelArmed = cancelNow;
+        Haptics.tick();
+        if (!cancelNow) {
+          this.seekHaptics.reanchor(this.seekPreviewMs, Date.now());
+        }
+      }
+    } else if (ev.type === TouchType.Cancel && this.isSeeking) {
+      const wasCancelled: boolean = this.gestureHud.seekCancelArmed;
+      this.isSeeking = false;
+      this.seekHaptics.reset();
+      if (wasCancelled) {
+        this.seekPreviewMs = this.storySliderDragStartMs;
+        this.gestureHud.triggerSeekCancelFadeOut();
+      } else {
+        this.gestureHud.seekCancelArmed = false;
+      }
     }
   }
 
@@ -4108,17 +4173,23 @@ export struct StoryPage {
     this.sponsorCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000);
     this.sponsorFadeHost.cancel(false);
     this.onlineCtrl.resetForSlide(subInitBv, subInitCid);
+    this.shotCtrl.resetForSlide(subInitBv, subInitCid);
     this.syncActiveContinuePlay(existingSlot !== undefined ? Math.max(0, existingSlot.currentMs) : 0, true);
     if (subInitBv !== '' && subInitCid > 0) {
       this.loadStorySubtitlesForActive(subInitBv, subInitCid);
       this.loadStorySponsorForActive(subInitBv, subInitCid);
       this.onlineCtrl.loadForActive(subInitBv, subInitCid);
+      this.shotCtrl.preloadForActive(subInitBv, subInitCid);
+    } else if (subInitBv !== '') {
+      this.shotCtrl.preloadForActive(subInitBv, 0);
     }
     this.isSeeking = false;
     this.isPanSeeking = false;
+    this.seekAppliedDeltaMs = 0;
     this.seekHaptics.reset();
     this.resetStorySideMediaDrag();
     this.gestureHud.seekCancelArmed = false;
+    this.gestureHud.clearSeekCancelFadeOut();
     this.vrDragLocked = false;
     this.vrPanning = false;
     this.vrPinching = false;
@@ -6048,6 +6119,40 @@ export struct StoryPage {
     }
   }
 
+  private syncStorySeekPreviewFrame(ms: number): void {
+    const cur: VideoCardItem | null = this.currentItem();
+    if (cur === null) {
+      return;
+    }
+    const bv: string = this.resolveItemBvid(cur);
+    const activeSlotNow: StoryPlayerSlot | null = this.activeSlot();
+    const cid: number = (activeSlotNow !== null && activeSlotNow.cid > 0)
+      ? activeSlotNow.cid
+      : (this.currentCid > 0 ? this.currentCid : cur.cid);
+    this.shotCtrl.syncAtMs(
+      ms,
+      bv,
+      cid,
+      (): boolean => this.isSeeking || this.isPanSeeking,
+      (): number => this.seekPreviewMs
+    );
+  }
+
+  private storySeekTrackBounds(): SeekPreviewTrackBounds {
+    const metrics: StoryControlMetrics = this.storyCtrlMetrics();
+    return computeStorySeekPreviewTrack({
+      stageW: this.storyViewportWidth(),
+      bottomInset: this.bottomInset,
+      compactViewport: this.isCompactStoryViewport(),
+      ultraShortViewport: this.isUltraShortStoryViewport(),
+      botRowHeight: metrics.botRowHeight,
+      sendDmWidthVp: metrics.sendDmTabsW,
+      timeTextWidthVp: this.durationMs >= 3600000 ? 54 : 42,
+      pureImmersive: this.pureImmersiveMode,
+      hideProgressBar: this.hidePlayerProgressBar
+    });
+  }
+
   aboutToDisappear(): void {
     this.flushStoryFavSelectionOnDismiss();
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
@@ -6105,6 +6210,7 @@ export struct StoryPage {
     this.subCtrl.dispose();
     this.sponsorCtrl.dispose();
     this.onlineCtrl.dispose();
+    this.shotCtrl.dispose();
     this.gestureHud.disposeTimers();
     this.seekHaptics.reset();
     this.resetTwoFingerImmersiveState();
@@ -8590,7 +8696,7 @@ export struct StoryPage {
                     }),
                     seekRevision: this.danmakuSeekRev,
                     opacityLevel: this.dmPrefs.opacity,
-                    fontScale: this.dmPrefs.fontScale,
+                    fontScale: danmakuEffectiveFontScale(this.dmPrefs, true),
                     displayArea: this.dmPrefs.area,
                     speedScale: this.dmPrefs.speed,
                     lineHeightScale: this.dmPrefs.lineHeight,
@@ -8931,6 +9037,7 @@ export struct StoryPage {
                           this.storyPanMode = 'seek';
                           this.isPanSeeking = true;
                           this.gestureHud.seekCancelArmed = false;
+                          this.gestureHud.clearSeekCancelFadeOut();
                           const activeSlotNow: StoryPlayerSlot | null = this.activeSlot();
                           const liveStartMs: number = (activeSlotNow !== null && activeSlotNow.currentMs >= 0)
                             ? Math.max(0, Math.min(this.durationMs, activeSlotNow.currentMs))
@@ -8938,7 +9045,9 @@ export struct StoryPage {
                           this.panStartMs = liveStartMs;
                           this.panSeekStartOffsetX = e.offsetX;
                           this.seekPreviewMs = liveStartMs;
+                          this.seekAppliedDeltaMs = 0;
                           this.seekHaptics.begin(liveStartMs, this.durationMs, storyPanSeekSpanMs(this.durationMs));
+                          this.syncStorySeekPreviewFrame(liveStartMs);
                         })
                         .onActionUpdate((e: GestureEvent) => {
                           if (this.storyPanMode === 'brightness') {
@@ -8963,7 +9072,12 @@ export struct StoryPage {
                           if (!this.isPanSeeking || this.durationMs <= 0) {
                             return;
                           }
-                          const cancelNow: boolean = storyPanSeekCancelArmed(e.offsetY);
+                          const seekCfg: AppSettings = PrefsStore.settings();
+                          const cancelNow: boolean = evalSeekCancelArmed(
+                            e.offsetY,
+                            this.gestureHud.seekCancelArmed,
+                            seekCfg.slideSeekCancelUp
+                          );
                           let cancelToggled: boolean = false;
                           if (cancelNow !== this.gestureHud.seekCancelArmed) {
                             this.gestureHud.seekCancelArmed = cancelNow;
@@ -8971,20 +9085,25 @@ export struct StoryPage {
                             Haptics.tick();
                           }
                           if (!this.gestureHud.seekCancelArmed) {
-                            this.seekPreviewMs = storyPanSeekTargetMs(
-                              this.panStartMs,
+                            const rawDeltaMs: number = storyPanSeekDeltaMs(
                               e.offsetX - this.panSeekStartOffsetX,
                               this.stageW,
                               this.durationMs
                             );
+                            const stepped: SlideSeekTargetResult = playerApplySlideSeekStepMs(
+                              this.panStartMs,
+                              rawDeltaMs,
+                              this.durationMs,
+                              seekCfg.slideSeekStepSec
+                            );
+                            this.seekPreviewMs = stepped.targetMs;
+                            this.seekAppliedDeltaMs = stepped.appliedDeltaMs;
                             if (cancelToggled) {
                               this.seekHaptics.reanchor(this.seekPreviewMs, Date.now());
-                            } else {
-                              const seekCfg: AppSettings = PrefsStore.settings();
-                              if (this.seekHaptics.update(this.seekPreviewMs, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
-                                Haptics.tick();
-                              }
+                            } else if (this.seekHaptics.update(this.seekPreviewMs, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
+                              Haptics.tick();
                             }
+                            this.syncStorySeekPreviewFrame(this.seekPreviewMs);
                           }
                         })
                         .onActionEnd((e: GestureEvent) => {
@@ -9013,10 +9132,11 @@ export struct StoryPage {
                           const cancelled: boolean = this.gestureHud.seekCancelArmed;
                           this.isPanSeeking = false;
                           this.seekHaptics.reset();
-                          this.gestureHud.seekCancelArmed = false;
                           if (cancelled) {
-                            Toast.playerInfo('已取消进度跳转');
+                            this.seekAppliedDeltaMs = 0;
+                            this.gestureHud.triggerSeekCancelFadeOut();
                           } else {
+                            this.gestureHud.seekCancelArmed = false;
                             this.seekActiveStoryWithSponsorCheck(this.seekPreviewMs, true);
                           }
                         })
@@ -9039,6 +9159,7 @@ export struct StoryPage {
                           this.isPanSeeking = false;
                           this.seekHaptics.reset();
                           this.gestureHud.seekCancelArmed = false;
+                          this.gestureHud.clearSeekCancelFadeOut();
                         }),
                       PinchGesture({ fingers: 2, distance: 12 })
                         .onActionStart(() => {
@@ -9483,6 +9604,9 @@ export struct StoryPage {
                           .onChange((val: number, mode: SliderChangeMode) => {
                             this.handleStoryProgressSliderChange(val, mode);
                           })
+                          .onTouch((ev: TouchEvent) => {
+                            this.handleStoryProgressSliderTouch(ev);
+                          })
                         StorySponsorTrackOverlay({
                           sponsorModel: this.sponsorModel,
                           durationMs: this.durationMs,
@@ -9587,6 +9711,9 @@ export struct StoryPage {
                     },
                     onSliderChange: (val: number, mode: SliderChangeMode) => {
                       this.handleStoryProgressSliderChange(val, mode);
+                    },
+                    onSliderTouch: (ev: TouchEvent) => {
+                      this.handleStoryProgressSliderTouch(ev);
                     }
                   })
                 }
@@ -9654,13 +9781,24 @@ export struct StoryPage {
             .hitTestBehavior(HitTestMode.None)
         }
 
-        // 居中手势反馈浮层（横滑进度/上滑取消 + 360° 全景视场角 HUD）
+        // 居中手势反馈浮层（横滑/拖进度条缩略图预览与上滑取消淡出 + 360° 全景视场角 HUD）
         StoryCenterGestureHudOverlay({
           hud: this.gestureHud,
+          shotModel: this.shotCtrl.model,
           seekingVisible: this.isPanSeeking || this.isSeeking,
           isPanSeeking: this.isPanSeeking,
           seekPreviewMs: this.seekPreviewMs,
           durationMs: this.durationMs,
+          seekAppliedDeltaMs: this.seekAppliedDeltaMs,
+          showSeekDeltaBadge: this.isPanSeeking,
+          seekPreviewStyle: this.playbackRev >= 0 ? normalizeSeekPreviewStyle(PrefsStore.settings().seekPreviewStyle) : 'follow_bar',
+          showSeekCancelHint: PrefsStore.settings().slideSeekCancelUp,
+          stageW: this.storyViewportWidth(),
+          stageH: this.stageH,
+          seekTrackLeftVp: this.storySeekTrackBounds().trackLeftVp,
+          seekTrackRightVp: this.storySeekTrackBounds().trackRightVp,
+          seekAnchorBottomVp: this.storySeekTrackBounds().anchorBottomVp,
+          seekTopSafeVp: Math.max(48, this.topInset + 44),
           shiftUpVp: this.currentSlideShiftUp(),
           activeSlideVrOn: this.activeSlideVrOn,
           vrFovDeg: this.vrFovDeg,
@@ -9670,7 +9808,8 @@ export struct StoryPage {
           immersiveActive: this.isStoryControlsImmersiveActive(),
           themeDark: this.themeDark,
           materialQuality: this.materialQuality,
-          glassStrength: this.glassStrength
+          glassStrength: this.glassStrength,
+          videoShotCache: this.shotCtrl.cache
         })
 
         // 顶部倍速调速/锁速 HUD 浮层（严格居中适配任意屏幕宽度）

@@ -1,9 +1,9 @@
-import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
+import { VideoShotCache } from '../../core/player/VideoShotPreview';
 import { VR_FOV_DEFAULT } from '../../core/player/VrController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
@@ -16,7 +16,15 @@ import {
   resolveLongPressHudMetrics,
   shouldBypassLongPressHudBlurForPerf
 } from '../player/PlayerLongPressHudPolicy';
+import { PlayerSeekPreviewOverlay } from '../player/PlayerSeekPreviewOverlay';
+import {
+  SEEK_PREVIEW_STYLE_CENTER,
+  SEEK_PREVIEW_STYLE_DEFAULT,
+  computeSeekPreviewShotBox,
+  normalizeSeekPreviewStyle
+} from '../player/PlayerSeekPreviewRules';
 import { STORY_SPEEDS, storySpeedUnlockModeNow } from './StorySlideAndHelpers';
+import { StoryVideoShotModel } from './StoryVideoShotController';
 
 const STORY_HUD_TEXT_SHADOW: Array<ShadowOptions> = [
   { radius: 2.5, color: '#CC000000', offsetX: 0, offsetY: 1 },
@@ -344,10 +352,21 @@ export struct StorySpeedHudOverlay {
 @Component
 export struct StoryCenterGestureHudOverlay {
   @ObjectLink hud: PlayerGestureHudModel;
+  @ObjectLink shotModel: StoryVideoShotModel;
   @Prop seekingVisible: boolean = false;
   @Prop isPanSeeking: boolean = false;
   @Prop seekPreviewMs: number = 0;
   @Prop durationMs: number = 0;
+  @Prop seekAppliedDeltaMs: number = 0;
+  @Prop showSeekDeltaBadge: boolean = false;
+  @Prop seekPreviewStyle: string = SEEK_PREVIEW_STYLE_DEFAULT;
+  @Prop showSeekCancelHint: boolean = false;
+  @Prop stageW: number = 390;
+  @Prop stageH: number = 844;
+  @Prop seekTrackLeftVp: number = 16;
+  @Prop seekTrackRightVp: number = 374;
+  @Prop seekAnchorBottomVp: number = 72;
+  @Prop seekTopSafeVp: number = 64;
   @Prop shiftUpVp: number = 0;
   @Prop activeSlideVrOn: boolean = false;
   @Prop vrFovDeg: number = VR_FOV_DEFAULT;
@@ -359,6 +378,15 @@ export struct StoryCenterGestureHudOverlay {
   @Prop materialQuality: string = '';
   @Prop glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
+  videoShotCache: VideoShotCache = new VideoShotCache();
+
+  private shotBoxWNow(): number {
+    return computeSeekPreviewShotBox(this.stageW, this.stageH, true, this.shotModel.imgXSize, this.shotModel.imgYSize).width;
+  }
+
+  private shotBoxHNow(): number {
+    return computeSeekPreviewShotBox(this.stageW, this.stageH, true, this.shotModel.imgXSize, this.shotModel.imgYSize).height;
+  }
 
   @Builder
   private brightVolHudInner(inScope: boolean) {
@@ -413,87 +441,6 @@ export struct StoryCenterGestureHudOverlay {
     WithTheme({ colorMode: ThemeColorMode.DARK }) {
       Stack({ alignContent: Alignment.Center }) {
         this.brightVolHudInner(true)
-      }
-      .width('100%')
-      .height('100%')
-      .backgroundColor(Color.Transparent)
-      .hitTestBehavior(HitTestMode.None)
-    }
-  }
-
-  @Builder
-  private panSeekHudInner(inScope: boolean) {
-    Column({ space: 4 }) {
-      if (this.hud.seekCancelArmed) {
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.xmark'))
-            .fontSize(14)
-            .fontColor(['#F87171'])
-          Text('松手取消')
-            .fontSize(Tokens.fsCaption)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#FCA5A5')
-        }
-      } else {
-        Text(Format.durationMs(this.seekPreviewMs) + ' / ' + Format.durationMs(this.durationMs))
-          .fontSize(18)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
-          .textShadow(STORY_HUD_TEXT_SHADOW)
-        if (this.sponsorBadgeText !== '') {
-          Row({ space: 5 }) {
-            Row()
-              .width(7)
-              .height(7)
-              .borderRadius(3.5)
-              .backgroundColor(this.sponsorBadgeColor !== '' ? this.sponsorBadgeColor : '#10B981')
-              .flexShrink(0)
-            Text(this.sponsorBadgeText)
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: 196 })
-          }
-          .id('story_seek_sponsor_badge')
-          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor('#33FFFFFF')
-          .alignItems(VerticalAlign.Center)
-        }
-        if (this.isPanSeeking) {
-          Text('上滑取消')
-            .fontSize(11)
-            .fontColor(Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#B3FFFFFF', this.glassStrength, this.playerGlassTier, true))
-        }
-      }
-    }
-    .padding({ left: 18, right: 18, top: 10, bottom: 10 })
-    .borderRadius(Tokens.rCard)
-    .backgroundColor(this.hud.seekCancelArmed
-      ? '#D92B0F14'
-      : Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#C4000000'))
-    .backgroundEffect(this.hud.seekCancelArmed
-      ? undefined
-      : Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
-    .border(this.hud.seekCancelArmed
-      ? { width: 1, color: '#EF4444' }
-      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }, this.glassStrength))
-    .shadow(this.hud.seekCancelArmed
-      ? undefined
-      : Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
-    .systemMaterial(this.hud.seekCancelArmed
-      ? Mat.empty()
-      : Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
-    .hitTestBehavior(HitTestMode.None)
-  }
-
-  @Builder
-  private panSeekHudTabBar() {
-    WithTheme({ colorMode: ThemeColorMode.DARK }) {
-      Stack({ alignContent: Alignment.Center }) {
-        this.panSeekHudInner(true)
       }
       .width('100%')
       .height('100%')
@@ -578,41 +525,44 @@ export struct StoryCenterGestureHudOverlay {
         .hitTestBehavior(HitTestMode.None)
       }
 
-      if (this.seekingVisible) {
+      if (this.seekingVisible || this.hud.seekCancelFading) {
         Column() {
-          if (this.useNativeGlass && !this.hud.seekCancelArmed) {
-            WithTheme({ colorMode: ThemeColorMode.DARK }) {
-              Tabs({ barPosition: BarPosition.End }) {
-                TabContent() {
-                  Column()
-                    .width('100%')
-                    .height('100%')
-                    .backgroundColor(Color.Transparent)
-                    .hitTestBehavior(HitTestMode.None)
-                }
-                .tabBar(this.panSeekHudTabBar())
-              }
-              .vertical(false)
-              .scrollable(false)
-              .barOverlap(true)
-              .barBackgroundColor(Color.Transparent)
-              .barBackgroundBlurStyle(BlurStyle.NONE)
-              .barWidth('100%')
-              .barHeight('100%')
-              .divider(null)
-              .width(this.sponsorBadgeText !== '' ? 236 : 214)
-              .height(this.sponsorBadgeText !== '' ? 104 : 78)
-              .clip(false)
-              .backgroundColor(Color.Transparent)
-              .hitTestBehavior(HitTestMode.None)
-            }
-          } else {
-            WithTheme({ colorMode: ThemeColorMode.DARK }) {
-              this.panSeekHudInner(false)
-            }
-          }
+          PlayerSeekPreviewOverlay({
+            hud: this.hud,
+            idPrefix: 'story',
+            visible: this.seekingVisible,
+            previewStyle: this.seekPreviewStyle,
+            dragPreviewMs: this.seekPreviewMs,
+            durationMs: this.durationMs,
+            appliedDeltaMs: this.seekAppliedDeltaMs,
+            showDeltaBadge: this.showSeekDeltaBadge,
+            dragPreviewSheetUrl: this.shotModel.sheetUrl,
+            dragPreviewCol: this.shotModel.col,
+            dragPreviewRow: this.shotModel.row,
+            dragPreviewRev: this.shotModel.rev,
+            previewShotBoxW: this.shotBoxWNow(),
+            previewShotBoxH: this.shotBoxHNow(),
+            viewPointBadgeText: '',
+            sponsorBadgeText: this.sponsorBadgeText,
+            sponsorBadgeColor: this.sponsorBadgeColor,
+            showCancelHint: this.showSeekCancelHint,
+            stageW: this.stageW,
+            stageH: this.stageH,
+            trackLeftVp: this.seekTrackLeftVp,
+            trackRightVp: this.seekTrackRightVp,
+            anchorBottomVp: this.seekAnchorBottomVp,
+            topSafeVp: this.seekTopSafeVp,
+            useNativeGlass: this.useNativeGlass,
+            immersiveActive: this.immersiveActive,
+            themeDark: this.themeDark,
+            materialQuality: this.materialQuality,
+            glassStrength: this.glassStrength,
+            videoShotCache: this.videoShotCache
+          })
         }
-        .translate({ y: -this.shiftUpVp })
+        .width('100%')
+        .height('100%')
+        .translate({ y: normalizeSeekPreviewStyle(this.seekPreviewStyle) === SEEK_PREVIEW_STYLE_CENTER ? -this.shiftUpVp : 0 })
         .hitTestBehavior(HitTestMode.None)
       }
 

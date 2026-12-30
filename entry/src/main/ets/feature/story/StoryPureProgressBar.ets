@@ -32,6 +32,7 @@ export struct StoryPureProgressBar {
 
   onTouchActive: (active: boolean) => void = () => {};
   onSliderChange: (val: number, mode: SliderChangeMode) => void = () => {};
+  onSliderTouch: (ev: TouchEvent) => void = () => {};
 
   aboutToDisappear(): void {
     this.onTouchActive(false);
@@ -93,6 +94,7 @@ export struct StoryPureProgressBar {
               this.onSliderChange(val, mode);
             })
             .onTouch((ev: TouchEvent) => {
+              this.onSliderTouch(ev);
               if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
                 this.onTouchActive(true);
               } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {

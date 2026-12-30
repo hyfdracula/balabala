@@ -527,6 +527,15 @@ import {
 } from './PlayerGestureEngine';
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
 import {
+  SeekPreviewTrackBounds,
+  SlideSeekTargetResult,
+  computePlayerSeekPreviewTrack,
+  computeSeekPreviewShotBox,
+  evalSeekCancelArmed,
+  normalizeSeekPreviewStyle,
+  playerApplySlideSeekStepMs
+} from './PlayerSeekPreviewRules';
+import {
   PinchFullscreenGateInput,
   PinchFullscreenSessionState,
   PinchSessionBranch,
@@ -645,6 +654,14 @@ import {
   scaleControlDim
 } from './PlayerControlLayout';
 import { PlayerLayoutQuickOverlay } from './PlayerLayoutQuickOverlay';
+import {
+  PlayerTopBarLayout,
+  PlayerTopBarSidePads,
+  compactPlayerAspectLabel,
+  normalizePlayerTopBarTitle,
+  resolvePlayerTopBarHorizontalPads,
+  resolvePlayerTopBarLayout
+} from './PlayerTopBarLayoutRules';
 import {
   PlayerFsOrientCtrlBtn,
   PlayerPortraitToLandscapeOverlay,
@@ -1168,6 +1185,7 @@ export struct PlayerPage {
   @State private durationMs: number = 0;
   @State private isDraggingSlider: boolean = false;
   @State private dragPreviewMs: number = 0;
+  @State private dragSeekDeltaMs: number = 0;
   @State private playbackSpeed: number = 1.0;
   @State private longPressBoosting: boolean = false;
   @State @Watch('onFullscreenStateChange') private isFullscreen: boolean = false;
@@ -1753,6 +1771,8 @@ export struct PlayerPage {
   private lastLoadedSessionIdentity: PlayerSessionIdentity | null = null;
   private gestureStartMs: number = 0;
   private seekPanStartOffsetX: number = 0;
+  private sliderTouchStartY: number = 0;
+  private sliderDragStartMs: number = 0;
   private brightnessVal: number = 0.5;
   private hasCustomBrightness: boolean = false;
   private gestureStartBright: number = 0.5;
@@ -6940,12 +6960,14 @@ export struct PlayerPage {
     if (intent === 'seek') {
       this.dragMode = 'seek';
       this.seekPanStartOffsetX = offsetX;
+      this.gestureHud.clearSeekCancelFadeOut();
       this.isDraggingSlider = true;
       const startPos: number = (this.latestTimeUpdateSessionSeq === this.videoSessionSeq && this.latestTimeUpdateMs >= 0)
         ? Math.max(0, Math.min(this.durationMs > 0 ? this.durationMs : this.latestTimeUpdateMs, this.latestTimeUpdateMs))
         : this.currentMs;
       this.gestureStartMs = startPos;
       this.dragPreviewMs = startPos;
+      this.dragSeekDeltaMs = 0;
       this.seekHaptics.begin(
         startPos,
         this.durationMs,
@@ -13946,8 +13968,10 @@ export struct PlayerPage {
     this.dragPreviewCol = 0;
     this.dragPreviewRow = 0;
     this.dragPreviewRev = 0;
+    this.dragSeekDeltaMs = 0;
     this.videoShotRequestedKey = '';
     this.lastPreviewFrameKey = '';
+    this.gestureHud.clearSeekCancelFadeOut();
     this.videoShotCache.clear(!dispose);
   }
 
@@ -13996,30 +14020,66 @@ export struct PlayerPage {
 
   private previewShotBoxW(): number {
     const shot: VideoShotInfo | null = this.videoShot;
-    const rawRatio: number = (shot !== null && shot.imgXSize > 0 && shot.imgYSize > 0)
-      ? (shot.imgXSize / shot.imgYSize)
-      : (16 / 9);
-    const ratio: number = Math.max(0.5, Math.min(2.5, rawRatio));
-    const large: boolean = this.isFullscreen || this.stageH >= 280;
-    const maxW: number = large ? 160 : 128;
-    const maxH: number = large ? 96 : 76;
-    const hAtMaxW: number = Math.round(maxW / ratio);
-    if (hAtMaxW <= maxH) {
-      return maxW;
-    }
-    return Math.max(48, Math.round(maxH * ratio));
+    return computeSeekPreviewShotBox(
+      this.effectiveStageW(),
+      this.effectiveStageH(),
+      this.isFullscreen,
+      shot !== null ? shot.imgXSize : 160,
+      shot !== null ? shot.imgYSize : 90
+    ).width;
   }
 
   private previewShotBoxH(): number {
     const shot: VideoShotInfo | null = this.videoShot;
-    const rawRatio: number = (shot !== null && shot.imgXSize > 0 && shot.imgYSize > 0)
-      ? (shot.imgXSize / shot.imgYSize)
-      : (16 / 9);
-    const ratio: number = Math.max(0.5, Math.min(2.5, rawRatio));
-    const large: boolean = this.isFullscreen || this.stageH >= 280;
-    const maxW: number = large ? 160 : 128;
-    const maxH: number = large ? 96 : 76;
-    return Math.min(maxH, Math.max(44, Math.round(maxW / ratio)));
+    return computeSeekPreviewShotBox(
+      this.effectiveStageW(),
+      this.effectiveStageH(),
+      this.isFullscreen,
+      shot !== null ? shot.imgXSize : 160,
+      shot !== null ? shot.imgYSize : 90
+    ).height;
+  }
+
+  private seekPreviewTrackBounds(): SeekPreviewTrackBounds {
+    const vm: PlayerControlVerticalMetrics = this.ctrlVerticalMetrics();
+    const layout: PlayerControlLayoutConfig = this.playerLayout();
+    const controlsShowing: boolean = this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive();
+    const useTwoRow: boolean = this.useTwoRowBottomBar();
+    const classicLeftChrome: number = this.ctrlBotPlaySize() + 8 +
+      (this.isFullscreen ? (this.stageW >= 520 ? (this.isWideFullscreenBar() ? 112 : 100) : 52) : 0);
+    const classicRightChrome: number = this.ctrlBotFsSize() + 8 +
+      (this.shouldShowControlBarOrientSwitch() ? (this.ctrlBotFsSize() + 8) : 0);
+    const leftPad: number = controlsShowing
+      ? this.controlsBottomHorizontalPad(true)
+      : this.hiddenBottomProgressHorizontalInset(true);
+    const rightPad: number = controlsShowing
+      ? this.controlsBottomHorizontalPad(false)
+      : this.hiddenBottomProgressHorizontalInset(false);
+    return computePlayerSeekPreviewTrack({
+      stageW: this.effectiveStageW(),
+      controlsVisible: controlsShowing,
+      hideProgressBar: this.hidePlayerProgressBar,
+      useTwoRowBottomBar: useTwoRow,
+      fsBottomRowOrder: layout.fsBottomRowOrder,
+      isFullscreen: this.isFullscreen,
+      isPortraitFullscreen: this.isPortraitFullscreen(),
+      portraitFsProgressPos: this.portraitFsProgressPos,
+      bottomInset: this.bottomInset,
+      leftPadVp: leftPad,
+      rightPadVp: rightPad,
+      bottomPadVp: vm.bottomPadBottom,
+      sliderRowHeight: vm.sliderRowHeight,
+      row2Height: Math.max(0, vm.row2HostHeight - vm.row2HostNegMargin * 2),
+      bottomColumnSpace: vm.bottomColumnSpace,
+      hasChapters: this.hasChapters() && !this.audioOnlyMode,
+      chapterHostHeight: vm.chapterHostHeight,
+      chapterBottomGap: vm.chapterBottomGap,
+      hasHighEnergy: this.shouldShowHighEnergyBar(),
+      highEnergyWaveHeight: vm.highEnergyWaveHeight,
+      classicLeftChromeVp: classicLeftChrome,
+      classicRightChromeVp: classicRightChrome,
+      timeTextWidthVp: this.durationMs >= 3600000 ? 58 : 44
+    });
   }
 
   private syncDragPreviewFrame(ms: number): void {
@@ -17645,14 +17705,18 @@ export struct PlayerPage {
       if (this.switchingVideoSession || this.durationMs <= 0) {
         return;
       }
+      this.sessionScope.cancelPage('ui.sliderCancelFallback');
       const wasDragging: boolean = this.isDraggingSlider;
       if (mode === SliderChangeMode.Begin) {
         this.gestureHud.seekCancelArmed = false;
+        this.gestureHud.clearSeekCancelFadeOut();
         this.sliderClickCommitted = false;
+        this.sliderDragStartMs = this.currentMs;
+        this.dragSeekDeltaMs = 0;
       }
       if (mode === SliderChangeMode.Begin || !wasDragging) {
         this.seekHaptics.begin(val, this.durationMs, this.durationMs);
-      } else {
+      } else if (!this.gestureHud.seekCancelArmed) {
         const seekCfg: AppSettings = PrefsStore.settings();
         if (this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
           Haptics.tick();
@@ -17661,10 +17725,14 @@ export struct PlayerPage {
       this.sliderBarTouchActive = true;
       this.sliderBarTouchTs = Date.now();
       this.isDraggingSlider = true;
-      this.dragPreviewMs = val;
-      this.syncActiveChapterIndex(val);
-      this.syncDragPreviewFrame(val);
+      if (!this.gestureHud.seekCancelArmed) {
+        this.dragPreviewMs = val;
+        this.dragSeekDeltaMs = val - this.sliderDragStartMs;
+        this.syncActiveChapterIndex(val);
+        this.syncDragPreviewFrame(val);
+      }
     } else if (mode === SliderChangeMode.Click) {
+      this.sessionScope.cancelPage('ui.sliderCancelFallback');
       const nowTs: number = Date.now();
       const acceptedClick: boolean = shouldAcceptPlayerSliderCommit({
         isEndMode: false,
@@ -17677,6 +17745,7 @@ export struct PlayerPage {
       });
       this.sliderBarTouchActive = false;
       this.isDraggingSlider = false;
+      this.gestureHud.seekCancelArmed = false;
       this.seekHaptics.reset();
       if (!acceptedClick) {
         return;
@@ -17688,8 +17757,10 @@ export struct PlayerPage {
       this.seekAndSync(val, true);
       this.scheduleAutoHideControls();
     } else if (mode === SliderChangeMode.End) {
+      this.sessionScope.cancelPage('ui.sliderCancelFallback');
       const nowTs: number = Date.now();
       const alreadyCommitted: boolean = this.sliderClickCommitted;
+      const wasCancelled: boolean = this.gestureHud.seekCancelArmed;
       const acceptedEnd: boolean = shouldAcceptPlayerSliderCommit({
         isEndMode: true,
         switchingVideoSession: this.switchingVideoSession,
@@ -17703,6 +17774,14 @@ export struct PlayerPage {
       this.sliderBarTouchActive = false;
       this.isDraggingSlider = false;
       this.seekHaptics.reset();
+      if (wasCancelled) {
+        this.dragPreviewMs = this.sliderDragStartMs;
+        this.dragSeekDeltaMs = 0;
+        this.gestureHud.triggerSeekCancelFadeOut();
+        this.scheduleAutoHideControls();
+        return;
+      }
+      this.gestureHud.seekCancelArmed = false;
       if (!acceptedEnd) {
         return;
       }
@@ -17718,21 +17797,70 @@ export struct PlayerPage {
   }
 
   private handleSliderTouch(ev: TouchEvent): void {
+    const touch: TouchObject | undefined = ev.touches.length > 0 ? ev.touches[0] : undefined;
+    const touchY: number = touch !== undefined
+      ? (Number.isFinite(touch.windowY) ? touch.windowY : touch.y)
+      : this.sliderTouchStartY;
     if (ev.type === TouchType.Down) {
+      this.sessionScope.cancelPage('ui.sliderCancelFallback');
       this.sliderBarTouchActive = true;
       this.sliderBarTouchTs = Date.now();
+      this.sliderTouchStartY = touchY;
+      this.sliderDragStartMs = this.currentMs;
+      this.dragSeekDeltaMs = 0;
+      this.gestureHud.seekCancelArmed = false;
+      this.gestureHud.clearSeekCancelFadeOut();
+    } else if (ev.type === TouchType.Move) {
+      if (this.isDraggingSlider && this.dragMode !== 'seek') {
+        const cancelNow: boolean = evalSeekCancelArmed(
+          touchY - this.sliderTouchStartY,
+          this.gestureHud.seekCancelArmed,
+          PrefsStore.settings().slideSeekCancelUp
+        );
+        if (cancelNow !== this.gestureHud.seekCancelArmed) {
+          this.gestureHud.seekCancelArmed = cancelNow;
+          Haptics.tick();
+          if (!cancelNow) {
+            this.seekHaptics.reanchor(this.dragPreviewMs, Date.now());
+          }
+        }
+      }
     } else if (ev.type === TouchType.Up) {
       this.sliderBarTouchActive = false;
+      if (this.isDraggingSlider && this.dragMode !== 'seek') {
+        this.sessionScope.schedulePage('ui.sliderCancelFallback', 60, () => {
+          if (!this.pageDisposed && this.isDraggingSlider && this.dragMode !== 'seek') {
+            const wasCancelled: boolean = this.gestureHud.seekCancelArmed;
+            this.isDraggingSlider = false;
+            this.seekHaptics.reset();
+            if (wasCancelled) {
+              this.dragPreviewMs = this.sliderDragStartMs;
+              this.dragSeekDeltaMs = 0;
+              this.gestureHud.triggerSeekCancelFadeOut();
+            } else {
+              this.gestureHud.seekCancelArmed = false;
+            }
+          }
+        });
+      }
       if (this.controlsVisible && this.isPlaying) {
         this.scheduleAutoHideControls();
       }
     } else if (ev.type === TouchType.Cancel) {
+      this.sessionScope.cancelPage('ui.sliderCancelFallback');
       this.sliderBarTouchActive = false;
       this.sliderClickCommitted = false;
       this.seekHaptics.reset();
       if (this.isDraggingSlider) {
+        const wasCancelled: boolean = this.gestureHud.seekCancelArmed;
         this.isDraggingSlider = false;
-        this.gestureHud.seekCancelArmed = false;
+        if (wasCancelled) {
+          this.dragPreviewMs = this.sliderDragStartMs;
+          this.dragSeekDeltaMs = 0;
+          this.gestureHud.triggerSeekCancelFadeOut();
+        } else {
+          this.gestureHud.seekCancelArmed = false;
+        }
       }
       if (this.controlsVisible && this.isPlaying) {
         this.scheduleAutoHideControls();
@@ -18539,6 +18667,7 @@ export struct PlayerPage {
       rawUrl: link.url !== '' ? link.url : link.key,
       titleHint: link.title,
       linkKind: link.kind,
+      searchKeyword: link.searchKeyword,
       picUrls: link.picUrls,
       picRid: link.picRid,
       uiContext: this.getUIContext(),
@@ -18555,7 +18684,7 @@ export struct PlayerPage {
         if (this.isFullscreen && (link.kind === 'mention' || targetKind === 'mention' || targetKind === 'space' ||
           targetKind === 'article' || targetKind === 'opus' || targetKind === 'dynamic' ||
           targetKind === 'lottery' || targetKind === 'upower_qa' || targetKind === 'upower' ||
-          targetKind === 'music_detail')) {
+          targetKind === 'music_detail' || link.kind === 'word_search' || targetKind === 'word_search')) {
           this.isFullscreen = false;
           this.abortFsCommentDrawerImmediate(false);
           this.infoPanelMounted = true;
@@ -24798,11 +24927,94 @@ export struct PlayerPage {
     });
   }
 
-  private ctrlVerticalMetrics(): PlayerControlVerticalMetrics {
-    const hasOnlineRow: boolean = this.onlinePillPlacement().topSecondLeft ||
+  private ctrlTopBarSidePads(): PlayerTopBarSidePads {
+    return resolvePlayerTopBarHorizontalPads({
+      isLandscapeFs: this.isLandscapeFullscreen(),
+      multiWindow: SafeArea.isCurrentMultiWindow(),
+      layout: this.playerLayout(),
+      winW: this.winWidthVp,
+      winH: this.winHeightVp,
+      topPadVp: this.topControlsBarPadTop(),
+      topRowH: Math.max(this.ctrlTopBackSize(), this.ctrlTopActionSize()),
+      cutout: parseCutoutSnapshot(this.cutoutBoundsVp)
+    });
+  }
+
+  private ctrlTopBarLayout(): PlayerTopBarLayout {
+    const slots: ResolvedPlayerControlSlots = this.resolvedControlSlots();
+    const metrics: PlayerControlMetrics = this.ctrlMetrics();
+    const pads: PlayerTopBarSidePads = this.ctrlTopBarSidePads();
+    const fsStatusPos: FsStatusResolvedPlacement = this.fsStatusPlacement();
+    const onlinePos: OnlinePillResolvedPlacement = this.onlinePillPlacement();
+    const stageWidth: number = this.effectiveStageW();
+    const subLabel: string = playerSubtitleCtrlBtnLabel(this.aiAsrLoading, true, stageWidth, this.isPortraitTopSubtitleCompact());
+    return resolvePlayerTopBarLayout({
+      stageW: stageWidth,
+      sidePadLeft: pads.left,
+      sidePadRight: pads.right,
+      isFullscreen: this.isFullscreen,
+      isWideFullscreenBar: this.isWideFullscreenBar(),
+      isCleanTitleBar: this.isCleanTitleBarMode(),
+      showTitle: this.showTopBarTitle(),
+      metrics: metrics,
+      hasHomeBtn: this.shouldShowHomeButton(),
+      wantFsStatusLeft: fsStatusPos.topInlineLeft,
+      wantFsStatusRight: this.showFsClockInlineInTopBar(),
+      fsStatusItemCount: fsStatusItemCount(this.fsStatusFlags()),
+      wantOnlineInline: onlinePos.topInline,
+      onlineTextLen: (this.onlineTotal.trim() + '人在看').length,
+      wantDanmakuCount: slots.topDanmakuCount,
+      danmakuCountTextLen: (Format.count(this.danmakus.length) + ' 弹幕').length,
+      wantFsCommentBtn: this.canOpenFsCommentDrawerNow(),
+      fsCommentDrawerOpen: this.fsCommentDrawerOpen,
+      wantTopStoryPill: this.shouldShowTopStoryPill(),
+      wantDanmakuCtrl: slots.topDanmakuCtrl,
+      wantVr: this.isVrVideo || this.vrModeActive,
+      wantQuality: slots.topQuality,
+      qualityTextLen: this.resolvedQualityBadgeText().length,
+      wantSpeed: slots.topSpeed,
+      wantSubtitle: slots.topSubtitle,
+      subtitleTextLen: subLabel.length,
+      wantAspect: slots.topAspect,
+      aspectTextLen: this.aspectLabel().length,
+      wantCast: slots.topCast,
+      isCasting: this.castState.protocol !== 'none',
+      wantQuickAudio: playerShouldShowQuickAudioBtn(this.param.isLive === true, this.playerQuickAudioBtn),
+      wantScreenshot: slots.topScreenshot,
+      wantSleepInline: this.showSleepPillInlineInTopBar(),
+      sleepTextLen: 5
+    });
+  }
+
+  private showOnlineInTopSecondLeft(topLayout: PlayerTopBarLayout): boolean {
+    return this.onlinePillPlacement().topSecondLeft ||
+      (topLayout.demoteOnlineToSecondRow && this.pickedDanmaku === null && !this.shouldShowAutoNextOverlay());
+  }
+
+  private showFsClockInTopSecondLeft(topLayout: PlayerTopBarLayout): boolean {
+    return (this.fsStatusPlacement().topSecondLeft || topLayout.demoteFsStatusLeftToSecondRow) &&
+      this.pickedDanmaku === null;
+  }
+
+  private showFsClockInTopSecondRight(topLayout: PlayerTopBarLayout): boolean {
+    return (this.fsStatusPlacement().topSecondRight || topLayout.demoteFsStatusRightToSecondRow) &&
+      this.pickedDanmaku === null;
+  }
+
+  private showSleepInTopSecondRow(topLayout: PlayerTopBarLayout): boolean {
+    return this.showSleepPillInSecondRow() || topLayout.demoteSleepToSecondRow;
+  }
+
+  private hasTopBarSecondRow(topLayout: PlayerTopBarLayout): boolean {
+    return this.showOnlineInTopSecondLeft(topLayout) ||
       this.onlinePillPlacement().topSecondRight ||
-      this.showFsClockInSecondRow() ||
-      this.showSleepPillInSecondRow();
+      this.showFsClockInTopSecondLeft(topLayout) ||
+      this.showFsClockInTopSecondRight(topLayout) ||
+      this.showSleepInTopSecondRow(topLayout);
+  }
+
+  private ctrlVerticalMetrics(): PlayerControlVerticalMetrics {
+    const hasOnlineRow: boolean = this.hasTopBarSecondRow(this.ctrlTopBarLayout());
     const twoRow: boolean = this.useTwoRowBottomBar();
     const row2: PlayerBottomRow2Layout = this.ctrlBottomRow2Layout();
     const layout: PlayerControlLayoutConfig = this.playerLayout();
@@ -25084,7 +25296,7 @@ export struct PlayerPage {
   @Builder
   playerTopOverlayInner(inScope: boolean) {
     Column({ space: this.ctrlVerticalMetrics().topColumnSpace }) {
-      Row({ space: this.ctrlMetrics().topRowSpace }) {
+      Row({ space: this.ctrlTopBarLayout().rowSpace }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(this.ctrlTopBackIcon())
@@ -25142,45 +25354,61 @@ export struct PlayerPage {
 
         // 全屏状态胶囊（左上角模式：置于返回/首页键右侧、标题左侧；窄屏或经典拥挤顶栏自动回落二行左，同步极简态与缩放）
         if (this.fsStatusPlacement().topInlineLeft) {
-          PlayerFsClockTopBarPill({
-            status: this.fsStatus,
-            showTime: this.isFsStatusTimeEnabled(),
-            showBattery: this.isFsStatusBatteryEnabled(),
-            showNetwork: this.isFsStatusNetworkEnabled(),
-            wideBar: this.isWideFullscreenBar(),
-            singleItemFont: this.ctrlTopPillFont(),
-            pillPadV: this.ctrlTopPillPadV(),
-            inScope: inScope,
-            immersiveActive: this.isPlayerControlsImmersiveActive(),
-            themeDark: this.themeDark,
-            materialQuality: this.materialQuality,
-            minimalChrome: this.isMinimalControlChrome(),
-            controlScale: this.ctrlMetrics().scale
-          })
+          if (this.ctrlTopBarLayout().showFsStatusLeft) {
+            PlayerFsClockTopBarPill({
+              status: this.fsStatus,
+              showTime: this.isFsStatusTimeEnabled(),
+              showBattery: this.isFsStatusBatteryEnabled(),
+              showNetwork: this.isFsStatusNetworkEnabled(),
+              wideBar: this.isWideFullscreenBar(),
+              singleItemFont: this.ctrlTopPillFont(),
+              pillPadV: this.ctrlTopPillPadV(),
+              inScope: inScope,
+              immersiveActive: this.isPlayerControlsImmersiveActive(),
+              themeDark: this.themeDark,
+              materialQuality: this.materialQuality,
+              minimalChrome: this.isMinimalControlChrome(),
+              controlScale: this.ctrlMetrics().scale
+            })
+          }
         }
 
         if (this.showTopBarTitle()) {
-          Text(this.detail !== null ? this.detail.title : this.param.title)
-            .fontSize(this.ctrlTopTitleFont())
-            .maxFontScale(1.18)
-            .fontWeight(this.isFullscreen ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .textShadow(this.ctrlMinTextShadow())
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ minWidth: 0 })
-            .layoutWeight(1)
-          if (this.onlinePillPlacement().topInline) {
+          Row() {
+            Text(normalizePlayerTopBarTitle(this.detail !== null ? this.detail.title : this.param.title))
+              .id('player_top_title_text')
+              .width('100%')
+              .fontSize(this.ctrlTopTitleFont())
+              .maxFontScale(1.18)
+              .fontWeight(this.isFullscreen ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .textShadow(this.ctrlMinTextShadow())
+              .textAlign(TextAlign.Start)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .ellipsisMode(EllipsisMode.END)
+              .wordBreak(WordBreak.BREAK_ALL)
+              .clip(true)
+          }
+          .layoutWeight(1)
+          .constraintSize({ minWidth: 0 })
+          .padding({
+            left: this.ctrlTopBarLayout().titlePadLeft,
+            right: this.ctrlTopBarLayout().titlePadRight
+          })
+          .alignItems(VerticalAlign.Center)
+          .clip(true)
+          if (this.ctrlTopBarLayout().showOnlineInline) {
             this.onlineWatchingPill(false, inScope)
           }
         } else {
-          if (this.onlinePillPlacement().topInline) {
+          if (this.ctrlTopBarLayout().showOnlineInline) {
             this.onlineWatchingPill(true, inScope)
           }
           Blank()
         }
 
-        if (this.resolvedControlSlots().topDanmakuCount) {
+        if (this.ctrlTopBarLayout().showDanmakuCount) {
           Text(Format.count(this.danmakus.length) + ' 弹幕')
             .fontSize(this.ctrlMetrics().topDanmakuCountFont)
             .maxFontScale(1.15)
@@ -25201,25 +25429,32 @@ export struct PlayerPage {
             })
         }
 
-        if (this.canOpenFsCommentDrawerNow()) {
-          Row({ space: 4 }) {
+        if (this.ctrlTopBarLayout().showFsCommentBtn) {
+          Row({ space: this.ctrlTopBarLayout().compactFsCommentIconOnly ? 0 : 4 }) {
             SymbolGlyph($r('sys.symbol.ellipsis_message'))
-              .fontSize(this.ctrlTopPillFont())
+              .fontSize(this.ctrlTopBarLayout().compactFsCommentIconOnly ? this.ctrlMetrics().topActionIcon : this.ctrlTopPillFont())
               .maxFontScale(1.15)
               .fontColor([this.fsCommentDrawerOpen ? Tokens.accent : this.ctrlFg(inScope, '#FFFFFF')])
               .symbolShadow(this.ctrlMinSymbolShadow())
-            Text('评论')
-              .fontSize(this.ctrlTopPillFont())
-              .maxFontScale(1.15)
-              .fontWeight(this.fsCommentDrawerOpen ? FontWeight.Bold : FontWeight.Medium)
-              .fontColor(this.fsCommentDrawerOpen ? Tokens.accent : this.ctrlFg(inScope, '#FFFFFF'))
-              .textShadow(this.ctrlMinTextShadow())
-              .maxLines(1)
+            if (!this.ctrlTopBarLayout().compactFsCommentIconOnly) {
+              Text('评论')
+                .fontSize(this.ctrlTopPillFont())
+                .maxFontScale(1.15)
+                .fontWeight(this.fsCommentDrawerOpen ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.fsCommentDrawerOpen ? Tokens.accent : this.ctrlFg(inScope, '#FFFFFF'))
+                .textShadow(this.ctrlMinTextShadow())
+                .maxLines(1)
+            }
           }
           .id('player_fs_comment_btn')
           .accessibilityText(this.fsCommentDrawerOpen ? '收起横屏评论栏' : '展开横屏评论栏')
-          .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
-          .borderRadius(Tokens.rPill)
+          .width(this.ctrlTopBarLayout().compactFsCommentIconOnly ? this.ctrlTopActionSize() : undefined)
+          .height(this.ctrlTopBarLayout().compactFsCommentIconOnly ? this.ctrlTopActionSize() : undefined)
+          .justifyContent(FlexAlign.Center)
+          .padding(this.ctrlTopBarLayout().compactFsCommentIconOnly
+            ? { left: 0, right: 0, top: 0, bottom: 0 }
+            : { left: this.ctrlTopBarLayout().pillPadH, right: this.ctrlTopBarLayout().pillPadH, top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+          .borderRadius(this.ctrlTopBarLayout().compactFsCommentIconOnly ? (this.ctrlTopActionSize() / 2) : Tokens.rPill)
           .backgroundColor(this.fsCommentDrawerOpen ? '#8C000000' : this.ctrlBg(inScope, '#55000000'))
           .backgroundEffect(this.ctrlEffect(inScope))
           .border(this.ctrlBorder(inScope))
@@ -25233,7 +25468,7 @@ export struct PlayerPage {
           })
         }
 
-        if (this.shouldShowTopStoryPill()) {
+        if (this.ctrlTopBarLayout().showTopStoryPill) {
           Text('竖屏刷')
             .id('player_top_story_btn')
             .accessibilityText('进入竖屏刷观看')
@@ -25243,7 +25478,7 @@ export struct PlayerPage {
             .fontColor(Tokens.accent)
             .textShadow(this.ctrlMinTextShadow())
             .maxLines(1)
-            .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+            .padding({ left: this.ctrlTopBarLayout().pillPadH, right: this.ctrlTopBarLayout().pillPadH, top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
             .borderRadius(Tokens.rPill)
             .backgroundColor(this.ctrlBg(inScope, '#73000000'))
             .backgroundEffect(this.ctrlEffect(inScope))
@@ -25258,7 +25493,7 @@ export struct PlayerPage {
         }
 
         // 二合一弹幕开关 + 直达样式设置胶囊（按栏位自定义动态呈现）
-        if (this.resolvedControlSlots().topDanmakuCtrl) {
+        if (this.ctrlTopBarLayout().showDanmakuCtrl) {
           Row({ space: 0 }) {
             Text(this.danmakuOn ? '弹' : '弹关')
               .id('player_top_dm_toggle_btn')
@@ -25269,8 +25504,10 @@ export struct PlayerPage {
               .textShadow(this.ctrlMinTextShadow())
               .maxLines(1)
               .padding({
-                left: this.ctrlTopPillPadH() + 1,
-                right: this.isWideFullscreenBar() ? Math.min(9, this.ctrlTopPillPadH()) : Math.min(6, this.ctrlTopPillPadH()),
+                left: this.ctrlTopBarLayout().pillPadH + 1,
+                right: this.ctrlTopBarLayout().showDanmakuGear
+                  ? (this.isWideFullscreenBar() ? Math.min(9, this.ctrlTopBarLayout().pillPadH) : Math.min(6, this.ctrlTopBarLayout().pillPadH))
+                  : (this.ctrlTopBarLayout().pillPadH + 1),
                 top: this.ctrlTopPillPadV(),
                 bottom: this.ctrlTopPillPadV()
               })
@@ -25284,25 +25521,27 @@ export struct PlayerPage {
                     this.dmSettingsSheetOpen = true;
                   })
               )
-            Row()
-              .width(0.5)
-              .height(this.ctrlMetrics().dmDividerH)
-              .backgroundColor(Mat.videoCtrlDivider(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.gearshape'))
-                .fontSize(this.ctrlTopGearIcon())
-                .maxFontScale(1.15)
-                .fontColor([this.ctrlIconColor(inScope, '#E6FFFFFF')])
-                .symbolShadow(this.ctrlMinSymbolShadow())
+            if (this.ctrlTopBarLayout().showDanmakuGear) {
+              Row()
+                .width(0.5)
+                .height(this.ctrlMetrics().dmDividerH)
+                .backgroundColor(Mat.videoCtrlDivider(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.gearshape'))
+                  .fontSize(this.ctrlTopGearIcon())
+                  .maxFontScale(1.15)
+                  .fontColor([this.ctrlIconColor(inScope, '#E6FFFFFF')])
+                  .symbolShadow(this.ctrlMinSymbolShadow())
+              }
+              .id('player_top_dm_settings_btn')
+              .width(this.ctrlTopGearSize())
+              .height(this.ctrlTopGearSize())
+              .padding({ right: 2 })
+              .onClick(() => {
+                Haptics.tap();
+                this.dmSettingsSheetOpen = true;
+              })
             }
-            .id('player_top_dm_settings_btn')
-            .width(this.ctrlTopGearSize())
-            .height(this.ctrlTopGearSize())
-            .padding({ right: 2 })
-            .onClick(() => {
-              Haptics.tap();
-              this.dmSettingsSheetOpen = true;
-            })
           }
           .borderRadius(Tokens.rPill)
           .backgroundColor(this.ctrlBg(inScope, '#66000000'))
@@ -25314,7 +25553,7 @@ export struct PlayerPage {
           .flexShrink(0)
         }
 
-        if (this.isVrVideo || this.vrModeActive) {
+        if (this.ctrlTopBarLayout().showVr) {
             Text('360°')
               .fontSize(this.ctrlTopPillFont())
               .maxFontScale(1.15)
@@ -25322,7 +25561,7 @@ export struct PlayerPage {
               .fontColor(this.vrModeActive ? '#FFFFFF' : this.ctrlFg(inScope, '#FFFFFF'))
               .textShadow(this.vrModeActive ? Mat.videoNoShadow() : this.ctrlMinTextShadow())
               .maxLines(1)
-              .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+              .padding({ left: this.ctrlTopBarLayout().pillPadH, right: this.ctrlTopBarLayout().pillPadH, top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.vrModeActive ? '#CCFB7299' : this.ctrlBg(inScope, '#66000000'))
               .backgroundEffect(this.vrModeActive ? undefined : this.ctrlEffect(inScope))
@@ -25335,7 +25574,7 @@ export struct PlayerPage {
               })
           }
 
-          if (this.resolvedControlSlots().topQuality) {
+          if (this.ctrlTopBarLayout().showQuality) {
             Text(this.resolvedQualityBadgeText())
               .id('player_top_quality_btn')
               .fontSize(this.ctrlTopPillFont())
@@ -25345,8 +25584,8 @@ export struct PlayerPage {
               .textShadow(this.ctrlMinTextShadow())
               .maxLines(1)
               .padding({
-                left: this.ctrlTopPillPadH(),
-                right: this.ctrlTopPillPadH(),
+                left: this.ctrlTopBarLayout().pillPadH,
+                right: this.ctrlTopBarLayout().pillPadH,
                 top: this.ctrlTopPillPadV(),
                 bottom: this.ctrlTopPillPadV()
               })
@@ -25363,7 +25602,7 @@ export struct PlayerPage {
               })
           }
 
-          if (this.resolvedControlSlots().topSpeed) {
+          if (this.ctrlTopBarLayout().showSpeed) {
             Text(formatSpeedBadgeText(this.playbackSpeed))
               .id('player_top_speed_btn')
               .fontSize(this.ctrlTopPillFont())
@@ -25373,8 +25612,8 @@ export struct PlayerPage {
               .textShadow(this.ctrlMinTextShadow())
               .maxLines(1)
               .padding({
-                left: this.ctrlTopPillPadH(),
-                right: this.ctrlTopPillPadH(),
+                left: this.ctrlTopBarLayout().pillPadH,
+                right: this.ctrlTopBarLayout().pillPadH,
                 top: this.ctrlTopPillPadV(),
                 bottom: this.ctrlTopPillPadV()
               })
@@ -25391,15 +25630,15 @@ export struct PlayerPage {
               })
           }
 
-          if (this.resolvedControlSlots().topSubtitle) {
+          if (this.ctrlTopBarLayout().showSubtitle) {
               PlayerSubtitleCtrlPill({
                 btnId: 'player_top_subtitle_btn',
-                label: playerSubtitleCtrlBtnLabel(this.aiAsrLoading, true, this.stageW, this.isPortraitTopSubtitleCompact()),
+                label: playerSubtitleCtrlBtnLabel(this.aiAsrLoading, true, this.effectiveStageW(), this.isPortraitTopSubtitleCompact() || this.ctrlTopBarLayout().compactSubtitleLabel),
                 active: this.isSubtitleCtrlBtnActive() || this.fsFloatingPanel === 'subtitle',
                 available: this.hasSubtitleOrAsrAvailable(),
                 boldInactive: this.isFullscreen,
                 fontSize: this.ctrlTopPillFont(),
-                padH: this.ctrlTopPillPadH(),
+                padH: this.ctrlTopBarLayout().pillPadH,
                 padV: this.ctrlTopPillPadV(),
                 immersive: this.isPlayerControlsImmersiveActive(),
                 inScope: inScope, themeDark: this.themeDark, materialQuality: this.materialQuality,
@@ -25409,15 +25648,15 @@ export struct PlayerPage {
               })
           }
 
-          if (this.resolvedControlSlots().topAspect) {
-              Text(this.aspectLabel())
+          if (this.ctrlTopBarLayout().showAspect) {
+              Text(this.ctrlTopBarLayout().compactAspectLabel ? compactPlayerAspectLabel(this.aspectLabel()) : this.aspectLabel())
                 .fontSize(this.ctrlTopPillFont())
                 .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.ctrlFg(inScope, '#FFFFFF'))
                 .textShadow(this.ctrlMinTextShadow())
                 .maxLines(1)
-                .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+                .padding({ left: this.ctrlTopBarLayout().pillPadH, right: this.ctrlTopBarLayout().pillPadH, top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(this.ctrlBg(inScope, '#66000000'))
                 .backgroundEffect(this.ctrlEffect(inScope))
@@ -25431,7 +25670,7 @@ export struct PlayerPage {
           }
 
         // 顶栏投屏按钮（按栏位自定义动态呈现，投屏连接中自动亮起提醒）
-        if (this.resolvedControlSlots().topCast) {
+        if (this.ctrlTopBarLayout().showCast) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.TV_tv'))
               .fontSize(this.ctrlMetrics().topActionIcon)
@@ -25455,7 +25694,7 @@ export struct PlayerPage {
         }
 
         // 全屏系统时间胶囊（默认关闭；开启后在顶栏「更多」左侧显示，窄屏经典顶栏自动回落至第二行避免挤压）
-        if (this.showFsClockInlineInTopBar()) {
+        if (this.ctrlTopBarLayout().showFsStatusRight) {
           PlayerFsClockTopBarPill({
             status: this.fsStatus,
             showTime: this.isFsStatusTimeEnabled(),
@@ -25474,7 +25713,7 @@ export struct PlayerPage {
         }
 
         // 可选顶栏「听音乐 / 听视频」快捷圆钮（默认关闭保持顶栏简洁；长按临时切换另一落点）
-        if (playerShouldShowQuickAudioBtn(this.param.isLive === true, this.playerQuickAudioBtn)) {
+        if (this.ctrlTopBarLayout().showQuickAudio) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph(this.audioOnlyMode ? $r('sys.symbol.headphones_fill') : $r('sys.symbol.headphones'))
               .fontSize(this.ctrlMetrics().topActionIcon)
@@ -25507,7 +25746,7 @@ export struct PlayerPage {
           )
         }
 
-        if (this.resolvedControlSlots().topScreenshot) {
+        if (this.ctrlTopBarLayout().showScreenshot) {
           PlayerScreenshotCtrlBtn({
             btnId: 'player_top_screenshot_btn',
             btnSize: this.ctrlTopActionSize(),
@@ -25525,11 +25764,11 @@ export struct PlayerPage {
           })
         }
 
-        if (this.showSleepPillInlineInTopBar()) {
+        if (this.ctrlTopBarLayout().showSleepInline) {
           SleepTimerTopPill({
             pillId: 'player_top_sleep_pill',
             fontSize: this.ctrlTopPillFont(),
-            padH: this.ctrlTopPillPadH(),
+            padH: this.ctrlTopBarLayout().pillPadH,
             padV: this.ctrlTopPillPadV(),
             inScope: inScope,
             immersiveActive: this.isPlayerControlsImmersiveActive(),
@@ -25571,17 +25810,16 @@ export struct PlayerPage {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      if (this.onlinePillPlacement().topSecondLeft || this.onlinePillPlacement().topSecondRight ||
-        this.showFsClockInSecondRow() || this.showSleepPillInSecondRow()) {
+      if (this.hasTopBarSecondRow(this.ctrlTopBarLayout())) {
         Row({ space: 6 }) {
-          if (this.onlinePillPlacement().topSecondLeft) {
+          if (this.showOnlineInTopSecondLeft(this.ctrlTopBarLayout())) {
             this.onlineWatchingPill(false, inScope)
           }
-          if (this.fsStatusPlacement().topSecondLeft && this.pickedDanmaku === null) {
+          if (this.showFsClockInTopSecondLeft(this.ctrlTopBarLayout())) {
             PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: inScope, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality, minimalChrome: this.isMinimalControlChrome(), controlScale: this.ctrlMetrics().scale })
           }
           Blank()
-          if (this.showSleepPillInSecondRow()) {
+          if (this.showSleepInTopSecondRow(this.ctrlTopBarLayout())) {
             SleepTimerTopPill({
               pillId: 'player_top_sleep_pill',
               fontSize: Math.max(10.5, this.ctrlTopPillFont() - 0.5),
@@ -25600,7 +25838,7 @@ export struct PlayerPage {
           if (this.onlinePillPlacement().topSecondRight) {
             this.onlineWatchingPill(false, inScope)
           }
-          if (this.fsStatusPlacement().topSecondRight && this.pickedDanmaku === null) {
+          if (this.showFsClockInTopSecondRight(this.ctrlTopBarLayout())) {
             PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: inScope, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality, minimalChrome: this.isMinimalControlChrome(), controlScale: this.ctrlMetrics().scale })
           }
         }
@@ -25608,8 +25846,8 @@ export struct PlayerPage {
         .alignItems(VerticalAlign.Center)
         .hitTestBehavior(HitTestMode.Transparent)
         .padding({
-          left: (this.onlinePillPlacement().topSecondLeft && this.isCleanTitleBarMode())
-            ? (this.ctrlTopBackSize() + (this.shouldShowHomeButton() ? (this.ctrlMetrics().topHomeSize + this.ctrlMetrics().topRowSpace) : 0) + this.ctrlMetrics().topRowSpace)
+          left: (this.showOnlineInTopSecondLeft(this.ctrlTopBarLayout()) && this.showTopBarTitle() && !this.ctrlTopBarLayout().showFsStatusLeft)
+            ? (this.ctrlTopBackSize() + (this.shouldShowHomeButton() ? (this.ctrlMetrics().topHomeSize + this.ctrlTopBarLayout().rowSpace) : 0) + this.ctrlTopBarLayout().rowSpace + this.ctrlTopBarLayout().titlePadLeft)
             : 0
         })
       }
@@ -25687,8 +25925,8 @@ export struct PlayerPage {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .padding({
-      left: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.playerLayout()),
-      right: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.playerLayout()) +
+      left: this.ctrlTopBarSidePads().left,
+      right: this.ctrlTopBarSidePads().right +
         ((!this.isFullscreen && !this.isWideSplitLayout()) ? this.titleBtnRightReserveVp : 0),
       top: this.topControlsBarPadTop(),
       bottom: this.ctrlVerticalMetrics().topPadBottom
@@ -28317,17 +28555,26 @@ export struct PlayerPage {
                       } else if (this.dragMode === 'seek' && this.durationMs > 0) {
                         const cfg: AppSettings = PrefsStore.settings();
                         let cancelToggled: boolean = false;
-                        if (cfg.slideSeekCancelUp) {
-                          const cancelNow: boolean = e.offsetY <= -48;
-                          if (cancelNow !== this.gestureHud.seekCancelArmed) {
-                            this.gestureHud.seekCancelArmed = cancelNow;
-                            cancelToggled = true;
-                            Haptics.tick();
-                          }
+                        const cancelNow: boolean = evalSeekCancelArmed(
+                          e.offsetY,
+                          this.gestureHud.seekCancelArmed,
+                          cfg.slideSeekCancelUp
+                        );
+                        if (cancelNow !== this.gestureHud.seekCancelArmed) {
+                          this.gestureHud.seekCancelArmed = cancelNow;
+                          cancelToggled = true;
+                          Haptics.tick();
                         }
                         if (!this.gestureHud.seekCancelArmed) {
                           const deltaMs: number = this.computeSlideSeekDeltaMs(e.offsetX, cfg.slideSeekRange);
-                          this.dragPreviewMs = Math.max(0, Math.min(this.durationMs, this.gestureStartMs + deltaMs));
+                          const stepped: SlideSeekTargetResult = playerApplySlideSeekStepMs(
+                            this.gestureStartMs,
+                            deltaMs,
+                            this.durationMs,
+                            cfg.slideSeekStepSec
+                          );
+                          this.dragPreviewMs = stepped.targetMs;
+                          this.dragSeekDeltaMs = stepped.appliedDeltaMs;
                           if (cancelToggled) {
                             this.seekHaptics.reanchor(this.dragPreviewMs, Date.now());
                           } else if (this.seekHaptics.update(this.dragPreviewMs, Date.now(), cfg.haptics, cfg.seekHaptics)) {
@@ -28374,10 +28621,11 @@ export struct PlayerPage {
                       } else if (this.dragMode === 'seek' && this.isDraggingSlider) {
                         const cancelled: boolean = this.gestureHud.seekCancelArmed;
                         this.isDraggingSlider = false;
-                        this.gestureHud.seekCancelArmed = false;
                         if (cancelled) {
-                          Toast.playerInfo('已取消进度跳转');
+                          this.dragSeekDeltaMs = 0;
+                          this.gestureHud.triggerSeekCancelFadeOut();
                         } else {
+                          this.gestureHud.seekCancelArmed = false;
                           this.seekAndSync(this.dragPreviewMs, true);
                         }
                       } else if (this.dragMode === 'portrait_expand') {
@@ -28845,6 +29093,9 @@ export struct PlayerPage {
             isDraggingSlider: this.isDraggingSlider,
             dragPreviewMs: this.dragPreviewMs,
             durationMs: this.durationMs,
+            seekAppliedDeltaMs: this.dragSeekDeltaMs,
+            showSeekDeltaBadge: this.dragMode === 'seek',
+            seekPreviewStyle: this.playbackRev >= 0 ? normalizeSeekPreviewStyle(PrefsStore.settings().seekPreviewStyle) : 'follow_bar',
             dragPreviewSheetUrl: this.dragPreviewSheetUrl,
             dragPreviewCol: this.dragPreviewCol,
             dragPreviewRow: this.dragPreviewRow,
@@ -28854,7 +29105,15 @@ export struct PlayerPage {
             viewPointBadgeText: this.isDraggingSlider ? this.viewPointBadgeAt(this.dragPreviewMs) : '',
             sponsorBadgeText: this.isDraggingSlider ? this.dragSponsorBadgeText() : '',
             sponsorBadgeColor: this.isDraggingSlider ? this.dragSponsorBadgeColor() : '',
-            showSlideSeekCancelHint: this.dragMode === 'seek' && PrefsStore.settings().slideSeekCancelUp,
+            showSlideSeekCancelHint: PrefsStore.settings().slideSeekCancelUp,
+            stageW: this.effectiveStageW(),
+            stageH: this.effectiveStageH(),
+            seekTrackLeftVp: this.isDraggingSlider ? this.seekPreviewTrackBounds().trackLeftVp : 16,
+            seekTrackRightVp: this.isDraggingSlider ? this.seekPreviewTrackBounds().trackRightVp : Math.max(56, this.effectiveStageW() - 16),
+            seekAnchorBottomVp: this.isDraggingSlider ? this.seekPreviewTrackBounds().anchorBottomVp : 48,
+            seekTopSafeVp: (this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive())
+              ? (this.isFullscreen ? Math.max(48, this.topControlsBarPadTop() + 38) : 44)
+              : (this.isFullscreen ? Math.max(12, this.topControlsBarPadTop() + 4) : 8),
             useNativeGlass: this.useNativeVideoCtrlGlass(),
             immersiveActive: this.isPlayerControlsImmersiveActive(),
             themeDark: this.themeDark,
@@ -28864,6 +29123,8 @@ export struct PlayerPage {
             translateY: this.portraitCompCenterTy(),
             videoShotCache: this.videoShotCache
           })
+            .zIndex(8)
+            .hitTestBehavior(HitTestMode.None)
 
           // 全屏/已锁屏防误触锁屏钮（支持自定义左/右/两侧方位、纵向百分比与距边距离；已锁屏时始终保底展示解锁键防死锁）
           if (this.controlsVisible && (this.isFullscreen || this.screenLocked) && (this.lockBtnVisibility().showLeft || this.lockBtnVisibility().showRight)) {
@@ -29064,20 +29325,21 @@ export struct PlayerPage {
             .transition(Motion.pillFloatTransition(this.animationSpeed))
           }
 
-          // 隐藏控条时的底部极细进度线 + 空降助手彩色片段标记（按屏幕底部圆角自动水平内缩避让，竖屏全屏支持切换贴底/避让底部安全区）
-          if (!this.controlsVisible && this.param.isLive !== true && this.durationMs > 0 && this.shouldShowHiddenBottomProgress()) {
+          // 隐藏控条时的底部极细进度线 + 空降助手彩色片段标记（按屏幕底部圆角自动水平内缩避让，横滑拖动期间实时跟手刷新）
+          if (!this.controlsVisible && this.param.isLive !== true && this.durationMs > 0 &&
+            (this.shouldShowHiddenBottomProgress() || (this.isDraggingSlider && !this.hidePlayerProgressBar))) {
             Row() {
               Stack({ alignContent: Alignment.Start }) {
                 Row()
                   .width('100%')
-                  .height(2.5)
+                  .height(this.isDraggingSlider ? 3.5 : 2.5)
                   .backgroundColor('#3DFFFFFF')
                 Row()
                   .width('100%')
-                  .height(2.5)
+                  .height(this.isDraggingSlider ? 3.5 : 2.5)
                   .backgroundColor(Tokens.accent)
                   .scale({
-                    x: Math.min(1, Math.max(0, this.currentMs / this.durationMs)),
+                    x: Math.min(1, Math.max(0, (this.isDraggingSlider ? this.dragPreviewMs : this.currentMs) / this.durationMs)),
                     y: 1,
                     centerX: 0,
                     centerY: 0
@@ -29086,23 +29348,23 @@ export struct PlayerPage {
                   SponsorTrackSegmentsView({
                     segments: this.visibleSponsorBarSegments(),
                     progressRatio: 0,
-                    trackThickness: 2.5,
+                    trackThickness: this.isDraggingSlider ? 3.5 : 2.5,
                     thumbRadius: 0,
                     avoidThumb: false,
                     compactLine: true
                   })
                     .id('player_sponsor_track_mini')
                     .width('100%')
-                    .height(2.5)
+                    .height(this.isDraggingSlider ? 3.5 : 2.5)
                 }
               }
               .width('100%')
-              .height(2.5)
+              .height(this.isDraggingSlider ? 3.5 : 2.5)
               .borderRadius((this.hiddenBottomProgressHorizontalInset(true) > 0 || this.hiddenBottomProgressHorizontalInset(false) > 0) ? 1.5 : 0)
               .clip(true)
             }
             .width('100%')
-            .height(2.5)
+            .height(this.isDraggingSlider ? 3.5 : 2.5)
             .padding({
               left: this.hiddenBottomProgressHorizontalInset(true),
               right: this.hiddenBottomProgressHorizontalInset(false)
@@ -29949,11 +30211,16 @@ export struct PlayerPage {
                 }
               })
 
-              Text(this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title)
+              Text(normalizePlayerTopBarTitle(this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title))
                 .fontSize(12.5)
                 .fontColor('#D9FFFFFF')
+                .textAlign(TextAlign.Start)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .ellipsisMode(EllipsisMode.END)
+                .wordBreak(WordBreak.BREAK_ALL)
+                .constraintSize({ minWidth: 0 })
+                .clip(true)
                 .layoutWeight(1)
                 .onClick(() => {
                   Haptics.tick();

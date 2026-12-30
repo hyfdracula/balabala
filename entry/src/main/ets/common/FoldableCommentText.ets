@@ -59,6 +59,8 @@ export struct FoldableCommentText {
 
   @StorageLink(StorageKeys.COMMENT_FOLD_LINES) @Watch('onContentOrFoldChange') commentFoldLines: number =
     PrefsStore.settings().commentFoldLines;
+  @StorageLink(StorageKeys.COMMENT_WORD_SEARCH) @Watch('onContentOrFoldChange') commentWordSearch: boolean =
+    PrefsStore.settings().commentWordSearch;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
   @StorageLink(StorageKeys.EFFECTIVE_FONT_SCALE) effectiveFontScale: number = 1.0;
@@ -74,7 +76,8 @@ export struct FoldableCommentText {
   private currentSceneHintKey(): string {
     const first: CommentJumpLink | null = this.jumpLinks.length > 0 ? this.jumpLinks[0] : null;
     const linksSig: string = first !== null
-      ? buildJumpLinksOverflowSig(this.jumpLinks.length, first.key, first.title)
+      ? (buildJumpLinksOverflowSig(this.jumpLinks.length, first.key, first.title) +
+        (this.commentWordSearch ? ':ws1' : ':ws0'))
       : '0';
     return buildCommentOverflowSceneHintKey({
       sceneKey: this.sceneKey,

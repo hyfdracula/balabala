@@ -17,6 +17,21 @@ import {
   normalizePinchFullscreenMode
 } from '../player/PlayerPinchFullscreenRules';
 import {
+  SEEK_PREVIEW_STYLE_CENTER,
+  SEEK_PREVIEW_STYLE_FOLLOW_BAR,
+  SLIDE_SEEK_STEP_SEC_OPTIONS,
+  normalizeSeekPreviewStyle,
+  normalizeSlideSeekStepSec,
+  seekPreviewStyleOptionDesc,
+  seekPreviewStyleOptionLabel,
+  seekPreviewStyleShortLabel,
+  seekPreviewStyleToastText,
+  slideSeekStepOptionDesc,
+  slideSeekStepOptionLabel,
+  slideSeekStepShortLabel,
+  slideSeekStepToastText
+} from '../player/PlayerSeekPreviewRules';
+import {
   VOLUME_SLIDE_SENSITIVITY_MODES,
   normalizeVolumeSlideSensitivity,
   volumeSlideSensitivityDesc,
@@ -97,6 +112,25 @@ const SEEK_RANGE_OPTS: PickOption[] = [
   { id: '90', label: '90 秒', desc: '横滑一屏 ±90 秒' },
   { id: '180', label: '180 秒', desc: '长视频适用，横滑一屏 ±3 分钟' }
 ];
+
+const SEEK_PREVIEW_STYLE_OPTS: PickOption[] = [
+  {
+    id: SEEK_PREVIEW_STYLE_FOLLOW_BAR,
+    label: seekPreviewStyleOptionLabel(SEEK_PREVIEW_STYLE_FOLLOW_BAR),
+    desc: seekPreviewStyleOptionDesc(SEEK_PREVIEW_STYLE_FOLLOW_BAR)
+  },
+  {
+    id: SEEK_PREVIEW_STYLE_CENTER,
+    label: seekPreviewStyleOptionLabel(SEEK_PREVIEW_STYLE_CENTER),
+    desc: seekPreviewStyleOptionDesc(SEEK_PREVIEW_STYLE_CENTER)
+  }
+];
+
+const SLIDE_SEEK_STEP_OPTS: PickOption[] = SLIDE_SEEK_STEP_SEC_OPTIONS.map((sec: number): PickOption => ({
+  id: String(sec),
+  label: slideSeekStepOptionLabel(sec),
+  desc: slideSeekStepOptionDesc(sec)
+}));
 
 const VERT_GESTURE_OPTS: PickOption[] = [
   { id: 'left_bright_right_vol', label: '左半屏亮度 / 右半屏音量' },
@@ -216,6 +250,8 @@ export struct SettingsGesturePage {
   private enterTimer: number = -1;
   private anchorScrolled: boolean = false;
   private slideCardY: number = -1;
+  private seekPreviewStyleRowY: number = -1;
+  private slideSeekStepRowY: number = -1;
   private centerSwipeFsRowY: number = -1;
   private volumeSlideSensRowY: number = -1;
   private longZoomCardY: number = -1;
@@ -316,7 +352,17 @@ export struct SettingsGesturePage {
     if (this.anchorScrolled || this.slideCardY < 0) {
       return;
     }
-    if (this.anchorId === 'center_swipe_fs' && this.centerSwipeFsRowY >= 0) {
+    if (this.anchorId === 'seek_preview_style' && this.seekPreviewStyleRowY >= 0) {
+      this.anchorScrolled = true;
+      const absY: number = this.slideCardY + this.seekPreviewStyleRowY;
+      const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    } else if (this.anchorId === 'slide_seek_step' && this.slideSeekStepRowY >= 0) {
+      this.anchorScrolled = true;
+      const absY: number = this.slideCardY + this.slideSeekStepRowY;
+      const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    } else if (this.anchorId === 'center_swipe_fs' && this.centerSwipeFsRowY >= 0) {
       this.anchorScrolled = true;
       const absY: number = this.slideCardY + this.centerSwipeFsRowY;
       const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
@@ -444,6 +490,32 @@ export struct SettingsGesturePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'seekPreviewStyle') {
+      OptionSheetContent({
+        title: '进度拖动缩略图预览样式',
+        options: SEEK_PREVIEW_STYLE_OPTS,
+        selectedId: normalizeSeekPreviewStyle(this.cfg.seekPreviewStyle),
+        onPick: (id: string) => {
+          const normalized: string = normalizeSeekPreviewStyle(id);
+          this.save((c: AppSettings) => { c.seekPreviewStyle = normalized; }, false);
+          this.sheetOpen = false;
+          Toast.ok(seekPreviewStyleToastText(normalized));
+        }
+      })
+        .id('settings_gesture_seek_preview_style_sheet')
+    } else if (this.sheetKind === 'slideSeekStep') {
+      OptionSheetContent({
+        title: '横向滑动快进步进',
+        options: SLIDE_SEEK_STEP_OPTS,
+        selectedId: String(normalizeSlideSeekStepSec(this.cfg.slideSeekStepSec)),
+        onPick: (id: string) => {
+          const normalized: number = normalizeSlideSeekStepSec(Number(id));
+          this.save((c: AppSettings) => { c.slideSeekStepSec = normalized; }, false);
+          this.sheetOpen = false;
+          Toast.ok(slideSeekStepToastText(normalized));
+        }
+      })
+        .id('settings_gesture_slide_seek_step_sheet')
     } else if (this.sheetKind === 'vert') {
       OptionSheetContent({
         title: '竖向滑动手势',
@@ -694,12 +766,52 @@ export struct SettingsGesturePage {
                 onTap: () => { this.openSheet('seekRange'); }
               })
               SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.goforward_10'),
+                title: '横向滑动快进步进',
+                subtitle: '横向滑动画面时的时间步进粒度（可选 1 秒精细连续 / 5 秒步进 / 10 秒步进；直接拖进度条保持精细）',
+                valueText: slideSeekStepShortLabel(this.cfg.slideSeekStepSec),
+                showArrow: false,
+                disabled: !this.cfg.slideSeekOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
+                onTap: () => { this.openSheet('slideSeekStep'); }
+              })
+                .id('settings_gesture_slide_seek_step')
+                .backgroundColor(this.highlightAnchor === 'slide_seek_step' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.slideSeekStepRowY = rowY;
+                    this.tryScrollSlideRowAnchor();
+                  }
+                })
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.rectangle_on_rectangle'),
+                title: '进度拖动缩略图预览样式',
+                subtitle: '横滑或拖动进度条时优先贴在进度条上方随手指展示缩略图与实时时间码（无帧降级仅时间码），或切回经典居中样式',
+                valueText: seekPreviewStyleShortLabel(this.cfg.seekPreviewStyle),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
+                onTap: () => { this.openSheet('seekPreviewStyle'); }
+              })
+                .id('settings_gesture_seek_preview_style')
+                .backgroundColor(this.highlightAnchor === 'seek_preview_style' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.seekPreviewStyleRowY = rowY;
+                    this.tryScrollSlideRowAnchor();
+                  }
+                })
+              SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.arrow_counterclockwise'),
-                title: '横滑进度上滑取消跳转',
-                subtitle: '横滑拖进度时手指向上滑出即可安全取消，松手回到原进度',
+                title: '横滑 / 拖进度条上滑取消跳转',
+                subtitle: '横滑或直接拖动进度条时手指上滑即可显示取消态，松手安全淡出并回到原进度',
                 isOn: this.cfg.slideSeekCancelUp,
-                disabled: !this.cfg.slideSeekOn,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.slideSeekCancelUp = v; }); }
@@ -936,7 +1048,7 @@ export struct SettingsGesturePage {
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
             .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'slide' || this.highlightAnchor === 'center_swipe_fs' || this.highlightAnchor === 'volume_slide_sensitivity', this.winWidthVp))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'slide' || this.highlightAnchor === 'seek_preview_style' || this.highlightAnchor === 'slide_seek_step' || this.highlightAnchor === 'center_swipe_fs' || this.highlightAnchor === 'volume_slide_sensitivity', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1353,9 +1465,11 @@ export struct SettingsGesturePage {
                 + '（直播不响应）').fontSize(12).fontColor(Tokens.dim)
               Text('横向滑动：' + (this.cfg.slideSeekOn
                 ? ('调节播放进度（整宽 = ' + optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange)
+                  + ' · ' + slideSeekStepShortLabel(this.cfg.slideSeekStepSec)
+                  + ' · 预览：' + seekPreviewStyleShortLabel(this.cfg.seekPreviewStyle)
                   + (this.cfg.slideSeekCancelUp ? ' · 上滑可取消' : '')
                   + (this.cfg.haptics && this.cfg.seekHaptics ? ' · 震感' : '') + '）')
-                : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+                : '已关闭（拖动进度条预览：' + seekPreviewStyleShortLabel(this.cfg.seekPreviewStyle) + '）')).fontSize(12).fontColor(Tokens.dim)
               Text('竖向滑动：' + (this.cfg.verticalGestureMode === 'off'
                 ? '已关闭'
                 : ('亮度（' + (this.cfg.leftSlideBrightness ? ('开' + (this.cfg.haptics && this.cfg.brightnessHaptics ? ' · 震感' : '')) : '关') + '）/ 音量（' + (this.cfg.rightSlideVolume ? '开' : '关') + '）'

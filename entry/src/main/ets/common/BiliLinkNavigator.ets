@@ -20,6 +20,7 @@ import {
   DynamicDetailRouteParam,
   DynamicFeedItem,
   PlayerRouteParam,
+  SearchRouteParam,
   UpSpaceRouteParam,
   WebRouteParam
 } from './Types';
@@ -29,6 +30,7 @@ export interface InAppLinkOpenOptions {
   rawUrl: string;
   titleHint?: string;
   linkKind?: string;
+  searchKeyword?: string;
   picUrls?: string[];
   picRid?: string;
   uiContext?: UIContext | null;
@@ -60,6 +62,21 @@ export class BiliLinkNavigator {
       Format.copyText(clean);
       Toast.info('未能拉起系统浏览器，已复制链接');
     }
+  }
+
+  private static openWordSearch(opts: InAppLinkOpenOptions, keyword: string): void {
+    const cleanKw: string = keyword.trim();
+    if (cleanKw === '') {
+      Toast.info('未识别到有效搜索关键词');
+      return;
+    }
+    Haptics.tap();
+    if (opts.onBeforeNavigate !== undefined) {
+      opts.onBeforeNavigate();
+    }
+    HeroTransition.clearPendingSearchSource();
+    const searchParam: SearchRouteParam = { initialKeyword: cleanKw };
+    opts.stack.pushPathByName('search', searchParam);
   }
 
   private static dispatchViaRootIncoming(link: ParsedBiliLink): void {
@@ -165,6 +182,13 @@ export class BiliLinkNavigator {
       HeroTransition.openBigImageGallery(opts.uiContext ?? null, resolvedPics, 0, [], 8);
       return;
     }
+    if (initialPlan.mode === 'word_search') {
+      const kw: string = (initialPlan.searchKeyword !== undefined && initialPlan.searchKeyword.trim() !== '')
+        ? initialPlan.searchKeyword.trim()
+        : ((opts.searchKeyword ?? '').trim() !== '' ? (opts.searchKeyword ?? '').trim() : titleHint);
+      BiliLinkNavigator.openWordSearch(opts, kw);
+      return;
+    }
     if (initialPlan.mode === 'system_browser') {
       Haptics.tap();
       await BiliLinkNavigator.openInSystemBrowser(initialPlan.url);
@@ -201,6 +225,13 @@ export class BiliLinkNavigator {
           resolved = chainedResolved;
           resolvedPlan = planLinkOpen(resolved);
         }
+      }
+      if (resolvedPlan.mode === 'word_search') {
+        const kw: string = (resolvedPlan.searchKeyword !== undefined && resolvedPlan.searchKeyword.trim() !== '')
+          ? resolvedPlan.searchKeyword.trim()
+          : ((opts.searchKeyword ?? '').trim() !== '' ? (opts.searchKeyword ?? '').trim() : titleHint);
+        BiliLinkNavigator.openWordSearch(opts, kw);
+        return;
       }
       if (resolvedPlan.mode === 'system_browser') {
         await BiliLinkNavigator.openInSystemBrowser(resolvedPlan.url);

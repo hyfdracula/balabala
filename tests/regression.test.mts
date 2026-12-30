@@ -1964,7 +1964,7 @@ import {
   trimLaunchCoverSlotsToReadyCount
 } from '../entry/src/main/ets/common/LaunchCoverChoreoPolicy.ets';
 import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
-import { ALL_SIMPLE_SETTINGS_ITEMS, defaultAppSettings, resetDanmakuDefaultsTo } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
+import { ALL_SIMPLE_SETTINGS_ITEMS, applyDanmakuPresetTo, defaultAppSettings, detectDanmakuPreset, resetDanmakuDefaultsTo } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
   AVPLAYER_HDR_MODE_HDR,
   AVPLAYER_HDR_MODE_SDR,
@@ -2234,17 +2234,26 @@ import {
   shouldFilterDynamicByLotteryMode
 } from '../entry/src/main/ets/core/filter/DynamicLotteryRules.ets';
 import {
+  buildWordSearchSchemeUrl,
+  COMMENT_WORD_SEARCH_DEFAULT,
+  commentWordSearchSubtitle,
+  commentWordSearchToastFeedback,
+  countWordSearchJumpLinks,
   extractCommentJumpMeta,
+  extractWordSearchKeywordFromUrl,
   hasBareWebLinkCandidate,
   hasCommercialUrlInText,
   isBiliHostOrShortlinkUrl,
   isBiliSiteUrlOrId,
+  isBiliWordSearchUrl,
   isCommercialShortPath,
   isCommercialUrl,
   isPlainHttpWebUrl,
   isQualifiedBareWebUrl,
+  mergeWordSearchLinksByRpid,
   normalizeBareHttpUrl,
   planLinkOpen,
+  shouldEnrichWordSearchViaGrpc,
   unwrapBiliWebWrapperUrl
 } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
 import {
@@ -2793,6 +2802,13 @@ import {
   storyScaledTopBarHostHeight
 } from '../entry/src/main/ets/feature/player/PlayerControlLayout.ets';
 import {
+  compactPlayerAspectLabel,
+  normalizePlayerTopBarTitle,
+  resolveLiveTopTitlePads,
+  resolvePlayerTopBarHorizontalPads,
+  resolvePlayerTopBarLayout
+} from '../entry/src/main/ets/feature/player/PlayerTopBarLayoutRules.ets';
+import {
   fsStatusItemCount,
   fsStatusNextMinuteDelayMs,
   fsStatusResolveFlags,
@@ -3229,6 +3245,7 @@ import {
 import {
   danmakuClonePrefs,
   danmakuEffectiveArea,
+  danmakuEffectiveFontScale,
   danmakuIsLiveMessageBlocked,
   danmakuPrefsEqual,
   danmakuPrefsFromSettings,
@@ -3236,6 +3253,14 @@ import {
   danmakuWithBlockedWord,
   danmakuWritePrefsToSettings
 } from '../entry/src/main/ets/core/danmaku/DanmakuPrefsModel.ets';
+import {
+  STORY_DANMAKU_FONT_SCALE_FOLLOW,
+  computeDanmakuBaseFont,
+  formatStoryDanmakuFontScaleSummary,
+  normalizeDanmakuFontScale,
+  normalizeStoryDanmakuFontScale,
+  resolveEffectiveDanmakuFontScale
+} from '../entry/src/main/ets/core/danmaku/DanmakuFontScaleRules.ets';
 import {
   computePickedDanmakuCardFrame,
   computePickedDanmakuFixedElapsedMs,
@@ -4171,6 +4196,31 @@ import {
   resolveRuntimeBundleName,
   runStartupStepSafe
 } from '../entry/src/main/ets/common/StartupResiliencePolicy.ets';
+import {
+  SEEK_CANCEL_ARM_VP,
+  SEEK_CANCEL_RELEASE_VP,
+  SEEK_PREVIEW_STYLE_CENTER,
+  SEEK_PREVIEW_STYLE_DEFAULT,
+  SEEK_PREVIEW_STYLE_FOLLOW_BAR,
+  SLIDE_SEEK_STEP_SEC_DEFAULT,
+  computePlayerSeekPreviewTrack,
+  computeSeekPreviewPlacement,
+  computeSeekPreviewShotBox,
+  computeStorySeekPreviewTrack,
+  evalSeekCancelArmed,
+  formatSeekDeltaBadgeText,
+  normalizeSeekPreviewStyle,
+  normalizeSlideSeekStepSec,
+  playerApplySlideSeekStepMs,
+  seekPreviewStyleOptionDesc,
+  seekPreviewStyleOptionLabel,
+  seekPreviewStyleShortLabel,
+  seekPreviewStyleToastText,
+  slideSeekStepOptionDesc,
+  slideSeekStepOptionLabel,
+  slideSeekStepShortLabel,
+  slideSeekStepToastText
+} from '../entry/src/main/ets/feature/player/PlayerSeekPreviewRules.ets';
 import {
   SETTINGS_NEW_BADGE_CATALOG,
   SETTINGS_NEW_BADGE_DEFAULT_WINDOW,
@@ -30574,8 +30624,13 @@ describe('Suite 149: Story Mode SponsorBlock Integration, One-Tap Skip Pill & Pr
     assert.equal(viewSrc.includes('sponsorCtrl: StorySponsorController | null = null;'), true);
 
     assert.equal(moreSrc.includes(".id('story_more_sponsor_btn')"), true);
-    assert.equal(hudSrc.includes(".id('story_seek_sponsor_badge')"), true);
-    assert.equal(hudSrc.includes("this.sponsorBadgeText !== '' ? 104 : 78"), true, 'native-glass seek HUD must expand height when sponsor badge is shown');
+    const seekPreviewOvSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSeekPreviewOverlay.ets'),
+      'utf8'
+    );
+    assert.equal(hudSrc.includes('PlayerSeekPreviewOverlay({') && hudSrc.includes("idPrefix: 'story'"), true);
+    assert.equal(seekPreviewOvSrc.includes(".id(this.idPrefix + '_seek_sponsor_badge')"), true);
+    assert.equal(seekPreviewOvSrc.includes("this.sponsorBadgeText !== '' ? 104 : 78"), true, 'native-glass seek HUD must expand height when sponsor badge is shown');
     assert.equal(setSponsorSrc.includes('竖屏连刷「更多 → 空降助手」'), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
@@ -37197,9 +37252,9 @@ describe('Suite 187: Plaintext HTTP/HTTPS Link Highlighting & System Browser Rou
     assert.equal(badPlan.mode, 'unsupported');
   });
 
-  it('extracts non-goods non-search web links from jump_url while preserving plaintext URL titles and blocking word_search', () => {
+  it('extracts non-goods web links and word_search keywords from jump_url without classifying word_search as web', () => {
     const toyMeta = extractCommentJumpMeta({
-      message: '快来点击~https://www.bilibili.com/toy/aowu-laowu/index.html',
+      message: '快来点击~https://www.bilibili.com/toy/aowu-laowu/index.html 老吴',
       jump_url: {
         'https://www.bilibili.com/toy/aowu-laowu/index.html': {
           title: '网页链接',
@@ -37215,10 +37270,15 @@ describe('Suite 187: Plaintext HTTP/HTTPS Link Highlighting & System Browser Rou
       }
     });
     assert.equal(toyMeta.isGoods, false);
-    assert.equal(toyMeta.jumpLinks.length, 1);
-    assert.equal(toyMeta.jumpLinks[0].kind, 'web');
-    assert.equal(toyMeta.jumpLinks[0].title, 'https://www.bilibili.com/toy/aowu-laowu/index.html');
-    assert.equal(toyMeta.jumpLinks[0].url, 'https://www.bilibili.com/toy/aowu-laowu/index.html');
+    const webLinks = toyMeta.jumpLinks.filter((l) => l.kind === 'web');
+    const wsLinks = toyMeta.jumpLinks.filter((l) => l.kind === 'word_search');
+    assert.equal(webLinks.length, 1);
+    assert.equal(webLinks[0].title, 'https://www.bilibili.com/toy/aowu-laowu/index.html');
+    assert.equal(webLinks[0].url, 'https://www.bilibili.com/toy/aowu-laowu/index.html');
+    assert.equal(wsLinks.length, 1);
+    assert.equal(wsLinks[0].key, '老吴');
+    assert.equal(wsLinks[0].searchKeyword, 'laowu');
+    assert.equal(wsLinks[0].url, 'bilibili://search?keyword=laowu');
   });
 
   it('verifies #556 wiring across BiliLinkNavigator, AppCtx, PlayerIntroTab, ArticleDetailPage, BiliDynamicApi & all sibling CommentJumpLink hosts with zero Emoji', () => {
@@ -52631,6 +52691,7 @@ describe('Suite 269: AI-HDR Native Readiness Arbitration, Auto VPE BT.2020 Bridg
     const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
     const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
     const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+    const gestureOverlaySrc = read('entry/src/main/ets/feature/player/PlayerGestureOverlay.ets');
     const setSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
 
     assert.equal(ctrlSrc.includes('export function subscribeColorCapabilityChange('), true);
@@ -80230,6 +80291,1155 @@ describe('Suite 424: Cross-Issue Synthesis & Sibling Reconciliation (#805 / #809
       'entry/src/main/ets/feature/dynamic/DynamicDetailLayoutRules.ets',
       'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
       'entry/src/main/ets/feature/dynamic/DynamicStatStore.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      assert.equal(emojiRe.test(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 389: Player Top Bar Title Breathing Gap, Clipping, Cutout & Width Budget (#815)
+// ============================================================================
+describe('Suite 425: Player Top Bar Title Layout & Horizontal Width Budget (#815)', () => {
+  it('normalizes single-line titles and compacts verbose aspect labels cleanly', () => {
+    assert.equal(
+      normalizePlayerTopBarTitle('  【杜比视界】你的设备能撑住吗？\n  影视飓风\t年度样片  '),
+      '【杜比视界】你的设备能撑住吗？ 影视飓风 年度样片'
+    );
+    assert.equal(normalizePlayerTopBarTitle('   \r\n  '), '');
+    assert.equal(normalizePlayerTopBarTitle(undefined), '');
+    assert.equal(compactPlayerAspectLabel('默认适应'), '适应');
+    assert.equal(compactPlayerAspectLabel('裁剪填充'), '填充');
+    assert.equal(compactPlayerAspectLabel('拉伸铺满'), '拉伸');
+    assert.equal(compactPlayerAspectLabel('16:9'), '16:9');
+  });
+
+  it('clears top-left/top-right landscape cutouts without adding false inset for centered straight-phone punch-holes', () => {
+    const defLayout = defaultPlayerControlLayout();
+    const zeroRect = { left: 0, top: 0, width: 0, height: 0 };
+
+    // 1. Standard straight phone: side punch-hole vertically centered (y=165..195) does not overlap top bar (y=42..84)
+    const centeredCutout = {
+      winW: 823,
+      winH: 374,
+      left: { left: 0, top: 165, width: 34, height: 30 },
+      right: zeroRect,
+      top: zeroRect,
+      bottom: zeroRect
+    };
+    const pStraight = resolvePlayerTopBarHorizontalPads({
+      isLandscapeFs: true,
+      multiWindow: false,
+      layout: defLayout,
+      winW: 823,
+      winH: 374,
+      topPadVp: 42,
+      topRowH: 42,
+      cutout: centeredCutout
+    });
+    assert.equal(pStraight.left, 22);
+    assert.equal(pStraight.right, 22);
+
+    // 2. Device with top-left corner cutout overlapping top bar Y band -> left pad clears cutout + 8vp
+    const topLeftCutout = {
+      winW: 823,
+      winH: 374,
+      left: { left: 0, top: 18, width: 38, height: 36 },
+      right: zeroRect,
+      top: zeroRect,
+      bottom: zeroRect
+    };
+    const pTopLeft = resolvePlayerTopBarHorizontalPads({
+      isLandscapeFs: true,
+      multiWindow: false,
+      layout: defLayout,
+      winW: 823,
+      winH: 374,
+      topPadVp: 14,
+      topRowH: 42,
+      cutout: topLeftCutout
+    });
+    assert.equal(pTopLeft.left, 46);
+    assert.equal(pTopLeft.right, 22);
+
+    // 3. Multi-window or stale cutout snapshot -> strictly keeps base side pad
+    const pMulti = resolvePlayerTopBarHorizontalPads({
+      isLandscapeFs: true,
+      multiWindow: true,
+      layout: defLayout,
+      winW: 823,
+      winH: 374,
+      topPadVp: 14,
+      topRowH: 42,
+      cutout: topLeftCutout
+    });
+    assert.equal(pMulti.left, 22);
+    const pStale = resolvePlayerTopBarHorizontalPads({
+      isLandscapeFs: true,
+      multiWindow: false,
+      layout: defLayout,
+      winW: 374,
+      winH: 823,
+      topPadVp: 14,
+      topRowH: 42,
+      cutout: topLeftCutout
+    });
+    assert.equal(pStale.left, 22);
+  });
+
+  it('protects title breathing gap and readable width across clean, classic_top, comment-drawer split & 125% scaled top bars', () => {
+    const cleanMetrics = resolvePlayerControlMetrics({
+      isFullscreen: true,
+      isWideFullscreenBar: true,
+      stageW: 823,
+      controlScalePct: 100,
+      controlChromeStyle: 'pill'
+    });
+
+    // 1. Default clean landscape fullscreen (823vp): hits Tier 0, keeps all controls + breathing gap from back arrow
+    const rClean = resolvePlayerTopBarLayout({
+      stageW: 823,
+      sidePadLeft: 22,
+      sidePadRight: 22,
+      isFullscreen: true,
+      isWideFullscreenBar: true,
+      isCleanTitleBar: true,
+      showTitle: true,
+      metrics: cleanMetrics,
+      hasHomeBtn: false,
+      wantFsStatusLeft: false,
+      wantFsStatusRight: false,
+      fsStatusItemCount: 1,
+      wantOnlineInline: false,
+      onlineTextLen: 5,
+      wantDanmakuCount: false,
+      danmakuCountTextLen: 6,
+      wantFsCommentBtn: true,
+      fsCommentDrawerOpen: false,
+      wantTopStoryPill: false,
+      wantDanmakuCtrl: false,
+      wantVr: false,
+      wantQuality: false,
+      qualityTextLen: 6,
+      wantSpeed: false,
+      wantSubtitle: false,
+      subtitleTextLen: 4,
+      wantAspect: false,
+      aspectTextLen: 4,
+      wantCast: false,
+      isCasting: false,
+      wantQuickAudio: false,
+      wantScreenshot: true,
+      wantSleepInline: false,
+      sleepTextLen: 5
+    });
+    assert.equal(rClean.compactTier, 0);
+    assert.ok(rClean.rowSpace + rClean.titlePadLeft >= 12, 'title must keep >=12vp separation from back button');
+    assert.ok(rClean.availableTitleWidth >= 480);
+    assert.equal(rClean.showFsCommentBtn, true);
+    assert.equal(rClean.compactFsCommentIconOnly, false);
+
+    // 2. Classic_top on flagship phone (823vp): previously crushed title to 0vp and clipped More button off-screen!
+    const rClassic = resolvePlayerTopBarLayout({
+      stageW: 823,
+      sidePadLeft: 16,
+      sidePadRight: 16,
+      isFullscreen: true,
+      isWideFullscreenBar: true,
+      isCleanTitleBar: false,
+      showTitle: true,
+      metrics: cleanMetrics,
+      hasHomeBtn: false,
+      wantFsStatusLeft: false,
+      wantFsStatusRight: false,
+      fsStatusItemCount: 1,
+      wantOnlineInline: true,
+      onlineTextLen: 6,
+      wantDanmakuCount: true,
+      danmakuCountTextLen: 7,
+      wantFsCommentBtn: true,
+      fsCommentDrawerOpen: false,
+      wantTopStoryPill: false,
+      wantDanmakuCtrl: true,
+      wantVr: false,
+      wantQuality: true,
+      qualityTextLen: 7,
+      wantSpeed: true,
+      wantSubtitle: true,
+      subtitleTextLen: 4,
+      wantAspect: true,
+      aspectTextLen: 4,
+      wantCast: true,
+      isCasting: false,
+      wantQuickAudio: false,
+      wantScreenshot: true,
+      wantSleepInline: false,
+      sleepTextLen: 5
+    });
+    assert.ok(rClassic.compactTier >= 1);
+    assert.equal(rClassic.demoteOnlineToSecondRow, true, 'crowded classic bar must demote online pill to row 2');
+    assert.ok(rClassic.availableTitleWidth >= rClassic.minProtectedTitleWidth, 'classic title must stay readable');
+    assert.ok(
+      rClassic.estimatedFixedWidth + rClassic.titlePadLeft + rClassic.titlePadRight + rClassic.availableTitleWidth <= rClassic.usableWidth,
+      'classic top bar must never push More button past right screen border'
+    );
+    assert.ok(rClassic.rowSpace + rClassic.titlePadLeft >= 12);
+
+    // 3. Classic + landscape comment drawer open (477vp): previously hid title & clipped Cast/Screenshot/More off-screen!
+    const splitMetrics = resolvePlayerControlMetrics({
+      isFullscreen: true,
+      isWideFullscreenBar: false,
+      stageW: 477,
+      controlScalePct: 100,
+      controlChromeStyle: 'pill'
+    });
+    const rClassicSplit = resolvePlayerTopBarLayout({
+      stageW: 477,
+      sidePadLeft: 16,
+      sidePadRight: 16,
+      isFullscreen: true,
+      isWideFullscreenBar: false,
+      isCleanTitleBar: false,
+      showTitle: true,
+      metrics: splitMetrics,
+      hasHomeBtn: false,
+      wantFsStatusLeft: false,
+      wantFsStatusRight: false,
+      fsStatusItemCount: 1,
+      wantOnlineInline: true,
+      onlineTextLen: 6,
+      wantDanmakuCount: false,
+      danmakuCountTextLen: 6,
+      wantFsCommentBtn: true,
+      fsCommentDrawerOpen: true,
+      wantTopStoryPill: false,
+      wantDanmakuCtrl: true,
+      wantVr: false,
+      wantQuality: true,
+      qualityTextLen: 7,
+      wantSpeed: true,
+      wantSubtitle: true,
+      subtitleTextLen: 4,
+      wantAspect: false,
+      aspectTextLen: 4,
+      wantCast: true,
+      isCasting: false,
+      wantQuickAudio: false,
+      wantScreenshot: true,
+      wantSleepInline: false,
+      sleepTextLen: 5
+    });
+    assert.equal(rClassicSplit.showFsCommentBtn, true, 'active comment drawer toggle must remain visible');
+    assert.ok(rClassicSplit.availableTitleWidth >= rClassicSplit.minProtectedTitleWidth);
+    assert.ok(rClassicSplit.estimatedFixedWidth + rClassicSplit.titlePadLeft + rClassicSplit.titlePadRight <= rClassicSplit.usableWidth);
+    assert.ok(rClassicSplit.rowSpace + rClassicSplit.titlePadLeft >= 10);
+
+    // 4. 125% scaled clean mode with Home + 3-item clock + Sleep + QuickAudio + Screenshot + Comment -> never overflows
+    const bigMetrics = resolvePlayerControlMetrics({
+      isFullscreen: true,
+      isWideFullscreenBar: true,
+      stageW: 720,
+      controlScalePct: 125,
+      controlChromeStyle: 'pill'
+    });
+    const rScaled = resolvePlayerTopBarLayout({
+      stageW: 720,
+      sidePadLeft: 22,
+      sidePadRight: 22,
+      isFullscreen: true,
+      isWideFullscreenBar: true,
+      isCleanTitleBar: true,
+      showTitle: true,
+      metrics: bigMetrics,
+      hasHomeBtn: true,
+      wantFsStatusLeft: false,
+      wantFsStatusRight: true,
+      fsStatusItemCount: 3,
+      wantOnlineInline: false,
+      onlineTextLen: 6,
+      wantDanmakuCount: false,
+      danmakuCountTextLen: 6,
+      wantFsCommentBtn: true,
+      fsCommentDrawerOpen: false,
+      wantTopStoryPill: true,
+      wantDanmakuCtrl: false,
+      wantVr: false,
+      wantQuality: false,
+      qualityTextLen: 6,
+      wantSpeed: false,
+      wantSubtitle: false,
+      subtitleTextLen: 4,
+      wantAspect: false,
+      aspectTextLen: 4,
+      wantCast: false,
+      isCasting: false,
+      wantQuickAudio: true,
+      wantScreenshot: true,
+      wantSleepInline: true,
+      sleepTextLen: 5
+    });
+    assert.ok(rScaled.availableTitleWidth >= rScaled.minProtectedTitleWidth);
+    assert.ok(rScaled.estimatedFixedWidth + rScaled.titlePadLeft + rScaled.titlePadRight <= rScaled.usableWidth);
+
+    const livePads = resolveLiveTopTitlePads(6);
+    assert.equal(livePads.left, 4);
+    assert.equal(livePads.right, 2);
+  });
+
+  it('wires PlayerTopBarLayoutRules across PlayerPage, LivePlayerPage & InAppPip with stable IDs and zero Emoji (#815)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rulesSrc = read('entry/src/main/ets/feature/player/PlayerTopBarLayoutRules.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+
+    assert.equal(playerSrc.includes(".id('player_top_title_text')"), true);
+    assert.equal(playerSrc.includes('resolvePlayerTopBarLayout('), true);
+    assert.equal(playerSrc.includes('resolvePlayerTopBarHorizontalPads('), true);
+    assert.equal(playerSrc.includes('normalizePlayerTopBarTitle('), true);
+    assert.equal(playerSrc.includes('WordBreak.BREAK_ALL'), true);
+    assert.equal(playerSrc.includes('EllipsisMode.END'), true);
+
+    assert.equal(liveSrc.includes('resolvePlayerTopBarHorizontalPads('), true);
+    assert.equal(liveSrc.includes('resolveLiveTopTitlePads('), true);
+    assert.equal(liveSrc.includes('normalizePlayerTopBarTitle('), true);
+    assert.equal(pipSrc.includes('EllipsisMode.END'), true);
+    assert.equal(pipSrc.includes('WordBreak.BREAK_ALL'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerTopBarLayoutRules.ets', rulesSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['InAppPip.ets', pipSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+describe('Suite 426: Story vs Landscape Danmaku Base Font Symmetry & Independent Story Font Scale (#817)', () => {
+  it('computes orientation-invariant adaptive base font across phone, foldable, tablet and split windows', () => {
+    // Flagship phone (Mate 80 Pro Max 391x844): Story portrait (391x748) & portrait fs (391x804)
+    // must match landscape fullscreen (844x391) bit-for-bit across all user font scales
+    for (const sc of [0.65, 0.8, 0.9, 1.0, 1.05, 1.2, 1.4, 1.6]) {
+      const landFs = computeDanmakuBaseFont(844, 391, sc, true);
+      const storyPort = computeDanmakuBaseFont(391, 748, sc, true);
+      const playerPortFs = computeDanmakuBaseFont(391, 804, sc, true);
+      assert.equal(storyPort, landFs, `Story portrait must match landscape fs at scale=${sc}`);
+      assert.equal(playerPortFs, landFs, `Portrait fs must match landscape fs at scale=${sc}`);
+    }
+    // Portrait half-window (391x220) stays compact (refBase = 13)
+    assert.equal(computeDanmakuBaseFont(391, 220, 1.0, true), 13);
+    assert.equal(computeDanmakuBaseFont(391, 220, 1.05, true), 14);
+    assert.equal(computeDanmakuBaseFont(844, 391, 1.05, true), 15);
+    assert.equal(computeDanmakuBaseFont(391, 748, 1.05, true), 15);
+
+    // Narrow multi-window slit (280x600) must shrink to compact tier instead of jumping to large tier
+    assert.equal(computeDanmakuBaseFont(280, 600, 1.0, true), 13);
+
+    // Pura X wide foldable: unfolded landscape (780x480) === Story portrait (480x700), outer 1:1 (326x326)
+    assert.equal(computeDanmakuBaseFont(480, 700, 1.05, true), computeDanmakuBaseFont(780, 480, 1.05, true));
+    assert.equal(computeDanmakuBaseFont(326, 326, 1.0, true), 15);
+    assert.equal(computeDanmakuBaseFont(326, 183, 1.0, true), 13);
+
+    // Mate X unfolded (780x720 vs 720x690) & MatePad (1024x640 vs 640x930): symmetric large-screen tier (16.5)
+    assert.equal(computeDanmakuBaseFont(720, 690, 1.0, true), 17);
+    assert.equal(computeDanmakuBaseFont(780, 720, 1.0, true), 17);
+    assert.equal(computeDanmakuBaseFont(640, 930, 1.0, true), 17);
+    assert.equal(computeDanmakuBaseFont(1024, 640, 1.0, true), 17);
+    // Medium square window (560x560): shortSide>=520 && longSide<680 -> refBase=15.5
+    assert.equal(computeDanmakuBaseFont(560, 560, 1.0, true), 16);
+
+    // Adaptive off: uniform refBase=15 regardless of dimensions
+    assert.equal(computeDanmakuBaseFont(391, 220, 1.0, false), 15);
+    assert.equal(computeDanmakuBaseFont(391, 748, 1.0, false), 15);
+    assert.equal(computeDanmakuBaseFont(844, 391, 1.0, false), 15);
+    assert.equal(computeDanmakuBaseFont(1024, 640, 1.0, false), 15);
+
+    // Single-axis fallback when width not yet measured & clamp safety
+    assert.equal(computeDanmakuBaseFont(0, 220, 1.0, true), 13);
+    assert.equal(computeDanmakuBaseFont(0, 400, 1.0, true), 15);
+    assert.equal(computeDanmakuBaseFont(0, 600, 1.0, true), 16);
+    assert.equal(computeDanmakuBaseFont(391, 748, Number.NaN, true), Math.round(14.5 * 0.9));
+    assert.equal(computeDanmakuBaseFont(1024, 640, 5.0, true), Math.min(34, Math.round(16.5 * 1.6)));
+  });
+
+  it('normalizes and resolves independent Story font scale while defaulting to follow global', () => {
+    assert.equal(STORY_DANMAKU_FONT_SCALE_FOLLOW, 0);
+    assert.equal(normalizeStoryDanmakuFontScale(0), 0);
+    assert.equal(normalizeStoryDanmakuFontScale(-0.5), 0);
+    assert.equal(normalizeStoryDanmakuFontScale(Number.NaN), 0);
+    assert.equal(normalizeStoryDanmakuFontScale(0.2), 0.5);
+    assert.equal(normalizeStoryDanmakuFontScale(2.5), 1.6);
+    assert.equal(normalizeStoryDanmakuFontScale(0.854), 0.85);
+    assert.equal(normalizeDanmakuFontScale(Number.NaN), 0.9);
+    assert.equal(normalizeDanmakuFontScale(1.05), 1.05);
+
+    // Follow global (0): Story uses global scale
+    assert.equal(resolveEffectiveDanmakuFontScale(1.05, 0, true), 1.05);
+    assert.equal(resolveEffectiveDanmakuFontScale(1.05, 0, false), 1.05);
+    assert.equal(formatStoryDanmakuFontScaleSummary(1.05, 0), '跟随全局 · 105%');
+
+    // Independent Story scale (> 0): applies ONLY to Story, never to PlayerPage/Live
+    assert.equal(resolveEffectiveDanmakuFontScale(1.15, 0.8, true), 0.8);
+    assert.equal(resolveEffectiveDanmakuFontScale(1.15, 0.8, false), 1.15);
+    assert.equal(formatStoryDanmakuFontScaleSummary(1.15, 0.8), '独立 · 80%');
+
+    // DanmakuPrefsModel snapshot round-trip, equality & write-back
+    const cfg = defaultAppSettings();
+    assert.equal(cfg.storyDanmakuFontScale, 0);
+    const snapFollow = danmakuPrefsFromSettings(cfg);
+    assert.equal(danmakuEffectiveFontScale(snapFollow, true), cfg.danmakuFontScale);
+    assert.equal(danmakuEffectiveFontScale(snapFollow, false), cfg.danmakuFontScale);
+
+    cfg.storyDanmakuFontScale = 0.75;
+    const snapIndep = danmakuPrefsFromSettings(cfg);
+    assert.equal(danmakuPrefsEqual(snapFollow, snapIndep), false);
+    assert.equal(danmakuEffectiveFontScale(snapIndep, true), 0.75);
+    assert.equal(danmakuEffectiveFontScale(snapIndep, false), cfg.danmakuFontScale);
+    assert.equal(danmakuClonePrefs(snapIndep).storyFontScale, 0.75);
+
+    const written = defaultAppSettings();
+    danmakuWritePrefsToSettings(written, true, snapIndep);
+    assert.equal(written.storyDanmakuFontScale, 0.75);
+
+    // Preset apply preserves independent Story override; reset restores to 0 (follow global)
+    applyDanmakuPresetTo(written, 'minimal');
+    assert.equal(written.storyDanmakuFontScale, 0.75);
+    assert.equal(detectDanmakuPreset(written), 'minimal');
+    resetDanmakuDefaultsTo(written);
+    assert.equal(written.storyDanmakuFontScale, 0);
+  });
+
+  it('closes PrefsDomains, PrefsBackupHelper, PrefsTelemetryRules, SettingsRegistry, Story/Settings UI & zero Emoji (#817)', () => {
+    assert.equal(classifyPrefsFieldDomain('storyDanmakuFontScale'), 'danmaku');
+    const base = defaultAppSettings();
+    const diff = computeChangedPrefsDomains(base, Object.assign({}, base, { storyDanmakuFontScale: 0.8 }));
+    assert.equal(diff.danmaku, true);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.appearance, false);
+
+    const sr = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_story_danmaku_font_scale');
+    assert.ok(sr !== undefined);
+    assert.equal(sr!.route, 'settings_danmaku');
+    assert.equal(sr!.simpleId, 'danmaku');
+    assert.ok(matchSettingsSearchRank(sr!, 'Story 弹幕字号', true, true) > 0);
+    assert.ok(matchSettingsSearchRank(sr!, '竖屏字号', true, true) > 0);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const files = [
+      'entry/src/main/ets/core/danmaku/DanmakuFontScaleRules.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuPrefsModel.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuSettingsPanel.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsPresets.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets'
+    ];
+    for (const rel of files) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+    assert.equal(read('entry/src/main/ets/core/danmaku/DanmakuOverlay.ets').includes("export { computeDanmakuBaseFont } from './DanmakuFontScaleRules'"), true);
+    assert.equal(read('entry/src/main/ets/feature/story/StoryPage.ets').includes('fontScale: danmakuEffectiveFontScale(this.dmPrefs, true)'), true);
+    assert.equal(read('entry/src/main/ets/core/danmaku/DanmakuSettingsPanel.ets').includes(".id('story_dm_panel_font_slider')"), true);
+    assert.equal(read('entry/src/main/ets/core/danmaku/DanmakuSettingsPanel.ets').includes(".id('story_dm_panel_font_follow_btn')"), true);
+    assert.equal(read('entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets').includes(".id('settings_story_danmaku_font_scale_slider')"), true);
+    assert.equal(read('entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets').includes(".id('settings_story_danmaku_font_scale_follow_btn')"), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets').includes("'storyDanmakuFontScale'"), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets').includes("'storyDanmakuFontScale'"), true);
+  });
+});
+
+
+describe('Suite 427: Comment Keyword Click-to-Search Official Parity (#819)', () => {
+  it('extracts REST and gRPC word_search metadata with match_once/icon_position while preserving goods filtering and global link isolation', () => {
+    const restMeta = extractCommentJumpMeta({
+      message: '希望多一点像《成仙》跟赛博英雄传之类的作品，C++ 也很强',
+      jump_url: {
+        '《成仙》': {
+          title: '《成仙》',
+          prefix_icon: 'https://i0.hdslb.com/bfs/reply/9f3ad0659e84c96a711b88dd33f4bc2e945045e0.png',
+          app_url_schema: 'bilibili://search?from=appcommentline_search&direct_return=true&keyword=%E3%80%8A%E6%88%90%E4%BB%99%E3%80%8B&seid=123',
+          pc_url: '//search.bilibili.com/all?from_source=webcommentline_search&keyword=%E3%80%8A%E6%88%90%E4%BB%99%E3%80%8B',
+          extra: { is_word_search: true, goods_cm_control: 0 },
+          underline: false,
+          match_once: true,
+          icon_position: 1
+        },
+        '赛博英雄传': {
+          title: '赛博英雄传',
+          app_url_schema: '',
+          pc_url: '',
+          extra: { is_word_search: true }
+        },
+        'C++': {
+          title: 'C++',
+          pc_url: '//search.bilibili.com/all?keyword=C%2B%2B',
+          extra: { is_word_search: true },
+          match_once: false
+        }
+      }
+    });
+    assert.equal(restMeta.isGoods, false);
+    assert.equal(restMeta.jumpLinks.length, 3);
+    const chengxian = restMeta.jumpLinks.find((l) => l.key === '《成仙》');
+    assert.ok(chengxian !== undefined);
+    assert.equal(chengxian!.kind, 'word_search');
+    assert.equal(chengxian!.searchKeyword, '《成仙》');
+    assert.equal(chengxian!.matchOnce, true);
+    assert.equal(chengxian!.iconPosition, 1);
+    assert.equal(chengxian!.url, buildWordSearchSchemeUrl('《成仙》'));
+
+    const cyber = restMeta.jumpLinks.find((l) => l.key === '赛博英雄传');
+    assert.ok(cyber !== undefined);
+    assert.equal(cyber!.searchKeyword, '赛博英雄传');
+    assert.equal(cyber!.matchOnce, true, 'omitted match_once defaults to true for word_search');
+    assert.equal(cyber!.iconPosition, 1, 'omitted icon_position defaults to suffix (1)');
+
+    const cpp = restMeta.jumpLinks.find((l) => l.key === 'C++');
+    assert.ok(cpp !== undefined);
+    assert.equal(cpp!.searchKeyword, 'C++');
+    assert.equal(cpp!.matchOnce, false);
+
+    // Goods entry must still be blocked even if search-like fields exist
+    const goodsMeta = extractCommentJumpMeta({
+      message: '限时优惠商品',
+      jump_url: {
+        '限时优惠': {
+          title: '限时优惠',
+          pc_url: 'https://mall.bilibili.com/detail/123',
+          extra: { goods_item_id: 9988, is_word_search: true }
+        }
+      }
+    });
+    assert.equal(goodsMeta.isGoods, true);
+    assert.equal(goodsMeta.jumpLinks.length, 0);
+
+    // word_search keywords must never leak into GLOBAL_LINK_REGISTRY
+    const unrelatedSegs = tokenizeRichText('路人提到《成仙》但服务端未下发搜索词', [], true, false, 0, true);
+    assert.equal(unrelatedSegs.length, 1);
+    assert.equal(unrelatedSegs[0].segKind, 'text');
+
+    // URL keyword extractor handles bilibili://search, //search.bilibili.com, + spaces, C++, word/q params
+    assert.equal(isBiliWordSearchUrl('bilibili://search?keyword=test'), true);
+    assert.equal(isBiliWordSearchUrl('//search.bilibili.com/all?keyword=test'), true);
+    assert.equal(isBiliWordSearchUrl('https://www.bilibili.com/video/BV1xx411c7mD'), false);
+    assert.equal(extractWordSearchKeywordFromUrl('bilibili://search?from=app&keyword=hello+world', 'hello world'), 'hello world');
+    assert.equal(extractWordSearchKeywordFromUrl('https://search.bilibili.com/all?word=%E5%BF%83%E6%80%80%E9%98%B3%E5%85%89'), '心怀阳光');
+    assert.equal(extractWordSearchKeywordFromUrl('https://search.bilibili.com/all?q=C%2B%2B', 'C++'), 'C++');
+
+    // planLinkOpen routes word_search & bilibili://search directly to in-app SearchPage
+    const wsPlan = planLinkOpen(chengxian!.url, 'word_search');
+    assert.equal(wsPlan.mode, 'word_search');
+    assert.equal(wsPlan.searchKeyword, '《成仙》');
+    const schemePlan = planLinkOpen('bilibili://search?from=appcommentline_search&keyword=%E9%98%B4%E6%9A%97%E5%93%A5%E5%B8%83%E6%9E%97');
+    assert.equal(schemePlan.mode, 'word_search');
+    assert.equal(schemePlan.searchKeyword, '阴暗哥布林');
+    const emptyWsPlan = planLinkOpen('bilibili://search?from=app', 'word_search');
+    assert.equal(emptyWsPlan.mode, 'unsupported');
+
+    // gRPC protobuf decode of Url.match_once (field 12), icon_position (field 14), extra.is_word_search (field 10 -> 4)
+    const extraBytes: number[] = [];
+    appendIntField(extraBytes, 4, 1); // is_word_search = true
+    const urlValBytes: number[] = [];
+    appendStringField(urlValBytes, 1, '阴暗哥布林');
+    appendStringField(urlValBytes, 3, 'https://i0.hdslb.com/bfs/reply/icon.png');
+    appendStringField(urlValBytes, 4, 'bilibili://search?keyword=%E9%98%B4%E6%9A%97%E5%93%A5%E5%B8%83%E6%9E%97');
+    appendBytesField(urlValBytes, 10, new Uint8Array(extraBytes));
+    appendIntField(urlValBytes, 12, 1); // match_once = true
+    appendStringField(urlValBytes, 13, '//search.bilibili.com/all?keyword=%E9%98%B4%E6%9A%97%E5%93%A5%E5%B8%83%E6%9E%97');
+    appendIntField(urlValBytes, 14, 1); // icon_position = 1 (suffix)
+    const urlMapEntryBytes: number[] = [];
+    appendStringField(urlMapEntryBytes, 1, '阴暗哥布林');
+    appendBytesField(urlMapEntryBytes, 2, new Uint8Array(urlValBytes));
+    const contentBytes: number[] = [];
+    appendStringField(contentBytes, 1, '遍地阴暗哥布林');
+    appendBytesField(contentBytes, 5, new Uint8Array(urlMapEntryBytes));
+    const replyBytes: number[] = [];
+    appendVarintField(replyBytes, 2, 10001n); // rpid
+    appendBytesField(replyBytes, 12, new Uint8Array(contentBytes));
+    const mainBytes: number[] = [];
+    appendBytesField(mainBytes, 2, new Uint8Array(replyBytes));
+    const decoded = decodeMainListReply(new Uint8Array(mainBytes));
+    assert.equal(decoded.replies.length, 1);
+    assert.equal(decoded.replies[0].urls.length, 1);
+    assert.equal(decoded.replies[0].urls[0].key, '阴暗哥布林');
+    assert.equal(decoded.replies[0].urls[0].isWordSearch, true);
+    assert.equal(decoded.replies[0].urls[0].matchOnce, true);
+    assert.equal(decoded.replies[0].urls[0].iconPosition, 1);
+  });
+
+  it('tokenizes word_search with suffix magnifying icon, cross-emote matchOnce, mention/URL overlap precedence, and live toggle cache isolation', () => {
+    clearRichTextTokenCacheForTests();
+    const wsLink = {
+      key: '心怀阳光',
+      title: '心怀阳光',
+      url: buildWordSearchSchemeUrl('心怀阳光'),
+      kind: 'word_search',
+      searchKeyword: '心怀阳光',
+      matchOnce: true,
+      iconPosition: 1
+    };
+
+    // 1. Official suffix order: link_text (exact text, no thin space) followed immediately by link_icon
+    const segs = tokenizeRichText('绝对心怀阳光不像现在', [wsLink], true, false, 0, true);
+    assert.equal(segs.length, 4);
+    assert.equal(segs[0].segKind, 'text');
+    assert.equal(segs[0].text, '绝对');
+    assert.equal(segs[1].segKind, 'link_text');
+    assert.equal(segs[1].text, '心怀阳光');
+    assert.equal(segs[1].linkKind, 'word_search');
+    assert.equal(segs[1].searchKeyword, '心怀阳光');
+    assert.equal(segs[2].segKind, 'link_icon');
+    assert.equal(segs[2].linkKind, 'word_search');
+    assert.equal(segs[3].segKind, 'text');
+    assert.equal(segs[3].text, '不像现在');
+
+    // 2. matchOnce: true highlights only first occurrence even across repeated mentions
+    const repeatSegs = tokenizeRichText('心怀阳光的人永远心怀阳光', [wsLink], true, false, 0, true);
+    const wsTextSegs = repeatSegs.filter((s) => s.segKind === 'link_text' && s.linkKind === 'word_search');
+    const wsIconSegs = repeatSegs.filter((s) => s.segKind === 'link_icon' && s.linkKind === 'word_search');
+    assert.equal(wsTextSegs.length, 1);
+    assert.equal(wsIconSegs.length, 1);
+    assert.equal(repeatSegs[repeatSegs.length - 1].text, '的人永远心怀阳光');
+
+    // 3. @mention overlap takes priority and does NOT burn matchOnce for later standalone keyword
+    const mentionLink = buildMentionJumpLink('心怀阳光', 123456)!;
+    const mixedSegs = tokenizeRichText('回复 @心怀阳光 :真的心怀阳光，再次心怀阳光', [mentionLink, wsLink], true, false, 0, true);
+    const mentionHits = mixedSegs.filter((s) => s.segKind === 'mention_text');
+    const wsHits = mixedSegs.filter((s) => s.segKind === 'link_text' && s.linkKind === 'word_search');
+    assert.equal(mentionHits.length, 1);
+    assert.equal(mentionHits[0].text, '@心怀阳光');
+    assert.equal(wsHits.length, 1, 'standalone occurrence after @mention still highlights once');
+    assert.equal(wsHits[0].text, '心怀阳光');
+
+    // 4. Overlapping longer keyword beats shorter keyword
+    const longWs = {
+      key: '崩坏星穹铁道',
+      title: '崩坏星穹铁道',
+      url: buildWordSearchSchemeUrl('崩坏星穹铁道'),
+      kind: 'word_search',
+      searchKeyword: '崩坏星穹铁道',
+      matchOnce: true,
+      iconPosition: 1
+    };
+    const shortWs = {
+      key: '星穹铁道',
+      title: '星穹铁道',
+      url: buildWordSearchSchemeUrl('星穹铁道'),
+      kind: 'word_search',
+      searchKeyword: '星穹铁道',
+      matchOnce: true,
+      iconPosition: 1
+    };
+    const overlapSegs = tokenizeRichText('在玩崩坏星穹铁道呢', [shortWs, longWs], true, false, 0, true);
+    const overlapHits = overlapSegs.filter((s) => s.segKind === 'link_text' && s.linkKind === 'word_search');
+    assert.equal(overlapHits.length, 1);
+    assert.equal(overlapHits[0].text, '崩坏星穹铁道');
+
+    // 5. Live toggle OFF immediately reverts to pure plain text & isolates LRU cache
+    const cachedOn = tokenizeRichTextCached('绝对心怀阳光', [wsLink], true, false, 0, 1, true);
+    const cachedOff = tokenizeRichTextCached('绝对心怀阳光', [wsLink], true, false, 0, 1, false);
+    assert.equal(cachedOn.some((s) => s.linkKind === 'word_search'), true);
+    assert.equal(cachedOff.length, 1);
+    assert.equal(cachedOff[0].segKind, 'text');
+    assert.equal(cachedOff[0].text, '绝对心怀阳光');
+    assert.notEqual(cachedOn, cachedOff);
+
+    // 6. Prefix iconPosition=0 emits icon before text
+    const prefixWs = { ...wsLink, iconPosition: 0 };
+    const prefixSegs = tokenizeRichText('心怀阳光', [prefixWs], true, false, 0, true);
+    assert.equal(prefixSegs.length, 2);
+    assert.equal(prefixSegs[0].segKind, 'link_icon');
+    assert.equal(prefixSegs[1].segKind, 'link_text');
+
+    // 7. Logged-in Web fallback enrichment merges word_search strictly by rpid, skips goods & preserves existing likes/mentions
+    const mkCmt = (rpid: string, content: string, isGoods: boolean, jumpLinks?: any[]): any => ({
+      rpid, oid: '1', type: 1, mid: 100, uname: 'u', avatar: '', level: 5, content,
+      likeCount: 10, replyCount: 0, isLiked: true, ctime: 1, location: '', isTop: false,
+      isUpOwner: false, subReplies: [], isGoods, jumpLinks
+    });
+    const webNormal = mkCmt('r1', '绝对心怀阳光不像现在', false, [mentionLink]);
+    const webGoods = mkCmt('r2', '爱回收严选好物', true, undefined);
+    const donorNormal = mkCmt('r1', '绝对心怀阳光不像现在', false, [wsLink]);
+    const donorGoods = mkCmt('r2', '爱回收严选好物', false, [{
+      key: '爱回收严选', title: '爱回收严选', url: buildWordSearchSchemeUrl('爱回收严选'),
+      kind: 'word_search', searchKeyword: '爱回收严选', matchOnce: true, iconPosition: 1
+    }]);
+    assert.equal(shouldEnrichWordSearchViaGrpc(true, 'wbi_cursor', true, [webNormal, webGoods]), true);
+    assert.equal(shouldEnrichWordSearchViaGrpc(true, 'wbi_cursor', false, [webNormal]), false);
+    assert.equal(shouldEnrichWordSearchViaGrpc(false, 'grpc_main', true, [webNormal]), false);
+    assert.equal(shouldEnrichWordSearchViaGrpc(true, 'grpc_main', true, [webNormal]), false);
+    // Real-world Bilibili Web quirk: pinned upper.top may carry 1 cached word_search while all normal replies carry 0
+    const webPinnedWithWs = mkCmt('9000', '置顶 爱回收严选', false, [{
+      key: '爱回收严选', title: '爱回收严选', url: 'bilibili://search?keyword=%E7%88%B1%E5%9B%9E%E6%94%B6%E4%B8%A5%E9%80%89',
+      kind: 'word_search', searchKeyword: '爱回收严选', matchOnce: true, iconPosition: 1
+    }]);
+    webPinnedWithWs.isTop = true;
+    assert.equal(
+      shouldEnrichWordSearchViaGrpc(true, 'wbi_cursor', true, [webPinnedWithWs, webNormal]),
+      true,
+      'pinned top comment carrying word_search must not block enrichment of stripped normal replies'
+    );
+    assert.equal(
+      shouldEnrichWordSearchViaGrpc(true, 'wbi_cursor', true, [webPinnedWithWs]),
+      false,
+      'page containing only a pinned comment that already has word_search does not need enrichment'
+    );
+    const mergedCount = mergeWordSearchLinksByRpid([webNormal, webGoods], [donorNormal, donorGoods]);
+    assert.equal(mergedCount, 1, 'must merge non-goods match and skip isGoods comment');
+    assert.equal(webNormal.isLiked, true, 'must preserve logged-in like state');
+    assert.equal(webNormal.jumpLinks.length, 2, 'must preserve existing mention and append word_search');
+    assert.equal(webGoods.jumpLinks, undefined, 'goods comment must stay un-enriched');
+    assert.equal(countWordSearchJumpLinks([webNormal, webGoods]), 1);
+    assert.equal(countWordSearchJumpLinks([webPinnedWithWs, webNormal], true), 1);
+    assert.equal(shouldEnrichWordSearchViaGrpc(true, 'wbi_cursor', true, [webPinnedWithWs, webNormal]), false, 'no extra enrichment once normal replies already carry word_search');
+  });
+
+  it('wires commentWordSearch full-chain settings, navigator search push, fullscreen exit & zero Emoji across modified files (#819)', () => {
+    assert.equal(COMMENT_WORD_SEARCH_DEFAULT, true);
+    assert.equal(defaultAppSettings().commentWordSearch, true);
+    assert.equal(commentWordSearchSubtitle(true).includes('搜索'), true);
+    assert.equal(commentWordSearchSubtitle(false).includes('普通文字'), true);
+    assert.equal(commentWordSearchToastFeedback(true).includes('开启'), true);
+    assert.equal(commentWordSearchToastFeedback(false).includes('关闭'), true);
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('commentWordSearch'), true);
+
+    const srItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_comment_word_search');
+    assert.ok(srItem !== undefined);
+    assert.equal(srItem!.route, 'settings_dyn_comment');
+    assert.ok(matchSettingsSearchRank(srItem!, '关键词搜索', true, true) > 0);
+    assert.ok(matchSettingsSearchRank(srItem!, '蓝字', true, true) > 0);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const prefsStoreSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    assert.equal(prefsStoreSrc.includes("from '../comment/CommentWordSearchPolicy'"), true);
+    assert.equal(prefsStoreSrc.includes('CommentLinkHelper'), false, 'PrefsStore must never import CommentLinkHelper (circular TDZ via BiliHttp)');
+    const wsPolicySrc = read('entry/src/main/ets/core/comment/CommentWordSearchPolicy.ets');
+    assert.equal(wsPolicySrc.includes('import '), false, 'CommentWordSearchPolicy must remain zero-import pure policy');
+    assert.equal(read('entry/src/main/ets/common/StorageKeys.ets').includes("COMMENT_WORD_SEARCH: string = 'commentWordSearch'"), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsDomains.ets').includes("'commentWordSearch'"), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets').includes("'commentWordSearch'"), true);
+    assert.equal(read('entry/src/main/ets/common/RichEmoteText.ets').includes("sys.symbol.magnifyingglass"), true);
+    assert.equal(read('entry/src/main/ets/common/RichEmoteText.ets').includes('StorageKeys.COMMENT_WORD_SEARCH'), true);
+    assert.equal(read('entry/src/main/ets/common/FoldableCommentText.ets').includes('StorageKeys.COMMENT_WORD_SEARCH'), true);
+    assert.equal(read('entry/src/main/ets/common/RichTextOverflowMeasure.ets').includes("seg.linkKind === 'word_search'"), true);
+    assert.equal(read('entry/src/main/ets/common/BiliLinkNavigator.ets').includes("initialPlan.mode === 'word_search'"), true);
+    assert.equal(read('entry/src/main/ets/common/BiliLinkNavigator.ets').includes("HeroTransition.clearPendingSearchSource()"), true);
+    assert.equal(read('entry/src/main/ets/common/BiliLinkNavigator.ets').includes("opts.stack.pushPathByName('search', searchParam)"), true);
+    assert.equal(read('entry/src/main/ets/feature/player/PlayerPage.ets').includes("link.kind === 'word_search'"), true);
+    assert.equal(read('entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets').includes(".id('settings_comment_word_search_toggle')"), true);
+    assert.equal(read('entry/src/main/ets/core/api/BiliCommentApi.ets').includes('shouldEnrichWordSearchViaGrpc('), true);
+    assert.equal(read('entry/src/main/ets/core/api/BiliCommentApi.ets').includes('mergeWordSearchLinksByRpid('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of [
+      'entry/src/main/ets/core/comment/CommentWordSearchPolicy.ets',
+      'entry/src/main/ets/common/Types.ets',
+      'entry/src/main/ets/common/CommentLinkHelper.ets',
+      'entry/src/main/ets/common/BiliLinkNavigator.ets',
+      'entry/src/main/ets/common/RichEmoteText.ets',
+      'entry/src/main/ets/common/RichTextOverflowMeasure.ets',
+      'entry/src/main/ets/common/FoldableCommentText.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/core/api/BiliReplyGrpcCodec.ets',
+      'entry/src/main/ets/core/api/BiliCommentApi.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsNewBadgeCatalog.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'
+    ]) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite: Suite 428: Seek Thumbnail Follow-Bar Preview, 5s Step & Cancel Fade-Out (#820)
+// ============================================================================
+describe('Suite 428: Seek Thumbnail Follow-Bar Preview, 5s Step & Cancel Fade-Out (#820)', () => {
+  it('normalizes seek preview style & slide seek step settings and preserves defaults', () => {
+    assert.equal(SEEK_PREVIEW_STYLE_DEFAULT, SEEK_PREVIEW_STYLE_FOLLOW_BAR);
+    assert.equal(SLIDE_SEEK_STEP_SEC_DEFAULT, 1);
+    assert.equal(normalizeSeekPreviewStyle(undefined), SEEK_PREVIEW_STYLE_FOLLOW_BAR);
+    assert.equal(normalizeSeekPreviewStyle('unknown'), SEEK_PREVIEW_STYLE_FOLLOW_BAR);
+    assert.equal(normalizeSeekPreviewStyle('center'), SEEK_PREVIEW_STYLE_CENTER);
+    assert.equal(normalizeSeekPreviewStyle('follow_bar'), SEEK_PREVIEW_STYLE_FOLLOW_BAR);
+
+    assert.equal(normalizeSlideSeekStepSec(undefined), 1);
+    assert.equal(normalizeSlideSeekStepSec(NaN), 1);
+    assert.equal(normalizeSlideSeekStepSec(3), 1);
+    assert.equal(normalizeSlideSeekStepSec(5), 5);
+    assert.equal(normalizeSlideSeekStepSec(10), 10);
+
+    assert.equal(seekPreviewStyleShortLabel('follow_bar'), '进度条上方跟手');
+    assert.equal(seekPreviewStyleShortLabel('center'), '画面居中（经典）');
+    assert.equal(seekPreviewStyleOptionLabel('follow_bar').includes('进度条上方'), true);
+    assert.equal(seekPreviewStyleOptionDesc('center').includes('上滑取消淡出'), true);
+    assert.equal(seekPreviewStyleToastText('follow_bar').includes('跟手缩略图'), true);
+
+    assert.equal(slideSeekStepShortLabel(1), '1 秒（连续）');
+    assert.equal(slideSeekStepShortLabel(5), '5 秒步进');
+    assert.equal(slideSeekStepShortLabel(10), '10 秒步进');
+    assert.equal(slideSeekStepOptionLabel(5).includes('5 秒'), true);
+    assert.equal(slideSeekStepOptionDesc(5).includes('5 秒'), true);
+    assert.equal(slideSeekStepToastText(5).includes('5 秒'), true);
+
+    const def = defaultAppSettings();
+    assert.equal(def.seekPreviewStyle, 'follow_bar');
+    assert.equal(def.slideSeekStepSec, 1);
+    assert.equal(classifyPrefsFieldDomain('seekPreviewStyle'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('slideSeekStepSec'), 'playback');
+  });
+
+  it('quantizes horizontal slide seek in 5s / 10s steps symmetrically with boundary clamp and short-video fallback', () => {
+    // 1s continuous
+    const cont = playerApplySlideSeekStepMs(42300, 2400, 180000, 1);
+    assert.equal(cont.targetMs, 44700);
+    assert.equal(cont.appliedDeltaMs, 2400);
+    assert.equal(cont.effectiveStepSec, 1);
+
+    // 5s step symmetric around startMs
+    const dead = playerApplySlideSeekStepMs(42300, 1800, 180000, 5);
+    assert.equal(dead.targetMs, 42300);
+    assert.equal(dead.appliedDeltaMs, 0);
+    assert.equal(dead.effectiveStepSec, 5);
+
+    const fwd1 = playerApplySlideSeekStepMs(42300, 2600, 180000, 5);
+    assert.equal(fwd1.targetMs, 47300);
+    assert.equal(fwd1.appliedDeltaMs, 5000);
+    assert.equal(formatSeekDeltaBadgeText(fwd1.appliedDeltaMs), '+5s');
+
+    const fwd2 = playerApplySlideSeekStepMs(42300, 8100, 180000, 5);
+    assert.equal(fwd2.targetMs, 52300);
+    assert.equal(fwd2.appliedDeltaMs, 10000);
+    assert.equal(formatSeekDeltaBadgeText(fwd2.appliedDeltaMs), '+10s');
+
+    const bwd1 = playerApplySlideSeekStepMs(42300, -2600, 180000, 5);
+    assert.equal(bwd1.targetMs, 37300);
+    assert.equal(bwd1.appliedDeltaMs, -5000);
+    assert.equal(formatSeekDeltaBadgeText(bwd1.appliedDeltaMs), '-5s');
+
+    // Exact 0 and durationMs reachability
+    const toStart = playerApplySlideSeekStepMs(3000, -3200, 180000, 5);
+    assert.equal(toStart.targetMs, 0);
+    const toEnd = playerApplySlideSeekStepMs(177500, 2800, 180000, 5);
+    assert.equal(toEnd.targetMs, 180000);
+
+    // Ultra-short clip (<= stepMs) auto-falls back to 1s continuous
+    const ultraShort = playerApplySlideSeekStepMs(1000, 1600, 4000, 5);
+    assert.equal(ultraShort.effectiveStepSec, 1);
+    assert.equal(ultraShort.targetMs, 2600);
+
+    // 10s step
+    const step10 = playerApplySlideSeekStepMs(60000, 14000, 600000, 10);
+    assert.equal(step10.targetMs, 70000);
+    assert.equal(formatSeekDeltaBadgeText(step10.appliedDeltaMs), '+10s');
+    assert.equal(formatSeekDeltaBadgeText(0), '');
+  });
+
+  it('applies hysteresis for upward-slide cancel detection and fades out cleanly on HUD model', async () => {
+    assert.equal(evalSeekCancelArmed(-SEEK_CANCEL_ARM_VP + 1, false, true), false);
+    assert.equal(evalSeekCancelArmed(-SEEK_CANCEL_ARM_VP, false, true), true);
+    // Hysteresis holds cancel armed until pulling back past -SEEK_CANCEL_RELEASE_VP
+    assert.equal(evalSeekCancelArmed(-SEEK_CANCEL_RELEASE_VP, true, true), true);
+    assert.equal(evalSeekCancelArmed(-SEEK_CANCEL_RELEASE_VP + 1, true, true), false);
+    assert.equal(evalSeekCancelArmed(-100, false, false), false);
+
+    const hud = new PlayerGestureHudModel();
+    hud.seekCancelArmed = true;
+    hud.triggerSeekCancelFadeOut('已取消跳转', 15, 45);
+    assert.equal(hud.seekCancelArmed, false);
+    assert.equal(hud.seekCancelFading, true);
+    assert.equal(hud.seekCancelFadeOpacity, 1.0);
+    assert.equal(hud.seekCancelFadeText, '已取消跳转');
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(hud.seekCancelFadeOpacity, 0.0, 'opacity drops to 0 for fade-out transition');
+
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    assert.equal(hud.seekCancelFading, false, 'fade-out finishes and unmounts overlay');
+    assert.equal(hud.seekCancelFadeOpacity, 1.0);
+
+    // Immediate cancellation on new drag / resetTransientOverlays
+    hud.triggerSeekCancelFadeOut('已取消跳转', 200, 500);
+    assert.equal(hud.seekCancelFading, true);
+    hud.resetTransientOverlays();
+    assert.equal(hud.seekCancelFading, false);
+    assert.equal(hud.seekCancelArmed, false);
+    hud.disposeTimers();
+  });
+
+  it('clamps follow-bar thumbnail & timecode-only placement safely across phone, foldable, fullscreen & Story', () => {
+    // Portrait half-screen 390x220
+    const boxHalf = computeSeekPreviewShotBox(390, 220, false, 160, 90);
+    assert.ok(boxHalf.width <= 128 && boxHalf.height <= 74);
+
+    // Ultra-short split stage 360x160 shrinks cleanly
+    const boxShort = computeSeekPreviewShotBox(360, 160, false, 160, 90);
+    assert.ok(boxShort.height <= 56);
+
+    const trackHalf = computePlayerSeekPreviewTrack({
+      stageW: 390, controlsVisible: true, hideProgressBar: false,
+      useTwoRowBottomBar: false, fsBottomRowOrder: 'progress_top',
+      isFullscreen: false, isPortraitFullscreen: false, portraitFsProgressPos: 'bottom',
+      bottomInset: 20, leftPadVp: 12, rightPadVp: 12, bottomPadVp: 8,
+      sliderRowHeight: 28, row2Height: 36, bottomColumnSpace: 4,
+      hasChapters: false, chapterHostHeight: 0, chapterBottomGap: 0,
+      hasHighEnergy: false, highEnergyWaveHeight: 0,
+      classicLeftChromeVp: 36, classicRightChromeVp: 36, timeTextWidthVp: 44
+    });
+    assert.ok(trackHalf.trackLeftVp > 60 && trackHalf.trackRightVp < 330);
+
+    // Edge clamping at ratio = 0 and ratio = 1
+    const leftEdge = computeSeekPreviewPlacement({
+      stageW: 390, stageH: 220, progressRatio: 0, hasThumbnail: true, isCancelState: false,
+      shotBoxW: boxHalf.width, shotBoxH: boxHalf.height, hasDeltaBadge: true, hasExtraBadge: false,
+      hasCancelHint: true, trackLeftVp: trackHalf.trackLeftVp, trackRightVp: trackHalf.trackRightVp,
+      anchorBottomVp: trackHalf.anchorBottomVp, topSafeVp: 8
+    });
+    assert.ok(leftEdge.leftX >= 10 && leftEdge.leftX + leftEdge.cardW <= 380);
+    assert.ok(leftEdge.bottomOffsetVp + leftEdge.cardH <= 220 - 8);
+
+    const rightEdge = computeSeekPreviewPlacement({
+      stageW: 390, stageH: 220, progressRatio: 1, hasThumbnail: false, isCancelState: false,
+      shotBoxW: 0, shotBoxH: 0, hasDeltaBadge: false, hasExtraBadge: false,
+      hasCancelHint: true, trackLeftVp: 16, trackRightVp: 376,
+      anchorBottomVp: trackHalf.anchorBottomVp, topSafeVp: 8
+    });
+    assert.ok(rightEdge.leftX >= 10 && rightEdge.leftX + rightEdge.cardW <= 380);
+    assert.ok(rightEdge.pointerOffsetX > rightEdge.cardW * 0.5);
+
+    // Foldable Pura X Max Story 460x672
+    const storyTrack = computeStorySeekPreviewTrack({
+      stageW: 460, bottomInset: 24, compactViewport: false, ultraShortViewport: false,
+      botRowHeight: 38, sendDmWidthVp: 74, timeTextWidthVp: 42,
+      pureImmersive: false, hideProgressBar: false
+    });
+    const storyCenter = computeSeekPreviewPlacement({
+      stageW: 460, stageH: 672, progressRatio: 0.5, hasThumbnail: true, isCancelState: false,
+      shotBoxW: 160, shotBoxH: 90, hasDeltaBadge: true, hasExtraBadge: false,
+      hasCancelHint: true, trackLeftVp: storyTrack.trackLeftVp, trackRightVp: storyTrack.trackRightVp,
+      anchorBottomVp: storyTrack.anchorBottomVp, topSafeVp: 72
+    });
+    assert.ok(storyCenter.leftX >= 10 && storyCenter.leftX + storyCenter.cardW <= 450);
+    assert.ok(storyCenter.bottomOffsetVp >= 60);
+  });
+
+  it('verifies settings registry, new badges, wiring & zero Emoji across PlayerPage, StoryPage & overlays (#820)', () => {
+    const srPreview = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_seek_preview_style');
+    const srStep = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_slide_seek_step');
+    assert.ok(srPreview !== undefined && srStep !== undefined);
+    assert.ok(matchSettingsSearchRank(srPreview!, '缩略图预览', true, true) > 0);
+    assert.ok(matchSettingsSearchRank(srStep!, '5秒步进', true, true) > 0);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of [
+      'entry/src/main/ets/feature/player/PlayerSeekPreviewRules.ets',
+      'entry/src/main/ets/feature/player/PlayerSeekPreviewOverlay.ets',
+      'entry/src/main/ets/feature/story/StoryVideoShotController.ets',
+      'entry/src/main/ets/feature/player/PlayerGestureEngine.ets',
+      'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets',
+      'entry/src/main/ets/feature/story/StoryGestureOverlay.ets',
+      'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'
+    ]) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+
+    const previewOverlaySrc = read('entry/src/main/ets/feature/player/PlayerSeekPreviewOverlay.ets');
+    assert.equal(previewOverlaySrc.includes('HitTestMode.None'), true);
+    assert.equal(previewOverlaySrc.includes('WithTheme({ colorMode: ThemeColorMode.DARK })'), true);
+    assert.equal(previewOverlaySrc.includes("this.idPrefix + '_seek_preview_card'"), true);
+    assert.equal(previewOverlaySrc.includes("this.idPrefix + '_seek_preview_thumb'"), true);
+    assert.equal(previewOverlaySrc.includes("this.idPrefix + '_seek_preview_cancel'"), true);
+
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    assert.equal(playerSrc.includes('playerApplySlideSeekStepMs('), true);
+    assert.equal(playerSrc.includes('evalSeekCancelArmed('), true);
+    assert.equal(playerSrc.includes('this.gestureHud.triggerSeekCancelFadeOut()'), true);
+
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    assert.equal(storySrc.includes('StoryVideoShotController'), true);
+    assert.equal(storySrc.includes('playerApplySlideSeekStepMs('), true);
+    assert.equal(storySrc.includes('this.gestureHud.triggerSeekCancelFadeOut()'), true);
+
+    const gesturePageSrc = read('entry/src/main/ets/feature/settings/SettingsGesturePage.ets');
+    assert.equal(gesturePageSrc.includes(".id('settings_gesture_seek_preview_style')"), true);
+    assert.equal(gesturePageSrc.includes(".id('settings_gesture_slide_seek_step')"), true);
+  });
+});
+
+// ============================================================================
+// Suite 429: Cross-Issue Synthesis & Sibling Reconciliation (#815 / #817 / #819 / #820)
+// ============================================================================
+describe('Suite 429: Cross-Issue Synthesis & Sibling Reconciliation (#815 / #817 / #819 / #820)', () => {
+  it('reconciles #815 top bar, #819 keyword links and #820 seek preview inside the shared PlayerPage / StoryPage stage', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+    const gestureOverlaySrc = read('entry/src/main/ets/feature/player/PlayerGestureOverlay.ets');
+
+    assert.equal(playerSrc.includes(".id('player_top_title_text')"), true);
+    assert.equal(playerSrc.includes('this.ctrlTopBarSidePads().left'), true);
+    assert.equal(gestureOverlaySrc.includes('PlayerSeekPreviewOverlay({'), true);
+    assert.equal(playerSrc.includes('seekPreviewStyle: this.playbackRev >= 0'), true);
+    assert.equal(playerSrc.includes('playerApplySlideSeekStepMs('), true);
+    assert.equal(playerSrc.includes('this.gestureHud.triggerSeekCancelFadeOut()'), true);
+    assert.equal(playerSrc.includes('searchKeyword: link.searchKeyword'), true);
+    assert.equal(playerSrc.includes("link.kind === 'word_search'"), true);
+    assert.equal(playerSrc.includes("overlayId: 'player_sponsor_skip_fade_veil'"), true);
+
+    assert.equal(liveSrc.includes('resolvePlayerTopBarHorizontalPads('), true);
+    assert.equal(liveSrc.includes('titleBtnRightReserveVp'), true);
+    assert.equal(pipSrc.includes('EllipsisMode.END'), true);
+    assert.equal(pipSrc.includes('WordBreak.BREAK_ALL'), true);
+    assert.equal(storySrc.includes('StoryVideoShotController'), true);
+    assert.equal(storySrc.includes('this.shotCtrl.preloadForActive('), true);
+    assert.equal(storySrc.includes('this.handleStoryProgressSliderTouch(ev)'), true);
+    assert.equal(storySrc.includes('playerApplySlideSeekStepMs('), true);
+    assert.equal(storySrc.includes('danmakuEffectiveFontScale(this.dmPrefs, true)'), true);
+    assert.equal(storySrc.includes("overlayId: 'story_sponsor_skip_fade_veil'"), true);
+  });
+
+  it('keeps #817 / #819 / #820 preference storage, reset, domains, telemetry, search registry and backup keys coherent', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.storyDanmakuFontScale, STORY_DANMAKU_FONT_SCALE_FOLLOW);
+    assert.equal(def.commentWordSearch, true);
+    assert.equal(def.seekPreviewStyle, SEEK_PREVIEW_STYLE_FOLLOW_BAR);
+    assert.equal(def.slideSeekStepSec, 1);
+
+    assert.equal(classifyPrefsFieldDomain('storyDanmakuFontScale'), 'danmaku');
+    assert.equal(classifyPrefsFieldDomain('commentWordSearch'), 'filter');
+    assert.equal(classifyPrefsFieldDomain('seekPreviewStyle'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('slideSeekStepSec'), 'playback');
+
+    const moved = defaultAppSettings();
+    moved.storyDanmakuFontScale = 0.8;
+    moved.commentWordSearch = false;
+    moved.seekPreviewStyle = SEEK_PREVIEW_STYLE_CENTER;
+    moved.slideSeekStepSec = 5;
+    const diff = computeChangedPrefsDomains(def, moved);
+    assert.equal(diff.danmaku, true);
+    assert.equal(diff.filter, true);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+
+    const reset = buildResetAppSettings(moved, def, defaultPrefsResetOptions());
+    assert.equal(reset.storyDanmakuFontScale, 0);
+    assert.equal(reset.commentWordSearch, true);
+    assert.equal(reset.seekPreviewStyle, 'follow_bar');
+    assert.equal(reset.slideSeekStepSec, 1);
+
+    for (const key of ['storyDanmakuFontScale', 'commentWordSearch', 'seekPreviewStyle', 'slideSeekStepSec']) {
+      assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes(key), true, key + ' must stay telemetry-tracked');
+    }
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    for (const key of ['storyDanmakuFontScale', 'commentWordSearch', 'seekPreviewStyle', 'slideSeekStepSec']) {
+      assert.equal(backupSrc.includes("'" + key + "'"), true, key + ' must be in backup fallback keys');
+    }
+    for (const id of ['sr_story_danmaku_font_scale', 'sr_comment_word_search', 'sr_seek_preview_style', 'sr_slide_seek_step']) {
+      assert.ok(SETTINGS_SEARCH_INDEX.some((it) => it.id === id), id + ' must remain searchable');
+    }
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    assert.equal(regSrc.includes("id: 'sr_story_danmaku_font_scale'"), true);
+    assert.equal(regSrc.includes("id: 'sr_comment_word_search'"), true);
+    assert.equal(regSrc.includes("id: 'sr_seek_preview_style'"), true);
+    assert.equal(regSrc.includes("id: 'sr_slide_seek_step'"), true);
+  });
+
+  it('keeps #817 orientation-symmetric danmaku fonts, #819 word-search toggle isolation and #820 5s preview math coherent', () => {
+    assert.equal(computeDanmakuBaseFont(844, 391, 1.05, true), computeDanmakuBaseFont(391, 748, 1.05, true));
+    const baseCfg = defaultAppSettings();
+    const baseSnap = danmakuPrefsFromSettings(baseCfg);
+    assert.equal(danmakuEffectiveFontScale(baseSnap, true), baseCfg.danmakuFontScale);
+    baseCfg.storyDanmakuFontScale = 0.65;
+    const storySnap = danmakuPrefsFromSettings(baseCfg);
+    assert.equal(danmakuEffectiveFontScale(storySnap, true), 0.65);
+    assert.equal(danmakuEffectiveFontScale(storySnap, false), baseCfg.danmakuFontScale);
+
+    const wsLink = {
+      key: '心怀阳光',
+      title: '心怀阳光',
+      url: buildWordSearchSchemeUrl('心怀阳光'),
+      kind: 'word_search',
+      searchKeyword: '心怀阳光',
+      matchOnce: true,
+      iconPosition: 1
+    };
+    const segsOn = tokenizeRichText('绝对心怀阳光', [wsLink], true, false, 0, true);
+    const segsOff = tokenizeRichText('绝对心怀阳光', [wsLink], true, false, 0, false);
+    assert.equal(segsOn.some((s) => s.segKind === 'link_icon' && s.linkKind === 'word_search'), true);
+    assert.equal(segsOff.length, 1);
+    assert.equal(segsOff[0].segKind, 'text');
+
+    assert.equal(normalizeSeekPreviewStyle('center'), SEEK_PREVIEW_STYLE_CENTER);
+    assert.equal(normalizeSlideSeekStepSec(5), 5);
+    const step = playerApplySlideSeekStepMs(42300, 2600, 180000, 5);
+    assert.equal(step.targetMs, 47300);
+    assert.equal(step.appliedDeltaMs, 5000);
+    assert.equal(formatSeekDeltaBadgeText(step.appliedDeltaMs), '+5s');
+    assert.equal(evalSeekCancelArmed(-100, false, true), true);
+    assert.equal(evalSeekCancelArmed(-SEEK_CANCEL_RELEASE_VP, true, true), true);
+    assert.equal(evalSeekCancelArmed(-SEEK_CANCEL_RELEASE_VP + 1, true, true), false);
+  });
+
+  it('verifies all combined #815/#817/#819/#820 touched files contain zero literal Emoji', () => {
+    const files: string[] = [
+      'entry/src/main/ets/feature/player/PlayerTopBarLayoutRules.ets',
+      'entry/src/main/ets/common/InAppPip.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuFontScaleRules.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuPrefsModel.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuSettingsPanel.ets',
+      'entry/src/main/ets/core/storage/PrefsPresets.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/common/BiliLinkNavigator.ets',
+      'entry/src/main/ets/common/CommentLinkHelper.ets',
+      'entry/src/main/ets/common/FoldableCommentText.ets',
+      'entry/src/main/ets/common/RichEmoteText.ets',
+      'entry/src/main/ets/common/RichTextOverflowMeasure.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/common/Types.ets',
+      'entry/src/main/ets/core/api/BiliCommentApi.ets',
+      'entry/src/main/ets/core/api/BiliReplyGrpcCodec.ets',
+      'entry/src/main/ets/core/comment/CommentWordSearchPolicy.ets',
+      'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/player/PlayerGestureEngine.ets',
+      'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets',
+      'entry/src/main/ets/feature/player/PlayerSeekPreviewOverlay.ets',
+      'entry/src/main/ets/feature/player/PlayerSeekPreviewRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsGesturePage.ets',
+      'entry/src/main/ets/feature/story/StoryGestureOverlay.ets',
+      'entry/src/main/ets/feature/story/StoryPureProgressBar.ets',
+      'entry/src/main/ets/feature/story/StoryVideoShotController.ets'
     ];
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {

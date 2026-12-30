@@ -75,6 +75,8 @@ export function measureRichTextExceedsMaxLines(input: RichTextOverflowMeasureInp
     };
     const iconFp: number = Math.max(12, input.fontSizeVal - 0.5);
     const iconPx: number = input.uiContext.fp2px(iconFp);
+    const wordSearchIconFp: number = Math.max(10.5, input.fontSizeVal - 2);
+    const wordSearchIconPx: number = input.uiContext.fp2px(wordSearchIconFp);
 
     for (let i = 0; i < input.segments.length; i++) {
       const seg: RichTextSegment = input.segments[i];
@@ -90,9 +92,10 @@ export function measureRichTextExceedsMaxLines(input: RichTextOverflowMeasureInp
           baselineOffset: 0
         });
       } else if (seg.segKind === 'link_icon') {
+        const curIconPx: number = seg.linkKind === 'word_search' ? wordSearchIconPx : iconPx;
         builder.addPlaceholder({
-          width: iconPx,
-          height: iconPx,
+          width: curIconPx,
+          height: curIconPx,
           align: text.PlaceholderAlignment.CENTER_OF_ROW_BOX,
           baseline: text.TextBaseline.IDEOGRAPHIC,
           baselineOffset: 0

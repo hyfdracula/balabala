@@ -53,6 +53,7 @@ export interface GrpcUrlRaw {
   goodsPrefetchedCache: string;
   isWordSearch: boolean;
   goodsCmControl: number;
+  matchOnce?: boolean;
 }
 
 export interface GrpcMentionRaw {
@@ -1550,6 +1551,8 @@ function decodeUrlMapEntry(buf: Uint8Array, start: number, end: number): GrpcUrl
   let goodsPrefetchedCache: string = '';
   let isWordSearch: boolean = false;
   let goodsCmControl: number = 0;
+  let hasMatchOnce: boolean = false;
+  let matchOnce: boolean = false;
   let pos: number = start;
   while (pos < end) {
     const tagRes: VarintReadResult = readVarint(buf, pos, end);
@@ -1632,6 +1635,11 @@ function decodeUrlMapEntry(buf: Uint8Array, start: number, end: number): GrpcUrl
                 }
               }
             }
+          } else if (uf === 12 && uw === 0) {
+            const v: VarintReadResult = readVarint(buf, up, sl.end);
+            hasMatchOnce = true;
+            matchOnce = v.val !== 0n;
+            up = v.nextPos;
           } else if (uf === 13 && uw === 2) {
             const s: ByteSliceResult = readLengthDelimited(buf, up, sl.end);
             if (s.ok) {
@@ -1654,7 +1662,7 @@ function decodeUrlMapEntry(buf: Uint8Array, start: number, end: number): GrpcUrl
   if (key.trim() === '') {
     return null;
   }
-  return {
+  const out: GrpcUrlRaw = {
     key: key,
     title: title,
     prefixIcon: prefixIcon,
@@ -1666,6 +1674,10 @@ function decodeUrlMapEntry(buf: Uint8Array, start: number, end: number): GrpcUrl
     isWordSearch: isWordSearch,
     goodsCmControl: goodsCmControl
   };
+  if (hasMatchOnce) {
+    out.matchOnce = matchOnce;
+  }
+  return out;
 }
 
 function decodePictureSrc(buf: Uint8Array, start: number, end: number): string {

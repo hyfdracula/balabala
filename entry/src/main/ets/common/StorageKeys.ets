@@ -153,6 +153,7 @@ export class StorageKeys {
   static readonly MSG_UNREAD_AT: string = 'msgUnreadAt';
   static readonly MSG_UNREAD_LIKE: string = 'msgUnreadLike';
   static readonly COMMENT_ENTER_TO_SEND: string = 'commentEnterToSend';
+  static readonly COMMENT_WORD_SEARCH: string = 'commentWordSearch';
   static readonly COMMENT_FOLD_LINES: string = 'commentFoldLines';
   static readonly COMMENT_SUB_PREVIEW_COUNT: string = 'commentSubPreviewCount';
   static readonly COMMENT_CARD_SPACING: string = 'commentCardSpacing';
@@ -257,6 +258,8 @@ export class StorageKeys {
   static readonly WIDGET_NAV_REQ: string = 'widgetNavReq';
   static readonly WIDGET_DATA_SOURCE: string = 'widgetDataSource';
   static readonly VOLUME_SLIDE_SENSITIVITY: string = 'volumeSlideSensitivity';
+  static readonly SEEK_PREVIEW_STYLE: string = 'seekPreviewStyle';
+  static readonly SLIDE_SEEK_STEP_SEC: string = 'slideSeekStepSec';
   static readonly WINDOW_ACTIVE_TICK: string = 'windowActiveTick';
   static readonly AUTO_CHECK_UPDATE: string = 'autoCheckUpdate';
   static readonly UPDATE_SHEET_OPEN: string = 'updateSheetOpen';

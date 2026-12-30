@@ -22,6 +22,12 @@ import {
   DanmakuFontManager,
   danmakuFontDisplayLabel
 } from '../../core/danmaku/DanmakuFontManager';
+import {
+  STORY_DANMAKU_FONT_SCALE_FOLLOW,
+  formatStoryDanmakuFontScaleSummary,
+  normalizeStoryDanmakuFontScale,
+  resolveEffectiveDanmakuFontScale
+} from '../../core/danmaku/DanmakuFontScaleRules';
 import { DanmakuPreviewCard, danmakuAreaShortLabel } from '../../core/danmaku/DanmakuSettingsPanel';
 import {
   AppSettings,
@@ -1035,7 +1041,7 @@ export struct SettingsDanmakuPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.adapt_window_width'),
                   title: '小窗 / 全屏自适应字号',
-                  subtitle: '窗口播放自动微缩防挡画面，横屏全屏与平板自动舒展清晰',
+                  subtitle: '窗口播放自动微缩防挡画面，横竖屏全屏保持字号统一，平板大屏自动舒展',
                   isOn: this.cfg.danmakuAdaptiveSize,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_dm_display', 200),
@@ -1177,6 +1183,69 @@ export struct SettingsDanmakuPage {
                   .selectedColor(Tokens.accent)
                   .onChange((v: number) => {
                     this.save((c: AppSettings) => { c.danmakuFontScale = Math.round(v) / 100; });
+                  })
+
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dm_display', 200),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
+                  Text('Story 竖屏弹幕字号')
+                    .fontSize(Tokens.fsBody)
+                    .fontColor(Tokens.fg)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  if (this.cfg.storyDanmakuFontScale > 0) {
+                    Text('恢复跟随')
+                      .id('settings_story_danmaku_font_scale_follow_btn')
+                      .fontSize(11)
+                      .fontColor(Tokens.fg)
+                      .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface2)
+                      .flexShrink(0)
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.save((c: AppSettings) => { c.storyDanmakuFontScale = STORY_DANMAKU_FONT_SCALE_FOLLOW; });
+                        Toast.info('Story 弹幕字号已恢复跟随全局');
+                      })
+                  }
+                  Text(formatStoryDanmakuFontScaleSummary(this.cfg.danmakuFontScale, this.cfg.storyDanmakuFontScale))
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.accent)
+                    .flexShrink(0)
+                }.width('100%').alignItems(VerticalAlign.Center)
+                Text('默认与常规全屏统一；拖动滑块可单独调节 Story 竖屏字号')
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+                  .width('100%')
+                Slider({
+                  value: Math.round(resolveEffectiveDanmakuFontScale(
+                    this.cfg.danmakuFontScale,
+                    this.cfg.storyDanmakuFontScale,
+                    true
+                  ) * 100),
+                  min: 50,
+                  max: 160,
+                  step: 5
+                })
+                  .id('settings_story_danmaku_font_scale_slider')
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    const nextScale: number = Math.round(v) / 100;
+                    const curEffective: number = resolveEffectiveDanmakuFontScale(
+                      this.cfg.danmakuFontScale,
+                      this.cfg.storyDanmakuFontScale,
+                      true
+                    );
+                    if (Math.abs(nextScale - curEffective) < 0.005) {
+                      return;
+                    }
+                    this.save((c: AppSettings) => { c.storyDanmakuFontScale = normalizeStoryDanmakuFontScale(nextScale); });
                   })
 
                 Row({ space: 8 }) {

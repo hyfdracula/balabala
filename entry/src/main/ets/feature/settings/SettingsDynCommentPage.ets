@@ -6,6 +6,10 @@ import {
   commentSendImmersiveToast
 } from '../../common/CommentSendGlassPolicy';
 import {
+  commentWordSearchSubtitle,
+  commentWordSearchToastFeedback
+} from '../../core/comment/CommentWordSearchPolicy';
+import {
   dynDetailTopBarAutoHideSubtitle,
   dynDetailTopBarAutoHideToast
 } from '../../common/SubPageTopBarPolicy';
@@ -912,6 +916,20 @@ export struct SettingsDynCommentPage {
                   onTap: () => { this.openSheet('commentCopyMode'); }
                 })
                   .id('settings_comment_copy_mode_row')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.magnifyingglass'),
+                  title: '评论区关键词点击搜索',
+                  subtitle: commentWordSearchSubtitle(this.cfg.commentWordSearch),
+                  isOn: this.cfg.commentWordSearch,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.commentWordSearch = v; });
+                    Toast.info(commentWordSearchToastFeedback(v));
+                  }
+                })
+                  .id('settings_comment_word_search_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.message_on_message'),

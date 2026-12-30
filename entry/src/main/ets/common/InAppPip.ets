@@ -2523,8 +2523,13 @@ export struct InAppPipOverlay {
           : (this.payload !== undefined ? this.payload.title : '')))
         .fontSize(this.controlLayout().titleFontSize)
         .fontColor('#E6FFFFFF')
+        .textAlign(TextAlign.Start)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .ellipsisMode(EllipsisMode.END)
+        .wordBreak(WordBreak.BREAK_ALL)
+        .constraintSize({ minWidth: 0 })
+        .clip(true)
         .layoutWeight(1)
 
       if (this.payload !== undefined && this.payload.isLive === true) {
