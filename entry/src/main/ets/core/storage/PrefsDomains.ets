@@ -58,6 +58,7 @@ const APPEARANCE_FIELDS: Set<string> = new Set<string>([
   'showVipBadge',
   'appIcon',
   'launchSplashIconMode',
+  'launchSplashCoverChoreo',
   'homeBgMode',
   'homeBgLocalPath',
   'homeBgRandomPath',

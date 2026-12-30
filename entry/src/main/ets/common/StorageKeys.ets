@@ -33,6 +33,7 @@ export class StorageKeys {
   static readonly APPEARANCE_REV: string = 'appearanceRev';
   static readonly THEME_PALETTE: string = 'themePalette';
   static readonly LAUNCH_SPLASH_ICON_MODE: string = 'launchSplashIconMode';
+  static readonly LAUNCH_SPLASH_COVER_CHOREO: string = 'launchSplashCoverChoreo';
   static readonly LAUNCH_SPLASH_PREVIEW_TICK: string = 'launchSplashPreviewTick';
   static readonly HOME_BG_MODE: string = 'homeBgMode';
   static readonly HOME_BG_LOCAL_PATH: string = 'homeBgLocalPath';

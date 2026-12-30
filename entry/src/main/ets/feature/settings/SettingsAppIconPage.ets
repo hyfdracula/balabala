@@ -14,6 +14,10 @@ import {
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import {
+  LAUNCH_SPLASH_COVER_CHOREO_DEFAULT,
+  normalizeLaunchSplashCoverChoreo
+} from '../../common/LaunchCoverChoreoPolicy';
+import {
   LAUNCH_SPLASH_ICON_DEFAULT,
   LAUNCH_SPLASH_ICON_FOLLOW,
   LAUNCH_SPLASH_ICON_NONE,
@@ -112,6 +116,7 @@ export struct SettingsAppIconPage {
 
   @State private selectedIcon: string = PrefsStore.settings().appIcon;
   @State private launchSplashMode: LaunchSplashIconMode = normalizeLaunchSplashIconMode(PrefsStore.settings().launchSplashIconMode);
+  @State private launchCoverChoreo: boolean = normalizeLaunchSplashCoverChoreo(PrefsStore.settings().launchSplashCoverChoreo);
   @State private activeTab: string = 'presets';
   @State private draftStyle: string = 'play_tv';
   @State private draftBg: string = 'pink';
@@ -198,6 +203,7 @@ export struct SettingsAppIconPage {
     const cfg: AppSettings = PrefsStore.settings();
     this.selectedIcon = cfg.appIcon;
     this.launchSplashMode = normalizeLaunchSplashIconMode(cfg.launchSplashIconMode);
+    this.launchCoverChoreo = normalizeLaunchSplashCoverChoreo(cfg.launchSplashCoverChoreo);
     this.currentAccentId = cfg.accentId;
     this.syncDraftFromIconName(cfg.appIcon);
   }
@@ -206,6 +212,7 @@ export struct SettingsAppIconPage {
     const cfg: AppSettings = PrefsStore.settings();
     this.currentAccentId = cfg.accentId;
     this.launchSplashMode = normalizeLaunchSplashIconMode(cfg.launchSplashIconMode);
+    this.launchCoverChoreo = normalizeLaunchSplashCoverChoreo(cfg.launchSplashCoverChoreo);
     if (!this.switching && cfg.appIcon !== this.selectedIcon) {
       this.selectedIcon = cfg.appIcon;
     }
@@ -341,6 +348,15 @@ export struct SettingsAppIconPage {
     } else {
       Toast.ok('冷启动画面已切换为「' + launchSplashIconModeLabel(mode) + '」');
     }
+  }
+
+  private toggleLaunchCoverChoreo(enabled: boolean): void {
+    Haptics.tick();
+    this.launchCoverChoreo = enabled;
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.launchSplashCoverChoreo = enabled;
+    PrefsStore.saveSettings(cfg);
+    Toast.ok(enabled ? '已开启冷启动灵动封面汇聚' : '已切换为极简图标启动');
   }
 
   private previewLaunchSplash(): void {
@@ -933,6 +949,37 @@ export struct SettingsAppIconPage {
         }, (opt: LaunchSplashModeOption) => 'launch_mode_' + opt.id)
       }
       .width('100%')
+
+      if (this.launchSplashMode !== LAUNCH_SPLASH_ICON_NONE) {
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text('灵动封面汇聚')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Text('开屏浮现本地预缓存封面并 1:1 归位首页（自适应单列/多列）')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+              .lineHeight(15)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.launchCoverChoreo })
+            .id('icon_launch_cover_choreo_toggle')
+            .selectedColor(Tokens.accent)
+            .onChange((isOn: boolean) => {
+              if (isOn !== this.launchCoverChoreo) {
+                this.toggleLaunchCoverChoreo(isOn);
+              }
+            })
+        }
+        .width('100%')
+        .padding({ left: 10, right: 8, top: 8, bottom: 8 })
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Tokens.surface2)
+        .alignItems(VerticalAlign.Center)
+      }
     }
     .id('icon_launch_splash_card')
     .width('100%')

@@ -45,6 +45,7 @@ import {
   resolveHomeRefreshBatchCount,
   shouldAnimateKeepOldMerge
 } from '../../common/HomeRefreshPolicy';
+import { LaunchCoverChoreoCoordinator } from '../../common/LaunchCoverChoreoCoordinator';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
@@ -328,6 +329,7 @@ export struct HomeFeedCanvas {
   @State private rcmdDegradedHint: boolean = false;
   @State private errorMsg: string = '';
   @State private failedHeroCoverUrls: string[] = [];
+  @State private choreoHeroRevealed: boolean = true;
   @State private windowStart: number = 0;
   @State private windowEnd: number = 12;
 
@@ -507,7 +509,23 @@ export struct HomeFeedCanvas {
     }
     this.clearColdStartExpandTimer();
     this.clearColdStartBgTimer();
+    this.unbindChoreoHeroListener();
     this.bridge.unbindEnsureLoaded();
+  }
+
+  private boundChoreoHeroId: string = '';
+  private readonly onChoreoHeroVisChange: (hidden: boolean) => void = (hidden: boolean): void => {
+    const nextRevealed: boolean = !hidden;
+    if (this.choreoHeroRevealed !== nextRevealed) {
+      this.choreoHeroRevealed = nextRevealed;
+    }
+  };
+
+  private unbindChoreoHeroListener(): void {
+    if (this.boundChoreoHeroId !== '') {
+      LaunchCoverChoreoCoordinator.unregisterCoverVisListener(this.boundChoreoHeroId, this.onChoreoHeroVisChange);
+      this.boundChoreoHeroId = '';
+    }
   }
 
   private clearColdStartExpandTimer(): void {
@@ -1527,6 +1545,17 @@ export struct HomeFeedCanvas {
     this.pendingScrollSnapshotCtx = '';
     this.items = stabilized;
     this.syncDividerAfterIdx();
+    if (this.tabId === 'rcmd' && progressiveInitial && LaunchCoverChoreoCoordinator.isAwaitingColdStartFeed()) {
+      LaunchCoverChoreoCoordinator.bindColdStartFeed(stabilized, this.immersiveCoverOn, this.dividerAfterIdx);
+      this.unbindChoreoHeroListener();
+      if (this.heroCount() > 0 && stabilized.length > 0 &&
+        LaunchCoverChoreoCoordinator.registerCoverVisListener(stabilized[0].id, this.onChoreoHeroVisChange)) {
+        this.boundChoreoHeroId = stabilized[0].id;
+        this.choreoHeroRevealed = false;
+      } else {
+        this.choreoHeroRevealed = true;
+      }
+    }
     this.indexMapRev += 1;
     const gridLen: number = this.gridCountFast();
     if (progressiveInitial && !animateReorder && !this.isBangumiStyle() && gridLen > 0) {
@@ -3083,6 +3112,7 @@ export struct HomeFeedCanvas {
                         .draggable(false)
                         .backgroundColor(Tokens.surface2)
                         .syncLoad(this.resolveHeroCover(hero.cover).startsWith('file://'))
+                        .opacity(this.choreoHeroRevealed ? 1 : (LaunchCoverChoreoCoordinator.isItemCoverHidden(hero.id) ? 0 : 1))
                         .onError(() => {
                           this.handleHeroCoverError(hero.cover);
                         })
@@ -3483,6 +3513,9 @@ export struct HomeFeedCanvas {
       })
       .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
         const y: number = this.scroller.currentOffset().yOffset;
+        if (this.isActive && y > 6 && LaunchCoverChoreoCoordinator.isSessionActive()) {
+          LaunchCoverChoreoCoordinator.notifyUserInteracted();
+        }
         const isSc: boolean = y > 12;
         if (isSc !== this.lastReportedScrolled) {
           this.lastReportedScrolled = isSc;

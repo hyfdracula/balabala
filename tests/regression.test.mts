@@ -1870,6 +1870,17 @@ import {
   shouldShowColdLaunchSplash,
   shouldUseHdsBorderForLaunchIcon
 } from '../entry/src/main/ets/common/LaunchSplashPolicy.ets';
+import {
+  LAUNCH_SPLASH_COVER_CHOREO_DEFAULT,
+  MAX_LAUNCH_CHOREO_COVERS,
+  MIN_LAUNCH_CHOREO_COVERS,
+  computeLaunchCoverChoreoTiming,
+  computeLaunchCoverFanPlan,
+  computeLaunchCoverTargetSlots,
+  normalizeLaunchSplashCoverChoreo,
+  shouldRunLaunchCoverChoreo,
+  trimLaunchCoverSlotsToReadyCount
+} from '../entry/src/main/ets/common/LaunchCoverChoreoPolicy.ets';
 import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
 import { ALL_SIMPLE_SETTINGS_ITEMS, defaultAppSettings, resetDanmakuDefaultsTo } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
@@ -76010,6 +76021,239 @@ describe('Suite 402: Cross-Issue Synthesis & Baseline Reconciliation Regression 
     const win169 = resolveInitialColdStartWindowEnd('grid2', rect169.cols, 822, rect169.h + rect169.gapY, 24);
     const win43 = resolveInitialColdStartWindowEnd('grid2', rect43.cols, 822, rect43.h + rect43.gapY, 24);
     assert.ok(win43 <= win169 && win43 >= 6, `expected 4:3 cold-start window (${win43}) <= 16:9 (${win169})`);
+  });
+});
+
+describe('Cold-launch cover choreography transition across single/multi-column & wide screens', () => {
+  it('defaults enabled, respects splash/motion/tab/cache gates & scales timing', () => {
+    assert.equal(LAUNCH_SPLASH_COVER_CHOREO_DEFAULT, true);
+    assert.equal(defaultAppSettings().launchSplashCoverChoreo, true);
+    assert.equal(normalizeLaunchSplashCoverChoreo(undefined), true);
+    assert.equal(normalizeLaunchSplashCoverChoreo(false), false);
+    assert.equal(classifyPrefsFieldDomain('launchSplashCoverChoreo'), 'appearance');
+
+    assert.equal(shouldRunLaunchCoverChoreo({
+      coverChoreoEnabled: true,
+      iconMode: 'follow',
+      motionMode: 'vivid',
+      reduceMotion: false,
+      isPreview: false,
+      shellTab: 0,
+      activeHomeTab: 'rcmd',
+      availableCoverCount: 6
+    }), true);
+    assert.equal(shouldRunLaunchCoverChoreo({
+      coverChoreoEnabled: false,
+      iconMode: 'follow',
+      motionMode: 'vivid',
+      reduceMotion: false,
+      isPreview: false,
+      shellTab: 0,
+      activeHomeTab: 'rcmd',
+      availableCoverCount: 6
+    }), false);
+    assert.equal(shouldRunLaunchCoverChoreo({
+      coverChoreoEnabled: true,
+      iconMode: 'none',
+      motionMode: 'vivid',
+      reduceMotion: false,
+      isPreview: false,
+      shellTab: 0,
+      activeHomeTab: 'rcmd',
+      availableCoverCount: 6
+    }), false);
+    assert.equal(shouldRunLaunchCoverChoreo({
+      coverChoreoEnabled: true,
+      iconMode: 'follow',
+      motionMode: 'off',
+      reduceMotion: false,
+      isPreview: false,
+      shellTab: 0,
+      activeHomeTab: 'rcmd',
+      availableCoverCount: 6
+    }), false);
+    assert.equal(shouldRunLaunchCoverChoreo({
+      coverChoreoEnabled: true,
+      iconMode: 'follow',
+      motionMode: 'vivid',
+      reduceMotion: true,
+      isPreview: false,
+      shellTab: 0,
+      activeHomeTab: 'rcmd',
+      availableCoverCount: 6
+    }), false);
+    assert.equal(shouldRunLaunchCoverChoreo({
+      coverChoreoEnabled: true,
+      iconMode: 'follow',
+      motionMode: 'vivid',
+      reduceMotion: false,
+      isPreview: false,
+      shellTab: 2,
+      activeHomeTab: 'rcmd',
+      availableCoverCount: 6
+    }), false);
+    assert.equal(shouldRunLaunchCoverChoreo({
+      coverChoreoEnabled: true,
+      iconMode: 'follow',
+      motionMode: 'vivid',
+      reduceMotion: false,
+      isPreview: false,
+      shellTab: 0,
+      activeHomeTab: 'hot',
+      availableCoverCount: 6
+    }), false);
+    assert.equal(shouldRunLaunchCoverChoreo({
+      coverChoreoEnabled: true,
+      iconMode: 'follow',
+      motionMode: 'vivid',
+      reduceMotion: false,
+      isPreview: true,
+      shellTab: 2,
+      activeHomeTab: 'hot',
+      availableCoverCount: 4
+    }), true, 'settings preview should work from Mine/Settings tab');
+    assert.equal(shouldRunLaunchCoverChoreo({
+      coverChoreoEnabled: true,
+      iconMode: 'follow',
+      motionMode: 'vivid',
+      reduceMotion: false,
+      isPreview: false,
+      shellTab: 0,
+      activeHomeTab: 'rcmd',
+      availableCoverCount: MIN_LAUNCH_CHOREO_COVERS - 1
+    }), false);
+
+    const tFast = computeLaunchCoverChoreoTiming('fast', false);
+    const tBal = computeLaunchCoverChoreoTiming('balanced', false);
+    const tEleg = computeLaunchCoverChoreoTiming('elegant', false);
+    assert.ok(tFast.finishMs < tBal.finishMs && tBal.finishMs < tEleg.finishMs);
+    assert.ok(tBal.stage2HoldMs > 0 && tBal.snapSettleMs > 0);
+    assert.ok(tBal.stage1HoldMs < tBal.snapStartMs && tBal.snapStartMs < tBal.handoffRevealMs && tBal.handoffRevealMs < tBal.finishMs);
+    assert.ok(tBal.hardTimeoutMs > tBal.finishMs);
+  });
+
+  it('matches HomeLayoutCalc.rectOf exactly across grid2, grid3, large (single-col), list (single/multi-col), tablet & hero', () => {
+    const cases: Array<{
+      name: string;
+      winW: number;
+      winH: number;
+      topIn: number;
+      layout: string;
+      boxStyle: string;
+      aspect: string;
+      hero: boolean;
+      expectCols: number;
+    }> = [
+      { name: 'phone grid2 card', winW: 390, winH: 844, topIn: 38, layout: 'grid2', boxStyle: 'card', aspect: 'default', hero: false, expectCols: 2 },
+      { name: 'phone grid2 continuous 4:3', winW: 390, winH: 844, topIn: 38, layout: 'grid2', boxStyle: 'continuous', aspect: '4:3', hero: false, expectCols: 2 },
+      { name: 'phone grid3 card', winW: 390, winH: 844, topIn: 38, layout: 'grid3', boxStyle: 'card', aspect: 'default', hero: false, expectCols: 3 },
+      { name: 'phone large single-col', winW: 390, winH: 844, topIn: 38, layout: 'large', boxStyle: 'card', aspect: '16:9', hero: false, expectCols: 1 },
+      { name: 'phone list single-col', winW: 390, winH: 844, topIn: 38, layout: 'list', boxStyle: 'card', aspect: 'default', hero: false, expectCols: 1 },
+      { name: 'phone list continuous', winW: 390, winH: 844, topIn: 38, layout: 'list', boxStyle: 'continuous', aspect: '16:10', hero: false, expectCols: 1 },
+      { name: 'phone grid2 with hero', winW: 390, winH: 844, topIn: 38, layout: 'grid2', boxStyle: 'card', aspect: 'default', hero: true, expectCols: 2 },
+      { name: 'tablet list multi-col', winW: 960, winH: 640, topIn: 32, layout: 'list', boxStyle: 'card', aspect: 'default', hero: false, expectCols: 2 },
+      { name: 'tablet grid3 multi-col', winW: 1120, winH: 760, topIn: 32, layout: 'grid3', boxStyle: 'card', aspect: 'default', hero: false, expectCols: 5 },
+      { name: 'tablet large single-col capped', winW: 1080, winH: 760, topIn: 32, layout: 'large', boxStyle: 'card', aspect: 'default', hero: false, expectCols: 1 },
+      { name: 'fold grid2 with 2-up hero', winW: 720, winH: 840, topIn: 36, layout: 'grid2', boxStyle: 'card', aspect: 'default', hero: true, expectCols: 3 }
+    ];
+
+    for (const tc of cases) {
+      const slots = computeLaunchCoverTargetSlots({
+        winWidthVp: tc.winW,
+        winHeightVp: tc.winH,
+        topInsetVp: tc.topIn,
+        layoutMode: tc.layout,
+        infoBoxStyle: tc.boxStyle,
+        coverAspectRatio: tc.aspect,
+        fontScale: 1.0,
+        hasSubBar: false,
+        immersiveCoverOn: tc.hero,
+        totalItemCount: 20,
+        dividerAfterCount: 0
+      });
+      assert.ok(slots.length >= MIN_LAUNCH_CHOREO_COVERS && slots.length <= MAX_LAUNCH_CHOREO_COVERS, `${tc.name} count=${slots.length}`);
+
+      const gridSlots = slots.filter((s) => s.slotKind === 'grid');
+      if (gridSlots.length > 0) {
+        assert.equal(gridSlots[0].cols, tc.expectCols, `${tc.name} expected cols=${tc.expectCols}`);
+      }
+
+      // Verify fan plan keeps every cover safely inside viewport bounds and icon dissolves in place (no horizontal jump)
+      const fan = computeLaunchCoverFanPlan(slots, tc.winW, tc.winH, tc.topIn, tc.winW >= 600 ? 112 : 96, tc.layout);
+      assert.equal(fan.poses.length, slots.length, `${tc.name} pose count`);
+      assert.equal(fan.iconFanCx, fan.iconStartCx, `${tc.name} icon must stay horizontally centered and dissolve in place`);
+      assert.ok(fan.iconExitScale > 0 && fan.iconExitScale < 0.7, `${tc.name} icon shrinks on dissolve`);
+      for (let i = 0; i < fan.poses.length; i++) {
+        const p = fan.poses[i];
+        const s = slots[i];
+        assert.ok(p.fanScale >= 0.3 && p.fanScale <= 1.08, `${tc.name}[${i}] fanScale=${p.fanScale}`);
+        const halfW = (s.w * p.fanScale) * 0.5;
+        const halfH = (s.h * p.fanScale) * 0.5;
+        assert.ok(p.fanCx - halfW >= -2 && p.fanCx + halfW <= tc.winW + 2, `${tc.name}[${i}] horizontal bounds`);
+        assert.ok(p.fanCy - halfH >= tc.topIn - 2 && p.fanCy + halfH <= tc.winH + 2, `${tc.name}[${i}] vertical bounds`);
+      }
+
+      // Verify exact pixel alignment between first grid slot and HomeLayoutCalc.rectOf
+      if (gridSlots.length > 0 && !tc.hero) {
+        const firstG = gridSlots[0];
+        const basePad = tc.winW < 600 ? 14 : (tc.winW < 840 ? 20 : 24);
+        const listCols = tc.layout === 'list' ? (tc.winW >= 720 ? 2 : 1) : 1;
+        const outerPad = resolveHomeFeedOuterPadH(tc.boxStyle, tc.layout, tc.winW, basePad, listCols);
+        const feedW = Math.max(240, tc.winW - outerPad * 2);
+        const expected = HomeLayoutCalc.rectOf(0, tc.layout, feedW, tc.winW, 1.0, 0, tc.boxStyle, tc.aspect);
+        assert.equal(Math.round(firstG.y), Math.round(tc.topIn + 56 + 10 + (tc.layout === 'list' ? 10 : 0) + (tc.layout === 'list' ? resolveHomeListCoverTopOffset(expected.infoH, expected.coverH) : 0)), `${tc.name} first y`);
+        assert.equal(Math.round(firstG.h), Math.round(expected.coverH), `${tc.name} first coverH`);
+        assert.equal(Math.round(firstG.x), Math.round(outerPad + expected.x + (tc.layout === 'list' ? (tc.boxStyle === 'continuous' ? (listCols > 1 ? 4 : basePad) : 10) : 0)), `${tc.name} first x`);
+      }
+    }
+
+    // Row-complete trimming for multi-column grids when fewer cached covers are ready
+    const grid2Slots = computeLaunchCoverTargetSlots({
+      winWidthVp: 390, winHeightVp: 844, topInsetVp: 38,
+      layoutMode: 'grid2', infoBoxStyle: 'card', coverAspectRatio: 'default',
+      fontScale: 1.0, hasSubBar: false, immersiveCoverOn: false, totalItemCount: 20, dividerAfterCount: 0
+    });
+    assert.equal(trimLaunchCoverSlotsToReadyCount(grid2Slots, 5).length, 4);
+    assert.equal(trimLaunchCoverSlotsToReadyCount(grid2Slots, 1).length, 0);
+  });
+
+  it('wires coordinator, overlay, HomeFeedCanvas, MorphVideoCard, Index & Settings cleanly with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = read('entry/src/main/ets/common/LaunchCoverChoreoPolicy.ets');
+    const coordSrc = read('entry/src/main/ets/common/LaunchCoverChoreoCoordinator.ets');
+    const overlaySrc = read('entry/src/main/ets/common/LaunchIconSplashOverlay.ets');
+    const cacheSrc = read('entry/src/main/ets/core/storage/HomeRcmdCache.ets');
+    const canvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    const cardSrc = read('entry/src/main/ets/feature/home/MorphVideoCard.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const iconPageSrc = read('entry/src/main/ets/feature/settings/SettingsAppIconPage.ets');
+    const appearSrc = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+
+    assert.equal(cacheSrc.includes('static peekCachedCoverUris('), true);
+    assert.equal(canvasSrc.includes('LaunchCoverChoreoCoordinator.bindColdStartFeed('), true);
+    assert.equal(canvasSrc.includes('LaunchCoverChoreoCoordinator.notifyUserInteracted()'), true);
+    assert.equal(cardSrc.includes('this.choreoCoverHidden'), true);
+    assert.equal(indexSrc.includes('LaunchCoverChoreoCoordinator.armColdStartSession('), true);
+    assert.equal(overlaySrc.includes('LaunchChoreoFloatingCover'), true);
+    assert.equal(overlaySrc.includes('revealUnderlyingCovers()'), true);
+    assert.equal(iconPageSrc.includes("id('icon_launch_cover_choreo_toggle')"), true);
+    assert.equal(appearSrc.includes("id('settings_appearance_launch_cover_choreo_row')"), true);
+    assert.equal(backupSrc.includes("'launchSplashCoverChoreo'"), true);
+    assert.equal(prefsSrc.includes('LAUNCH_SPLASH_COVER_CHOREO_DEFAULT'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.LAUNCH_SPLASH_COVER_CHOREO'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LaunchCoverChoreoPolicy.ets', policySrc],
+      ['LaunchCoverChoreoCoordinator.ets', coordSrc],
+      ['LaunchIconSplashOverlay.ets', overlaySrc],
+      ['SettingsAppIconPage.ets', iconPageSrc],
+      ['SettingsAppearancePages.ets', appearSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
   });
 });
 

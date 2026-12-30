@@ -18,6 +18,7 @@ import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel'
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
+import { LaunchCoverChoreoCoordinator } from '../../common/LaunchCoverChoreoCoordinator';
 import { shouldRunMorphPositionAnim } from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -130,6 +131,8 @@ export struct MorphVideoCard {
   @State private appendOrder: number = -1;
   @State private reuseMorphSuppressed: boolean = false;
   @State private heroCoverHidden: boolean = false;
+  @State private choreoCoverHidden: boolean = false;
+  private boundChoreoItemId: string = '';
   private boundCoverRemote: string = '';
   private boundFaceRemote: string = '';
   private coverNeedsFade: boolean = false;
@@ -167,6 +170,33 @@ export struct MorphVideoCard {
       this.heroCoverHidden = hidden;
     }
   };
+  private readonly onChoreoCoverVisChange: (hidden: boolean) => void = (hidden: boolean): void => {
+    if (this.choreoCoverHidden !== hidden) {
+      this.choreoCoverHidden = hidden;
+    }
+  };
+
+  private bindChoreoVisIfNeeded(): void {
+    if (this.boundChoreoItemId !== '' && this.boundChoreoItemId !== this.item.id) {
+      LaunchCoverChoreoCoordinator.unregisterCoverVisListener(this.boundChoreoItemId, this.onChoreoCoverVisChange);
+      this.boundChoreoItemId = '';
+      if (this.choreoCoverHidden) {
+        this.choreoCoverHidden = false;
+      }
+    }
+    if (!LaunchCoverChoreoCoordinator.hasHiddenTargets()) {
+      if (this.choreoCoverHidden) {
+        this.choreoCoverHidden = false;
+      }
+      return;
+    }
+    if (LaunchCoverChoreoCoordinator.registerCoverVisListener(this.item.id, this.onChoreoCoverVisChange)) {
+      this.boundChoreoItemId = this.item.id;
+      this.choreoCoverHidden = true;
+    } else if (this.choreoCoverHidden) {
+      this.choreoCoverHidden = false;
+    }
+  }
 
   private clearPlanCaches(): void {
     this.cachedRect = null;
@@ -198,6 +228,7 @@ export struct MorphVideoCard {
 
   aboutToAppear(): void {
     HeroTransition.registerSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
+    this.bindChoreoVisIfNeeded();
     this.syncLatchedMedia(true, false);
     this.armAppendEnterIfNeeded();
   }
@@ -245,6 +276,7 @@ export struct MorphVideoCard {
     if (this.heroCoverHidden) {
       this.heroCoverHidden = false;
     }
+    this.bindChoreoVisIfNeeded();
     this.clearPlanCaches();
     // 仅在切列变形/重排动画期抑制复用节点的首帧位移动画；常规滚动期 morphArmed 本身为 false，
     // 绝不无谓置位 @State reuseMorphSuppressed 并挂 48ms 定时器触发全卡二次重绘。
@@ -271,12 +303,22 @@ export struct MorphVideoCard {
     this.dislikeMenuOpen = false;
     this.touchPrewarm.clear();
     this.heroCoverHidden = false;
+    if (this.boundChoreoItemId !== '') {
+      LaunchCoverChoreoCoordinator.unregisterCoverVisListener(this.boundChoreoItemId, this.onChoreoCoverVisChange);
+      this.boundChoreoItemId = '';
+    }
+    this.choreoCoverHidden = false;
   }
 
   aboutToDisappear(): void {
     this.touchPrewarm.clear();
     HeroTransition.unregisterSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
     this.heroCoverHidden = false;
+    if (this.boundChoreoItemId !== '') {
+      LaunchCoverChoreoCoordinator.unregisterCoverVisListener(this.boundChoreoItemId, this.onChoreoCoverVisChange);
+      this.boundChoreoItemId = '';
+    }
+    this.choreoCoverHidden = false;
     this.clearAllTimers();
   }
 
@@ -1133,7 +1175,7 @@ export struct MorphVideoCard {
             ))
             .draggable(false)
             .syncLoad(this.shouldSyncLoadCover())
-            .opacity(this.coverVisible ? 1 : 0)
+            .opacity((this.coverVisible && !this.choreoCoverHidden) ? 1 : 0)
             .animation(this.coverNeedsFade && this.coverVisible ? Motion.fadeOpts(150, this.animationSpeed) : null)
             .onComplete((ev) => {
               this.handleCoverComplete(ev !== undefined ? ev.loadingStatus : 1);
@@ -1158,6 +1200,7 @@ export struct MorphVideoCard {
               angle: 180,
               colors: [['#00000000', 0.0], [this.layoutMode === 'grid3' ? '#AD000000' : '#9E000000', 1.0]]
             })
+            .opacity(this.choreoCoverHidden ? 0 : 1)
             .hitTestBehavior(HitTestMode.None)
 
           Row() {
@@ -1245,6 +1288,7 @@ export struct MorphVideoCard {
             bottom: this.layoutMode === 'grid3' ? 4 : 5
           })
           .alignItems(VerticalAlign.Center)
+          .opacity(this.choreoCoverHidden ? 0 : 1)
           .hitTestBehavior(HitTestMode.None)
 
           if (this.hasTopLeftOverlay() || this.coverPubTimePlan().showOnCover) {
@@ -1304,6 +1348,7 @@ export struct MorphVideoCard {
             })
             .alignItems(VerticalAlign.Center)
             .position({ x: 0, y: 0 })
+            .opacity(this.choreoCoverHidden ? 0 : 1)
             .hitTestBehavior(HitTestMode.None)
           }
         }

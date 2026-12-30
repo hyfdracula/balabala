@@ -84,6 +84,7 @@ export const PREFS_TELEMETRY_PRIMITIVE_KEYS: string[] = [
   'seekHaptics',
   'appIcon',
   'launchSplashIconMode',
+  'launchSplashCoverChoreo',
   'bgPlay',
   'liveBgPlay',
   'autoResumeOnForeground',

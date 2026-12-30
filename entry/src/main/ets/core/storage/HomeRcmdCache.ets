@@ -641,6 +641,52 @@ export class HomeRcmdCache {
     return HomeRcmdCache.hashToFileName.has(HomeRcmdCache.hashUrl(remoteUrl));
   }
 
+  /** 只读提取最多 maxCount 张本地已落盘的 file:// 封面 URI（供设置页开屏预览与冷启动转场零等待取图） */
+  static peekCachedCoverUris(maxCount: number = 8): string[] {
+    const cap: number = Math.max(1, Math.min(16, Math.floor(maxCount)));
+    if (!HomeRcmdCache.ensureInitialized()) {
+      return [];
+    }
+    const out: string[] = [];
+    const seenUris: Set<string> = new Set<string>();
+    const tryPushCover = (remoteUrl: string): void => {
+      if (out.length >= cap || remoteUrl === '') {
+        return;
+      }
+      const resolved: string = HomeRcmdCache.resolveCover(remoteUrl);
+      if (resolved.startsWith('file://') && !seenUris.has(resolved)) {
+        seenUris.add(resolved);
+        out.push(resolved);
+      }
+    };
+
+    for (let i = 0; i < HomeRcmdCache.sessionItems.length && out.length < cap; i++) {
+      tryPushCover(HomeRcmdCache.sessionItems[i].cover);
+    }
+    for (let s = 0; s < HomeRcmdCache.poolSets.length && out.length < cap; s++) {
+      const items: VideoCardItem[] = HomeRcmdCache.poolSets[s].items;
+      for (let j = 0; j < items.length && out.length < cap; j++) {
+        tryPushCover(items[j].cover);
+      }
+    }
+    if (out.length < cap && HomeRcmdCache.cacheDirPath !== '') {
+      HomeRcmdCache.hashToFileName.forEach((fileName: string) => {
+        if (out.length >= cap) {
+          return;
+        }
+        try {
+          const uri: string = fileUri.getUriFromPath(HomeRcmdCache.cacheDirPath + '/' + fileName);
+          if (uri.startsWith('file://') && !seenUris.has(uri)) {
+            seenUris.add(uri);
+            out.push(uri);
+          }
+        } catch (_e) {
+        }
+      });
+    }
+    return out;
+  }
+
   /** 若本地封面文件损坏或已被系统清理，立即摘除索引以便 UI 优雅回退网络图 */
   static invalidateCover(remoteUrl: string): void {
     if (remoteUrl === '') {

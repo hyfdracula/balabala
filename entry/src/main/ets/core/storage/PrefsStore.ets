@@ -41,6 +41,10 @@ import {
   normalizeLaunchSplashIconMode
 } from '../../common/LaunchSplashPolicy';
 import {
+  LAUNCH_SPLASH_COVER_CHOREO_DEFAULT,
+  normalizeLaunchSplashCoverChoreo
+} from '../../common/LaunchCoverChoreoPolicy';
+import {
   PREFS_FLUSH_BUSY_DEFER_MS,
   shouldDeferPrefsFlushForBusyUi
 } from '../../common/ScrollPerfRules';
@@ -783,6 +787,7 @@ export interface AppSettings extends DockCustomSnapshot {
   seekHaptics: boolean;
   appIcon: string; // '' (默认) | 'dark_bala' | 'tv_pink' | 'ico_<style>_<bg>'
   launchSplashIconMode: string; // 'follow' (默认跟随桌面图标) | 'default' (经典默认) | 'none' (不显示图标)
+  launchSplashCoverChoreo: boolean; // 冷启动灵动封面汇聚转场（默认开启：开屏浮现本地预缓存封面并一镜到底飞入首页单列/多列槽位）
   homeBgMode: string; // 首页自定义背景来源：'off' 关闭（默认）| 'local' 本地图片 | 'color' 纯色 | 'random' 随机网络图片
   homeBgLocalPath: string; // 本地背景图在 filesDir 下的相对路径（home_bg/local_xxx.ext）
   homeBgRandomPath: string; // 随机网络背景图缓存相对路径（home_bg/random_xxx.ext）
@@ -1248,6 +1253,7 @@ export function defaultAppSettings(): AppSettings {
     seekHaptics: true,
     appIcon: '',
     launchSplashIconMode: LAUNCH_SPLASH_ICON_FOLLOW,
+    launchSplashCoverChoreo: LAUNCH_SPLASH_COVER_CHOREO_DEFAULT,
     homeBgMode: HOME_BG_MODE_DEFAULT,
     homeBgLocalPath: '',
     homeBgRandomPath: '',
@@ -2243,6 +2249,9 @@ export class PrefsStore {
         out.appIcon = mergeStr('appIcon', def.appIcon);
         out.launchSplashIconMode = normalizeLaunchSplashIconMode(
           mergeStr('launchSplashIconMode', def.launchSplashIconMode)
+        );
+        out.launchSplashCoverChoreo = normalizeLaunchSplashCoverChoreo(
+          mergeBool('launchSplashCoverChoreo', def.launchSplashCoverChoreo)
         );
         out.homeBgMode = normalizeHomeBgMode(mergeStr('homeBgMode', def.homeBgMode));
         out.homeBgLocalPath = normalizeHomeBgRelativePath(mergeStr('homeBgLocalPath', def.homeBgLocalPath));
@@ -3336,6 +3345,7 @@ export class PrefsStore {
     next.dynSwipeMode = normalizeDynamicSwipeMode(next.dynSwipeMode, next.dynSwipeDirectSwitch);
     next.dynSwipeDirectSwitch = next.dynSwipeMode === DYN_SWIPE_DIRECT;
     next.launchSplashIconMode = normalizeLaunchSplashIconMode(next.launchSplashIconMode);
+    next.launchSplashCoverChoreo = normalizeLaunchSplashCoverChoreo(next.launchSplashCoverChoreo);
     next.homeBgMode = normalizeHomeBgMode(next.homeBgMode);
     next.homeBgLocalPath = normalizeHomeBgRelativePath(next.homeBgLocalPath);
     next.homeBgRandomPath = normalizeHomeBgRelativePath(next.homeBgRandomPath);
@@ -3743,6 +3753,10 @@ export class PrefsStore {
     AppStorage.setOrCreate(
       StorageKeys.LAUNCH_SPLASH_ICON_MODE,
       normalizeLaunchSplashIconMode(cfg.launchSplashIconMode)
+    );
+    AppStorage.setOrCreate(
+      StorageKeys.LAUNCH_SPLASH_COVER_CHOREO,
+      normalizeLaunchSplashCoverChoreo(cfg.launchSplashCoverChoreo)
     );
     AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);

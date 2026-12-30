@@ -2,9 +2,13 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
 import { SettingsSimpleModeExpandBar } from './SettingsModeSwitcherCard';
 import {
+  normalizeLaunchSplashCoverChoreo
+} from '../../common/LaunchCoverChoreoPolicy';
+import {
   LAUNCH_SPLASH_ICON_NONE,
   LAUNCH_SPLASH_MODE_OPTIONS,
   LaunchSplashIconMode,
+  isLaunchSplashDisabled,
   launchSplashIconModeLabel,
   normalizeLaunchSplashIconMode
 } from '../../common/LaunchSplashPolicy';
@@ -2075,6 +2079,22 @@ export struct SettingsAppearancePage {
                   onTap: () => { this.openSheet('launchSplash'); }
                 })
                   .id('settings_appearance_launch_splash_row')
+                if (!isLaunchSplashDisabled(this.cfg.launchSplashIconMode)) {
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.square_grid_2x2'),
+                    title: '冷启动灵动封面汇聚',
+                    subtitle: '开屏弹出本地预缓存封面并 1:1 归位首页（适配单列/多列）',
+                    isOn: normalizeLaunchSplashCoverChoreo(this.cfg.launchSplashCoverChoreo),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_theme', 40),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.launchSplashCoverChoreo = v; });
+                      Toast.ok(v ? '已开启冷启动灵动封面汇聚' : '已切换为极简图标启动');
+                    }
+                  })
+                    .id('settings_appearance_launch_cover_choreo_row')
+                }
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.moon_fill'),

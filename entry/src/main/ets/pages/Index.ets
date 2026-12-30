@@ -11,6 +11,7 @@ import {
   releaseLaunchSplashIcon,
   resolveLaunchSplashIconSync
 } from '../common/LaunchIconResolver';
+import { LaunchCoverChoreoCoordinator } from '../common/LaunchCoverChoreoCoordinator';
 import { ActiveAppIconView, LaunchIconSplashOverlay } from '../common/LaunchIconSplashOverlay';
 import { BigImageSizeEntry, shouldRetargetHeroImageBox } from '../common/BigImageSizeRules';
 import {
@@ -444,9 +445,26 @@ struct Index {
     this.privacyAccepted = PrefsStore.isPrivacyAccepted();
     const coldSplash: PreparedLaunchSplashIcon | null = consumeColdLaunchSplash();
     if (coldSplash !== null && this.privacyAccepted && this.incomingLinkReq === '' && this.widgetNavReq === '') {
+      if (cfg.launchSplashCoverChoreo && AppStorage.get<boolean>('reduceMotion') !== true && cfg.motionMode !== 'off' &&
+        (AppStorage.get<number>(StorageKeys.SHELL_TAB) ?? 0) === 0) {
+        const winW: number = AppStorage.get<number>(StorageKeys.WIN_WIDTH_VP) ?? 390;
+        const winH: number = AppStorage.get<number>(StorageKeys.WIN_HEIGHT_VP) ?? 844;
+        const topIn: number = AppStorage.get<number>(StorageKeys.TOP_INSET) ?? 38;
+        LaunchCoverChoreoCoordinator.armColdStartSession(
+          winW,
+          winH,
+          topIn,
+          cfg.homeLayout,
+          cfg.playerInfoBoxStyle,
+          cfg.homeCoverAspectRatio,
+          AppStorage.get<number>(StorageKeys.EFFECTIVE_FONT_SCALE) ?? 1.0,
+          cfg.immersiveCoverOn
+        );
+      }
       this.launchSplashIcon = coldSplash;
       this.launchSplashActive = true;
     } else {
+      LaunchCoverChoreoCoordinator.revealAllAndReset();
       releaseLaunchSplashIcon(coldSplash);
     }
     if (this.privacyAccepted) {
@@ -1838,6 +1856,7 @@ struct Index {
   }
 
   private finishLaunchSplash(): void {
+    LaunchCoverChoreoCoordinator.revealAllAndReset();
     this.launchSplashActive = false;
     releaseLaunchSplashIcon(this.launchSplashIcon);
     this.launchSplashIcon = null;

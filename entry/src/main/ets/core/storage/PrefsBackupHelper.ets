@@ -266,7 +266,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'dockGlassStrength', 'floatingGlassInvertMode', 'playerGlassTier', 'glassDockOn', 'glassTopBarOn', 'glassCommentOn', 'glassSheetOn', 'glassStoryRailOn', 'commentSendImmersive', 'topBarMaskStyle', 'bottomBarMaskStyle', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
   'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockFollowSystemScale', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'dolbyVisionMode', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
-  'brightnessHaptics', 'seekHaptics', 'appIcon', 'launchSplashIconMode',
+  'brightnessHaptics', 'seekHaptics', 'appIcon', 'launchSplashIconMode', 'launchSplashCoverChoreo',
   'homeBgMode', 'homeBgLocalPath', 'homeBgRandomPath', 'homeBgColor', 'homeBgOpacity', 'homeBgDim',
   'longPressSpeed', 'longPressHideControls', 'longPressHudScalePct', 'longPressHudShowSpeeds', 'longPressHudShowHint', 'longPressHudAutoHideMode', 'longPressHudAutoHideMs', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'dynDetailTopBarAutoHide', 'blockDynLive', 'dynLotteryFilterMode',
   'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
