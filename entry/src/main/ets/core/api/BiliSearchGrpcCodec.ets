@@ -17,8 +17,8 @@ import {
  * 零依赖纯 ArkTS B 站搜索 gRPC 线协议编解码与结果规范化引擎：
  * - 零 HarmonyOS SDK 导入，可在 HarmonyOS 运行期与 Node 单元测试中完全一致执行；
  * - 覆盖 `bilibili.polymer.app.search.v1.Search/SearchAll`（官方移动端主搜索通道），支持自动纠错词
- *   （`SearchNoResultSuggestWordCard`）、官方置顶 UP 卡（`SearchAuthorNewCard`）、番剧影视卡（`SearchBangumiCard`）、
- *   视频卡（`SearchVideoCard`）及游标分页（`Pagination` / `PaginationReply`），自动过滤广告/课堂/动态杂项；
+ *   （`SearchNoResultSuggestWordCard`）、官方置顶 UP 卡（`SearchAuthorNewCard`）、番剧影视卡（`SearchBangumiCard` / `ogv_inline`）、
+ *   视频卡（`SearchVideoCard` / 热搜与热点置顶 `ugc_inline` 内联大卡）及游标分页（`Pagination` / `PaginationReply`），自动过滤广告/课堂/动态杂项；
  * - 同步提供 Web `search/type` 非视频脏条目（如 `type: 'ketang'` 付费课程误转假 BV 号）守卫、时长解析与跨页去重合并。
  */
 
@@ -108,10 +108,61 @@ interface ShareVideoDecoded {
   cid: number;
 }
 
-interface UriVideoMetaDecoded {
+export interface UriVideoMetaDecoded {
   cid: number;
   width?: number;
   height?: number;
+}
+
+interface InlinePlayerArgsDecoded {
+  aid: number;
+  cid: number;
+  epId: number;
+  seasonId: number;
+  durationSec: number;
+}
+
+interface InlineArgsDecoded {
+  aid: number;
+  mid: number;
+  author: string;
+}
+
+interface InlineUpInfoDecoded {
+  mid: number;
+  name: string;
+  face: string;
+}
+
+interface InlineSharePlaneDecoded {
+  title: string;
+  cover: string;
+  aid: number;
+  bvid: string;
+  author: string;
+  mid: number;
+}
+
+interface InlineUgcCardBodyDecoded {
+  uri: string;
+  title: string;
+  cover: string;
+  viewContent: string;
+  danmakuText: string;
+  durationText: string;
+  desc: string;
+  playerArgs: InlinePlayerArgsDecoded;
+  args: InlineArgsDecoded;
+  upInfo: InlineUpInfoDecoded;
+  sharePlane: InlineSharePlaneDecoded;
+  avatar: InlineUpInfoDecoded;
+}
+
+interface InlineOgvCardBodyDecoded {
+  uri: string;
+  title: string;
+  cover: string;
+  playerArgs: InlinePlayerArgsDecoded;
 }
 
 interface SuggestCardDecoded {
@@ -179,6 +230,115 @@ export function mapDurationToGrpcDurationList(duration: number): string {
     return String(d);
   }
   return '';
+}
+
+/** 判定 App 搜索结果（gRPC / REST）中的视频条目 goto 是否为有效 UGC 视频（普通视频 `av` 或热搜/热点置顶内联大卡 `ugc_inline`） */
+export function isSupportedAppSearchVideoGoto(gotoVal: string): boolean {
+  const clean: string = gotoVal.trim().toLowerCase();
+  return clean === 'av' || clean === 'ugc_inline';
+}
+
+/**
+ * 解析内联视频卡片（`ugc_inline`）底部副标题中的相对发布时间（如 `分析学爱好者 · 3小时前`、`最强水法upp · 昨天 00:51`、`UP · 12-26`）：
+ * - 优先提取最后一个中点分隔段；无法识别时安全返回 `0`；
+ * - 支持通过 `nowSec` 注入当前 Unix 秒级时间戳以保证单测确定性。
+ */
+export function parseInlineRelativePtime(
+  desc: string,
+  nowSec: number = Math.floor(Date.now() / 1000)
+): number {
+  const raw: string = stripBasicHtml(desc);
+  if (raw === '') {
+    return 0;
+  }
+  const safeNow: number = Number.isFinite(nowSec) && nowSec >= 946684800
+    ? Math.floor(nowSec)
+    : Math.floor(Date.now() / 1000);
+  const parts: string[] = raw.split(/[·•]/);
+  let token: string = '';
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const s: string = parts[i].trim();
+    if (s !== '') {
+      token = s;
+      break;
+    }
+  }
+  if (token === '') {
+    return 0;
+  }
+  if (token === '刚刚') {
+    return safeNow;
+  }
+  const secMatch: RegExpMatchArray | null = token.match(/^(\d{1,4})\s*秒前$/);
+  if (secMatch !== null && secMatch.length > 1) {
+    const n: number = Number(secMatch[1]);
+    return Number.isFinite(n) && n >= 0 ? Math.max(946684800, safeNow - Math.floor(n)) : 0;
+  }
+  const minMatch: RegExpMatchArray | null = token.match(/^(\d{1,4})\s*分钟前$/);
+  if (minMatch !== null && minMatch.length > 1) {
+    const n: number = Number(minMatch[1]);
+    return Number.isFinite(n) && n >= 0 ? Math.max(946684800, safeNow - Math.floor(n) * 60) : 0;
+  }
+  const hrMatch: RegExpMatchArray | null = token.match(/^(\d{1,4})\s*小时前$/);
+  if (hrMatch !== null && hrMatch.length > 1) {
+    const n: number = Number(hrMatch[1]);
+    return Number.isFinite(n) && n >= 0 ? Math.max(946684800, safeNow - Math.floor(n) * 3600) : 0;
+  }
+  const dayMatch: RegExpMatchArray | null = token.match(/^(\d{1,4})\s*天前$/);
+  if (dayMatch !== null && dayMatch.length > 1) {
+    const n: number = Number(dayMatch[1]);
+    return Number.isFinite(n) && n >= 0 ? Math.max(946684800, safeNow - Math.floor(n) * 86400) : 0;
+  }
+  const recentDayMatch: RegExpMatchArray | null = token.match(/^(昨天|前天)(?:\s+(\d{1,2}):(\d{1,2}))?$/);
+  if (recentDayMatch !== null && recentDayMatch.length > 1) {
+    const dayOffset: number = recentDayMatch[1] === '前天' ? 2 : 1;
+    if (recentDayMatch[2] !== undefined && recentDayMatch[3] !== undefined) {
+      const hh: number = Number(recentDayMatch[2]);
+      const mm: number = Number(recentDayMatch[3]);
+      if (Number.isFinite(hh) && Number.isFinite(mm) && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+        const d: Date = new Date(safeNow * 1000);
+        const dt: Date = new Date(d.getFullYear(), d.getMonth(), d.getDate() - dayOffset, hh, mm, 0);
+        const ts: number = Math.floor(dt.getTime() / 1000);
+        if (Number.isFinite(ts) && ts >= 946684800) {
+          return Math.min(safeNow, ts);
+        }
+      }
+    }
+    return Math.max(946684800, safeNow - dayOffset * 86400);
+  }
+  const ymdMatch: RegExpMatchArray | null = token.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (ymdMatch !== null && ymdMatch.length > 3) {
+    const yy: number = Number(ymdMatch[1]);
+    const mo: number = Number(ymdMatch[2]);
+    const dd: number = Number(ymdMatch[3]);
+    if (yy >= 2000 && mo >= 1 && mo <= 12 && dd >= 1 && dd <= 31) {
+      const dt: Date = new Date(yy, mo - 1, dd, 12, 0, 0);
+      const ts: number = Math.floor(dt.getTime() / 1000);
+      if (Number.isFinite(ts) && ts >= 946684800) {
+        return Math.min(safeNow, ts);
+      }
+    }
+  }
+  const mdMatch: RegExpMatchArray | null = token.match(/^(\d{1,2})[-/.](\d{1,2})$/);
+  if (mdMatch !== null && mdMatch.length > 2) {
+    const mo: number = Number(mdMatch[1]);
+    const dd: number = Number(mdMatch[2]);
+    if (mo >= 1 && mo <= 12 && dd >= 1 && dd <= 31) {
+      const nowDate: Date = new Date(safeNow * 1000);
+      let yy: number = nowDate.getFullYear();
+      let dt: Date = new Date(yy, mo - 1, dd, 12, 0, 0);
+      let ts: number = Math.floor(dt.getTime() / 1000);
+      if (ts > safeNow + 86400) {
+        yy -= 1;
+        dt = new Date(yy, mo - 1, dd, 12, 0, 0);
+        ts = Math.floor(dt.getTime() / 1000);
+      }
+      if (Number.isFinite(ts) && ts >= 946684800) {
+        return Math.min(safeNow, ts);
+      }
+    }
+  }
+  return 0;
 }
 
 /**
@@ -559,7 +719,7 @@ function decodeShareVideo(buf: Uint8Array, start: number, end: number): ShareVid
   return { bvid: bvid, cid: cid };
 }
 
-function decodeUriVideoMeta(uri: string): UriVideoMetaDecoded {
+export function decodeUriVideoMeta(uri: string): UriVideoMetaDecoded {
   let cid: number = 0;
   let width: number | undefined = undefined;
   let height: number | undefined = undefined;
@@ -771,6 +931,486 @@ function decodeSearchVideoCard(
     isChargeOnly: isChargeOnly,
     width: uriMeta.width,
     height: uriMeta.height,
+    trackId: itemTrackId
+  };
+}
+
+function emptyInlinePlayerArgs(): InlinePlayerArgsDecoded {
+  return { aid: 0, cid: 0, epId: 0, seasonId: 0, durationSec: 0 };
+}
+
+function decodeInlinePlayerArgs(buf: Uint8Array, start: number, end: number): InlinePlayerArgsDecoded {
+  let aid: number = 0;
+  let cid: number = 0;
+  let epId: number = 0;
+  let seasonId: number = 0;
+  let durationSec: number = 0;
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 2 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      aid = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 3 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      cid = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 7 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      epId = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 10 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      durationSec = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 11 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      seasonId = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  return { aid: aid, cid: cid, epId: epId, seasonId: seasonId, durationSec: durationSec };
+}
+
+function decodeInlineArgs(buf: Uint8Array, start: number, end: number): InlineArgsDecoded {
+  let aid: number = 0;
+  let mid: number = 0;
+  let author: string = '';
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 5 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      mid = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 6 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        author = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 9 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      aid = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  return { aid: aid, mid: mid, author: author };
+}
+
+function decodeInlineUpInfo(buf: Uint8Array, start: number, end: number, isAvatar: boolean): InlineUpInfoDecoded {
+  let mid: number = 0;
+  let name: string = '';
+  let face: string = '';
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (isAvatar) {
+      if (fnum === 1 && wire === 2) {
+        const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+        pos = sl.nextPos;
+        if (sl.ok) {
+          face = decodeUtf8Pure(buf, sl.start, sl.end);
+        }
+      } else if (fnum === 4 && wire === 2) {
+        const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+        pos = sl.nextPos;
+        if (sl.ok) {
+          name = decodeUtf8Pure(buf, sl.start, sl.end);
+        }
+      } else if (fnum === 5 && wire === 0) {
+        const v: VarintReadResult = readVarint(buf, pos, end);
+        mid = Math.max(0, toSafeNumber(v.val));
+        pos = v.nextPos;
+      } else {
+        pos = skipWireField(buf, pos, wire, end);
+      }
+    } else {
+      if (fnum === 1 && wire === 0) {
+        const v: VarintReadResult = readVarint(buf, pos, end);
+        mid = Math.max(0, toSafeNumber(v.val));
+        pos = v.nextPos;
+      } else if (fnum === 2 && wire === 2) {
+        const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+        pos = sl.nextPos;
+        if (sl.ok) {
+          name = decodeUtf8Pure(buf, sl.start, sl.end);
+        }
+      } else if (fnum === 3 && wire === 2) {
+        const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+        pos = sl.nextPos;
+        if (sl.ok) {
+          face = decodeUtf8Pure(buf, sl.start, sl.end);
+        }
+      } else {
+        pos = skipWireField(buf, pos, wire, end);
+      }
+    }
+  }
+  return { mid: mid, name: name, face: face };
+}
+
+function decodeInlineSharePlane(buf: Uint8Array, start: number, end: number): InlineSharePlaneDecoded {
+  let title: string = '';
+  let cover: string = '';
+  let aid: number = 0;
+  let bvid: string = '';
+  let author: string = '';
+  let mid: number = 0;
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        title = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 4 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        cover = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 5 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      aid = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 6 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        bvid = decodeUtf8Pure(buf, sl.start, sl.end).trim();
+      }
+    } else if (fnum === 8 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        author = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 9 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      mid = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  return { title: title, cover: cover, aid: aid, bvid: bvid, author: author, mid: mid };
+}
+
+function decodeInlineUgcCardBody(buf: Uint8Array, start: number, end: number): InlineUgcCardBodyDecoded {
+  let uri: string = '';
+  let title: string = '';
+  let cover: string = '';
+  let viewContent: string = '';
+  let danmakuText: string = '';
+  let durationText: string = '';
+  let desc: string = '';
+  let playerArgs: InlinePlayerArgsDecoded = emptyInlinePlayerArgs();
+  let args: InlineArgsDecoded = { aid: 0, mid: 0, author: '' };
+  let upInfo: InlineUpInfoDecoded = { mid: 0, name: '', face: '' };
+  let sharePlane: InlineSharePlaneDecoded = { title: '', cover: '', aid: 0, bvid: '', author: '', mid: 0 };
+  let avatar: InlineUpInfoDecoded = { mid: 0, name: '', face: '' };
+
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        uri = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        title = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 3 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        playerArgs = decodeInlinePlayerArgs(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 5 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        args = decodeInlineArgs(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 8 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        cover = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 11 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        viewContent = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 12 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        danmakuText = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 13 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        upInfo = decodeInlineUpInfo(buf, sl.start, sl.end, false);
+      }
+    } else if (fnum === 21 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        sharePlane = decodeInlineSharePlane(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 23 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        avatar = decodeInlineUpInfo(buf, sl.start, sl.end, true);
+      }
+    } else if (fnum === 24 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        durationText = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 25 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        desc = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  return {
+    uri: uri,
+    title: title,
+    cover: cover,
+    viewContent: viewContent,
+    danmakuText: danmakuText,
+    durationText: durationText,
+    desc: desc,
+    playerArgs: playerArgs,
+    args: args,
+    upInfo: upInfo,
+    sharePlane: sharePlane,
+    avatar: avatar
+  };
+}
+
+/**
+ * 解码热搜/热点置顶内联大卡（`Item` 字段 `27`，`goto="ugc_inline"`）：
+ * - B 站热搜词条在综合搜索返回中会将最核心的目标原视频单独置顶为 `ugc_inline` 卡片，并从后续普通 `av`（字段 `37`）列表中去重移除；
+ * - 未解析此卡片会导致点击热搜榜后丢失主视频、仅剩蹭标题的低播放搬运/关联视频。
+ */
+function decodeSearchUgcInlineCard(
+  buf: Uint8Array,
+  start: number,
+  end: number,
+  paramStr: string,
+  uri: string,
+  itemTrackId: string,
+  nowSec: number
+): GrpcSearchVideoRaw | null {
+  let title: string = '';
+  let cover: string = '';
+  let author: string = '';
+  let danmaku: number = 0;
+  let mid: number = 0;
+  let play: number = 0;
+  let body: InlineUgcCardBodyDecoded | null = null;
+
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        title = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        cover = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 3 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        author = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 4 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      danmaku = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 7 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      mid = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 8 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      play = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 9 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        body = decodeInlineUgcCardBody(buf, sl.start, sl.end);
+      }
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+
+  let aid: number = /^\d+$/.test(paramStr.trim()) ? Math.floor(Number(paramStr.trim())) : 0;
+  if (!Number.isFinite(aid) || aid < 0) {
+    aid = 0;
+  }
+  if (aid <= 0 && body !== null) {
+    if (body.playerArgs.aid > 0) {
+      aid = body.playerArgs.aid;
+    } else if (body.sharePlane.aid > 0) {
+      aid = body.sharePlane.aid;
+    } else if (body.args.aid > 0) {
+      aid = body.args.aid;
+    }
+  }
+  let bvid: string = body !== null ? body.sharePlane.bvid : '';
+  if (bvid === '' && aid > 0) {
+    bvid = avToBv(aid);
+  }
+  if (bvid === '' && aid <= 0) {
+    return null;
+  }
+
+  const outerMeta: UriVideoMetaDecoded = decodeUriVideoMeta(uri);
+  const innerMeta: UriVideoMetaDecoded = (body !== null && body.uri !== '' && body.uri !== uri)
+    ? decodeUriVideoMeta(body.uri)
+    : { cid: 0 };
+  const effWidth: number | undefined = outerMeta.width !== undefined ? outerMeta.width : innerMeta.width;
+  const effHeight: number | undefined = outerMeta.height !== undefined ? outerMeta.height : innerMeta.height;
+  let cid: number = body !== null ? body.playerArgs.cid : 0;
+  if (cid <= 0 && outerMeta.cid > 0) {
+    cid = outerMeta.cid;
+  }
+  if (cid <= 0 && innerMeta.cid > 0) {
+    cid = innerMeta.cid;
+  }
+  if (title === '' && body !== null) {
+    title = body.title !== '' ? body.title : body.sharePlane.title;
+  }
+  if (cover === '' && body !== null) {
+    cover = body.cover !== '' ? body.cover : body.sharePlane.cover;
+  }
+  if (author === '' && body !== null) {
+    if (body.upInfo.name !== '') {
+      author = body.upInfo.name;
+    } else if (body.avatar.name !== '') {
+      author = body.avatar.name;
+    } else if (body.sharePlane.author !== '') {
+      author = body.sharePlane.author;
+    } else {
+      author = body.args.author;
+    }
+  }
+  if (mid <= 0 && body !== null) {
+    if (body.upInfo.mid > 0) {
+      mid = body.upInfo.mid;
+    } else if (body.avatar.mid > 0) {
+      mid = body.avatar.mid;
+    } else if (body.sharePlane.mid > 0) {
+      mid = body.sharePlane.mid;
+    } else {
+      mid = body.args.mid;
+    }
+  }
+  const face: string = body !== null
+    ? (body.upInfo.face !== '' ? body.upInfo.face : body.avatar.face)
+    : '';
+  const viewContent: string = body !== null ? body.viewContent : '';
+  if (danmaku <= 0 && body !== null && /^\d+$/.test(body.danmakuText.trim())) {
+    const parsedDm: number = Number(body.danmakuText.trim());
+    if (Number.isFinite(parsedDm) && parsedDm > 0) {
+      danmaku = Math.floor(parsedDm);
+    }
+  }
+  let durationText: string = body !== null ? body.durationText : '';
+  if (durationText === '' && body !== null && body.playerArgs.durationSec > 0) {
+    durationText = String(body.playerArgs.durationSec);
+  }
+  const ptime: number = body !== null ? parseInlineRelativePtime(body.desc, nowSec) : 0;
+
+  return {
+    aid: aid,
+    bvid: bvid,
+    cid: cid,
+    title: title,
+    cover: cover,
+    author: author,
+    mid: mid,
+    face: face,
+    play: play,
+    viewContent: viewContent,
+    danmaku: danmaku,
+    durationText: durationText,
+    ptime: ptime,
+    badgeText: '',
+    isChargeOnly: false,
+    width: effWidth,
+    height: effHeight,
     trackId: itemTrackId
   };
 }
@@ -1060,16 +1700,172 @@ function decodeSearchBangumiCard(
   };
 }
 
+function decodeInlineOgvCardBody(buf: Uint8Array, start: number, end: number): InlineOgvCardBodyDecoded {
+  let uri: string = '';
+  let title: string = '';
+  let cover: string = '';
+  let playerArgs: InlinePlayerArgsDecoded = emptyInlinePlayerArgs();
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        uri = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        title = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 3 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        playerArgs = decodeInlinePlayerArgs(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 8 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        cover = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  return { uri: uri, title: title, cover: cover, playerArgs: playerArgs };
+}
+
+/** 解码番剧/国创/影视置顶内联大卡（`Item` 字段 `35`，`goto="ogv_inline"`） */
+function decodeSearchOgvInlineCard(
+  buf: Uint8Array,
+  start: number,
+  end: number,
+  uri: string
+): GrpcSearchBangumiRaw | null {
+  let title: string = '';
+  let cover: string = '';
+  let seasonTypeName: string = '';
+  let body: InlineOgvCardBodyDecoded | null = null;
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        title = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        cover = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 10 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        body = decodeInlineOgvCardBody(buf, sl.start, sl.end);
+      }
+    } else if (fnum === 15 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        const badge: string = decodeReasonStyleText(buf, sl.start, sl.end);
+        if (badge !== '') {
+          seasonTypeName = badge;
+        }
+      }
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+
+  let seasonId: number = body !== null ? body.playerArgs.seasonId : 0;
+  if (seasonId <= 0) {
+    const sm: RegExpMatchArray | null = uri.match(/\/ss(\d+)/i);
+    if (sm !== null && sm.length > 1) {
+      const parsed: number = Number(sm[1]);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        seasonId = Math.floor(parsed);
+      }
+    }
+  }
+  if (seasonId <= 0) {
+    return null;
+  }
+  let epId: number = body !== null ? body.playerArgs.epId : 0;
+  if (epId <= 0) {
+    const epSrc: string = (body !== null && body.uri !== '') ? body.uri : uri;
+    const em: RegExpMatchArray | null = epSrc.match(/\/ep(\d+)/i);
+    if (em !== null && em.length > 1) {
+      const parsedEp: number = Number(em[1]);
+      if (Number.isFinite(parsedEp) && parsedEp > 0) {
+        epId = Math.floor(parsedEp);
+      }
+    }
+  }
+  if (title === '' && body !== null) {
+    title = body.title;
+  }
+  if (cover === '' && body !== null) {
+    cover = body.cover;
+  }
+  return {
+    seasonId: seasonId,
+    epId: epId,
+    title: stripBasicHtml(title),
+    cover: cover,
+    score: '',
+    indexShow: '',
+    seasonTypeName: seasonTypeName !== '' ? seasonTypeName : '番剧',
+    desc: ''
+  };
+}
+
+function canonicalGrpcVideoKey(v: GrpcSearchVideoRaw): string {
+  const bv: string = v.bvid.trim();
+  if (bv !== '') {
+    return bv.startsWith('bv') || bv.startsWith('BV') ? ('BV' + bv.substring(2)) : bv;
+  }
+  if (v.aid > 0) {
+    return 'av_' + String(Math.floor(v.aid));
+  }
+  return '';
+}
+
 /** 解码 `bilibili.polymer.app.search.v1.SearchAllResponse` */
-export function decodeSearchAllReply(buf: Uint8Array, requestKeyword: string = ''): SearchAllGrpcDecoded {
+export function decodeSearchAllReply(
+  buf: Uint8Array,
+  requestKeyword: string = '',
+  nowSec: number = Math.floor(Date.now() / 1000)
+): SearchAllGrpcDecoded {
   let keyword: string = requestKeyword;
   let trackId: string = '';
   let nextCursor: string = '';
   let correctedKeyword: string = '';
   let correctionTitle: string = '';
   const videos: GrpcSearchVideoRaw[] = [];
+  const seenVideoKeys: Set<string> = new Set<string>();
   const authors: GrpcSearchAuthorRaw[] = [];
   const bangumis: GrpcSearchBangumiRaw[] = [];
+  const seenSeasonIds: Set<number> = new Set<number>();
 
   let pos: number = 0;
   const end: number = buf.byteLength;
@@ -1141,7 +1937,7 @@ export function decodeSearchAllReply(buf: Uint8Array, requestKeyword: string = '
             if (sub.ok) {
               itemTrackId = decodeUtf8Pure(buf, sub.start, sub.end);
             }
-          } else if ((ifn === 15 || ifn === 23 || ifn === 36 || ifn === 37 || ifn === 38) && iwr === 2) {
+          } else if ((ifn === 15 || ifn === 23 || ifn === 27 || ifn === 35 || ifn === 36 || ifn === 37 || ifn === 38) && iwr === 2) {
             const sub: ByteSliceResult = readLengthDelimited(buf, ip, sl.end);
             ip = sub.nextPos;
             if (sub.ok) {
@@ -1163,12 +1959,31 @@ export function decodeSearchAllReply(buf: Uint8Array, requestKeyword: string = '
             correctedKeyword = extracted;
             correctionTitle = stripBasicHtml(sug.title);
           }
+        } else if (cardField === 27 && cardEnd > cardStart && (itemGoto === '' || isSupportedAppSearchVideoGoto(itemGoto))) {
+          const v: GrpcSearchVideoRaw | null = decodeSearchUgcInlineCard(
+            buf, cardStart, cardEnd, itemParam, itemUri, itemTrackId !== '' ? itemTrackId : trackId, nowSec
+          );
+          if (v !== null) {
+            const vKey: string = canonicalGrpcVideoKey(v);
+            if (vKey === '' || !seenVideoKeys.has(vKey)) {
+              if (vKey !== '') {
+                seenVideoKeys.add(vKey);
+              }
+              videos.push(v);
+            }
+          }
         } else if (cardField === 37 && cardEnd > cardStart && (itemGoto === '' || itemGoto === 'av')) {
           const v: GrpcSearchVideoRaw | null = decodeSearchVideoCard(
             buf, cardStart, cardEnd, itemParam, itemUri, itemTrackId !== '' ? itemTrackId : trackId
           );
           if (v !== null) {
-            videos.push(v);
+            const vKey: string = canonicalGrpcVideoKey(v);
+            if (vKey === '' || !seenVideoKeys.has(vKey)) {
+              if (vKey !== '') {
+                seenVideoKeys.add(vKey);
+              }
+              videos.push(v);
+            }
           }
         } else if ((cardField === 23 || cardField === 36) && cardEnd > cardStart) {
           const au: GrpcSearchAuthorRaw | null = decodeSearchAuthorCard(
@@ -1177,9 +1992,16 @@ export function decodeSearchAllReply(buf: Uint8Array, requestKeyword: string = '
           if (au !== null) {
             authors.push(au);
           }
+        } else if (cardField === 35 && cardEnd > cardStart && (itemGoto === '' || itemGoto === 'ogv_inline' || itemGoto === 'bangumi')) {
+          const bgm: GrpcSearchBangumiRaw | null = decodeSearchOgvInlineCard(buf, cardStart, cardEnd, itemUri);
+          if (bgm !== null && !seenSeasonIds.has(bgm.seasonId)) {
+            seenSeasonIds.add(bgm.seasonId);
+            bangumis.push(bgm);
+          }
         } else if (cardField === 38 && cardEnd > cardStart) {
           const bgm: GrpcSearchBangumiRaw | null = decodeSearchBangumiCard(buf, cardStart, cardEnd, itemParam);
-          if (bgm !== null) {
+          if (bgm !== null && !seenSeasonIds.has(bgm.seasonId)) {
+            seenSeasonIds.add(bgm.seasonId);
             bangumis.push(bgm);
           }
         }

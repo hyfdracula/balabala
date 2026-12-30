@@ -37,9 +37,11 @@ import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   AudioTrackItem,
   FavFolderItem,
+  ListenUpSourceItem,
   LocalAudioPlaylist,
   OfflineCacheItem,
   PlayerRouteParam,
+  UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
@@ -63,6 +65,8 @@ import {
   resolveVisibleListenPlaylistSections
 } from './ListenPlaylistOrderConfig';
 import { ListenPlaylistOrderSheetContent } from './ListenPlaylistOrderSheet';
+import { LISTEN_UP_SOURCE_SORT_PUBDATE } from './ListenUpSourceRules';
+import { ListenUpSourcesPane } from './ListenUpSourcesPane';
 
 interface ListenPartitionOpt {
   rid: number;
@@ -117,6 +121,7 @@ export struct ListenTabPage {
     DEFAULT_LISTEN_PLAYLIST_ORDER_KEY;
   @StorageLink(StorageKeys.LISTEN_PLAYLIST_DETAIL_OPEN) listenPlaylistDetailOpen: boolean = false;
   @StorageLink(StorageKeys.LISTEN_RESET_PLAYLIST_DETAIL_TICK) @Watch('onResetPlaylistDetailTick') listenResetDetailTick: number = 0;
+  @StorageLink(StorageKeys.LISTEN_UP_SOURCES_REV) listenUpSourcesRev: number = 0;
   @StorageLink('listenSearchFocusTick') @Watch('onSearchTrigger') listenSearchFocusTick: number = 0;
 
   @StorageLink('audioActive') audioActive: boolean = false;
@@ -168,6 +173,9 @@ export struct ListenTabPage {
   @State private radioItems: VideoCardItem[] = [];
   @State private radioLoading: boolean = false;
   @State private radioError: string = '';
+
+  // 来源：UP 主自动连播刷新触发器
+  @State private sourcesRefreshTick: number = 0;
 
   // 半模态弹窗（创建歌单 / 单曲操作）
   @State private appliedWinWidthVp: number = 390;
@@ -404,6 +412,10 @@ export struct ListenTabPage {
     } else if (this.listenActiveSub === 'radio') {
       if (force || !this.radioLoadedOnce || this.radioItems.length === 0) {
         void this.loadRadioLives();
+      }
+    } else if (this.listenActiveSub === 'sources') {
+      if (force) {
+        this.sourcesRefreshTick += 1;
       }
     }
   }
@@ -2175,6 +2187,61 @@ export struct ListenTabPage {
         }
         .width('100%')
 
+        if (this.menuTrack.artistMid > 0) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.headphones'))
+              .fontSize(15)
+              .fontColor([this.listenUpSourcesRev >= 0 && PrefsStore.isListenUpSource(this.menuTrack.artistMid)
+                ? Tokens.accent : Tokens.fg])
+              .flexShrink(0)
+            Text(
+              this.listenUpSourcesRev >= 0 && PrefsStore.isListenUpSource(this.menuTrack.artistMid)
+                ? ('已加入听视频来源：' + (this.menuTrack.artist !== '' ? this.menuTrack.artist : '该 UP 主') + '（点击移出）')
+                : ('将 UP 主「' + (this.menuTrack.artist !== '' ? this.menuTrack.artist : '该 UP 主') + '」加入听视频来源')
+            )
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.listenUpSourcesRev >= 0 && PrefsStore.isListenUpSource(this.menuTrack.artistMid)
+                ? Tokens.accent : Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .id('listen_track_menu_up_source_btn')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(this.listenUpSourcesRev >= 0 && PrefsStore.isListenUpSource(this.menuTrack.artistMid)
+            ? Tokens.accentSoft : Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            const tr: AudioTrackItem | null = this.menuTrack;
+            if (tr !== null && tr.artistMid > 0) {
+              const upName: string = tr.artist !== '' ? tr.artist : ('UP ' + String(tr.artistMid));
+              const added: boolean = PrefsStore.toggleListenUpSource({
+                mid: tr.artistMid,
+                name: upName,
+                face: tr.artistFace,
+                sign: '',
+                fans: 0,
+                addedAt: Date.now(),
+                lastPlayedAt: 0,
+                totalVideos: 0,
+                sortOrder: LISTEN_UP_SOURCE_SORT_PUBDATE
+              });
+              if (added) {
+                Haptics.success();
+                Toast.ok('已加入听视频来源「' + upName + '」');
+              } else {
+                Haptics.soft();
+                Toast.info('已移出听视频来源「' + upName + '」');
+              }
+            }
+            this.sheetOpen = false;
+          })
+        }
+
         Text('加入本地自建歌单')
           .fontSize(12.5)
           .fontWeight(FontWeight.Medium)
@@ -2254,6 +2321,26 @@ export struct ListenTabPage {
               this.playlistPane()
             } else if (this.listenActiveSub === 'queue') {
               this.queueAndSearchPane()
+            } else if (this.listenActiveSub === 'sources') {
+              ListenUpSourcesPane({
+                appliedWinWidthVp: this.appliedWinWidthVp,
+                bottomInset: this.bottomInset,
+                refreshTick: this.sourcesRefreshTick,
+                onOpenTrackMenu: (tr: AudioTrackItem) => {
+                  this.openTrackMenu(tr);
+                },
+                onOpenUpSpace: (src: ListenUpSourceItem) => {
+                  const p: UpSpaceRouteParam = {
+                    mid: src.mid,
+                    name: src.name,
+                    face: src.face
+                  };
+                  this.stack.pushPathByName('up_space', p);
+                },
+                onNeedLogin: () => {
+                  this.stack.pushPathByName('login', null);
+                }
+              })
             } else {
               this.radioPane()
             }

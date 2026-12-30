@@ -3387,13 +3387,13 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.uiwindow_split_2x1_fill'),
                 title: '自动播放时弹出播放控件',
-                subtitle: '开启后（默认）进入视频、切集或直播自动播放时短暂显示控制栏；关闭后直接纯净起播，点按画面随时呼出（暂停、流量拦截或报错时仍自动显示）',
+                subtitle: '开启后（默认）进入视频、切集或直播起播时短暂显示控制栏；关闭后自动起播与手动起播均不主动弹出或滞留控制栏，点按画面随时呼出（播中暂停、流量拦截或报错时仍自动显示）',
                 isOn: this.cfg.showControlsOnAutoPlay,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.showControlsOnAutoPlay = v; });
-                  Toast.ok(v ? '已开启自动播放时弹出播放控件' : '已关闭自动起播弹出控件，将直接纯净播放');
+                  Toast.ok(v ? '已开启自动播放时弹出播放控件' : '已关闭起播自动弹出控件，自动与手动起播均保持纯净画面');
                 }
               })
                 .id('settings_player_show_controls_on_autoplay')

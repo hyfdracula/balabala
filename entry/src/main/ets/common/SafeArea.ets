@@ -34,7 +34,9 @@ import { isMultiWindowStatusCode, WindowStatusCache } from './WindowStatusCache'
 import { StorageKeys } from './StorageKeys';
 import { extractDisplayColorSpaceLabels } from '../core/player/VideoColorRules';
 import {
+  SafeTopInsetResult,
   SystemBarVisibilityState,
+  resolveSafeTopInsets,
   resolveSystemBarVisibility
 } from '../feature/player/PlayerStatusBarPolicy';
 
@@ -211,6 +213,7 @@ export class SafeArea {
   private static pendingPersistSysBar: number = -1;
   private static settledInsetsTimer1: number = -1;
   private static settledInsetsTimer2: number = -1;
+  private static lastRefreshHadValidSysTop: boolean = false;
   private static bottomLeftCornerVp: number = 0;
   private static bottomRightCornerVp: number = 0;
   private static lastCutoutBoundsVp: string = '';
@@ -859,7 +862,7 @@ export class SafeArea {
       const win: window.Window = SafeArea.mainWin;
       void SafeArea.syncActiveSystemBarVisibility(win, false).then(() => {
         if (!stillHideStatus && !SafeArea.shouldHideStatusBar() && SafeArea.mainWin === win) {
-          SafeArea.refreshInsets(win, true);
+          SafeArea.refreshInsetsAfterStatusBarRestore(win);
           void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
         }
       });
@@ -894,7 +897,7 @@ export class SafeArea {
       const win: window.Window = SafeArea.mainWin;
       void SafeArea.syncActiveSystemBarVisibility(win, false).then(() => {
         if (!SafeArea.shouldHideStatusBar() && SafeArea.mainWin === win) {
-          SafeArea.refreshInsets(win, true);
+          SafeArea.refreshInsetsAfterStatusBarRestore(win);
           void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
         } else if (!SafeArea.shouldHideSystemBars() && SafeArea.mainWin === win) {
           SafeArea.refreshCutout(win);
@@ -1046,7 +1049,7 @@ export class SafeArea {
       SafeArea.pendingPostRotateExitRestore = false;
       if (!SafeArea.shouldHideSystemBars()) {
         SafeArea.syncWindowBackground(SafeArea.isInDarkSurface() ? '#000000' : SafeArea.appThemeBg, false);
-        SafeArea.refreshInsets(win, true);
+        SafeArea.refreshInsetsAfterStatusBarRestore(win);
         if (SafeArea.shouldHideStatusBar()) {
           void SafeArea.syncActiveSystemBarVisibility(win, false);
         } else {
@@ -1060,7 +1063,7 @@ export class SafeArea {
       }
     } else if (wasRotating && !SafeArea.shouldHideSystemBars()) {
       SafeArea.syncWindowBackground(SafeArea.isInDarkSurface() ? '#000000' : SafeArea.appThemeBg, false);
-      SafeArea.refreshInsets(win, true);
+      SafeArea.refreshInsetsAfterStatusBarRestore(win);
       if (SafeArea.shouldHideStatusBar()) {
         void SafeArea.syncActiveSystemBarVisibility(win, false);
       }
@@ -1389,6 +1392,14 @@ export class SafeArea {
     }, 450);
   }
 
+  /** 恢复状态栏可见后刷新安全区：若 SceneBoard 尚未回传 TYPE_SYSTEM 高度，补挂一次落定重采确保跨折叠/旋转不滞留旧值 */
+  private static refreshInsetsAfterStatusBarRestore(win: window.Window): void {
+    SafeArea.refreshInsets(win, true);
+    if (!SafeArea.lastRefreshHadValidSysTop && !SafeArea.shouldHideStatusBar() && SafeArea.mainWin === win) {
+      SafeArea.scheduleSettledInsetsRefresh();
+    }
+  }
+
   static refreshInsets(win: window.Window, forceWrite: boolean = false): void {
     // 全屏态/纯净沉浸/播放页隐藏状态栏或旋转在途时跳过避让区抖动回写，避免横竖屏旋转与隐藏顶栏期间触发全站 40+ topInset/bottomInset 订阅者无谓重排
     if (!forceWrite && (SafeArea.shouldHideStatusBar() || SafeArea.rotationInProgress)) {
@@ -1415,24 +1426,19 @@ export class SafeArea {
     } catch (_e) {
     }
     const cutTop: number = SafeArea.cutoutTopPxOf(win);
-    const rawTop: number = SafeArea.toVp(win, Math.max(sysTop, cutTop));
     const prevTop: number | undefined = AppStorage.get<number>('topInset');
-    const safePrevTop: number = prevTop !== undefined && Number.isFinite(prevTop) && prevTop >= 20 && prevTop <= 76
-      ? Math.ceil(prevTop)
-      : 40;
-    const statusHiddenNow: boolean = SafeArea.shouldHideStatusBar();
-    const topVp: number = (statusHiddenNow || rawTop <= 0)
-      ? safePrevTop
-      : Math.min(76, Math.max(20, Math.ceil(rawTop)));
-
-    const rawSysBar: number = SafeArea.toVp(win, sysTop);
     const prevSysBar: number | undefined = AppStorage.get<number>('sysStatusBarVp');
-    const safePrevSysBar: number = prevSysBar !== undefined && Number.isFinite(prevSysBar) && prevSysBar >= 24 && prevSysBar <= 56
-      ? Math.ceil(prevSysBar)
-      : Math.min(54, Math.max(24, topVp));
-    const sysBarVp: number = (statusHiddenNow || rawSysBar <= 0)
-      ? safePrevSysBar
-      : Math.min(56, Math.max(24, Math.ceil(rawSysBar)));
+    const statusHiddenNow: boolean = SafeArea.shouldHideStatusBar();
+    const topRes: SafeTopInsetResult = resolveSafeTopInsets({
+      statusBarHidden: statusHiddenNow,
+      sysTopVp: SafeArea.toVp(win, sysTop),
+      cutoutTopVp: SafeArea.toVp(win, cutTop),
+      prevTopInset: prevTop,
+      prevSysStatusBarVp: prevSysBar
+    });
+    SafeArea.lastRefreshHadValidSysTop = topRes.hasValidSysTop;
+    const topVp: number = topRes.topInsetVp;
+    const sysBarVp: number = topRes.sysStatusBarVp;
 
     const sysBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
     const navBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
@@ -1445,6 +1451,8 @@ export class SafeArea {
 
     if (!statusHiddenNow && prevTop !== topVp) {
       AppStorage.setOrCreate('topInset', topVp);
+      DiagLog.record('INSET', 'top=' + String(topVp) + ' prev=' + String(prevTop ?? -1) +
+        ' sysPx=' + String(sysTop) + ' cutPx=' + String(cutTop));
     }
     if (!statusHiddenNow && prevSysBar !== sysBarVp) {
       AppStorage.setOrCreate('sysStatusBarVp', sysBarVp);
@@ -1454,7 +1462,7 @@ export class SafeArea {
     }
     SafeArea.refreshScreenCorners(win, botVp);
     SafeArea.refreshCutout(win);
-    if ((rawTop > 0 || rawBot > 0) && !statusHiddenNow && !SafeArea.rotationInProgress) {
+    if ((topRes.hasValidSysTop || rawBot > 0) && !statusHiddenNow && !SafeArea.rotationInProgress) {
       SafeArea.persistInsets(topVp, botVp, sysBarVp);
     }
   }
@@ -1762,6 +1770,7 @@ export class SafeArea {
     AppStorage.setOrCreate('playerRouteActive', false);
     SafeArea.clearPersistInsetsTimer();
     SafeArea.clearSettledInsetsTimers();
+    SafeArea.lastRefreshHadValidSysTop = false;
     SafeArea.stopGravityRotationWatch();
     SafeArea.fullscreenReqSeq += 1;
     SafeArea.lastCutoutBoundsVp = '';
@@ -2369,7 +2378,7 @@ export class SafeArea {
     }
     await SafeArea.syncKeepScreenOnAsync(true);
     SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
-    SafeArea.refreshInsets(win, true);
+    SafeArea.refreshInsetsAfterStatusBarRestore(win);
     if (!SafeArea.shouldHideStatusBar()) {
       await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
     }
@@ -2510,7 +2519,7 @@ export class SafeArea {
     SafeArea.refreshCutout(win);
     if (!isFullscreen && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
       SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
-      SafeArea.refreshInsets(win, true);
+      SafeArea.refreshInsetsAfterStatusBarRestore(win);
       if (!SafeArea.shouldHideStatusBar()) {
         await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
       }
@@ -2682,7 +2691,7 @@ export class SafeArea {
     }
     if (!fullscreen && !SafeArea.pendingPostRotateExitRestore && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
       SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
-      SafeArea.refreshInsets(win, true);
+      SafeArea.refreshInsetsAfterStatusBarRestore(win);
       if (!SafeArea.shouldHideStatusBar()) {
         await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
       }

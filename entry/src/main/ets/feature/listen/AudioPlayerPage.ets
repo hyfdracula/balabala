@@ -61,6 +61,7 @@ import {
   computeAudioPlayerSwipeCollapseProgress,
   shouldCommitAudioPlayerSwipeCollapse
 } from './AudioMiniBarRules';
+import { LISTEN_UP_SOURCE_SORT_PUBDATE } from './ListenUpSourceRules';
 
 const PHONE_VIEW_TABS: SegmentOption[] = [
   { id: 'disc', label: '唱片' },
@@ -113,6 +114,7 @@ export struct AudioPlayerPage {
   @StorageLink('audioMetaRev') @Watch('syncManagerData') audioMetaRev: number = 0;
   @StorageLink('audioSleepMode') audioSleepMode: number = 0;
   @StorageLink('audioSleepRemainSec') audioSleepRemainSec: number = 0;
+  @StorageLink(StorageKeys.LISTEN_UP_SOURCES_REV) listenUpSourcesRev: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
 
   @StorageLink('topInset') topInset: number = 40;
@@ -935,23 +937,98 @@ export struct AudioPlayerPage {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
 
-        Row({ space: 6 }) {
-          Text(this.audioArtist !== '' ? this.audioArtist : 'BalaBala 音频')
-            .fontSize(13.5)
-            .fontColor(Tokens.dim)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          if ((AudioPlayerManager.shared().getCurrentTrack()?.artistMid ?? 0) > 0) {
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(11)
-              .fontColor([Tokens.dim2])
+        Row({ space: 8 }) {
+          Row({ space: 6 }) {
+            Text(this.audioArtist !== '' ? this.audioArtist : 'BalaBala 音频')
+              .fontSize(13.5)
+              .fontColor(Tokens.dim)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
+              .flexShrink(1)
+            if ((AudioPlayerManager.shared().getCurrentTrack()?.artistMid ?? 0) > 0) {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(11)
+                .fontColor([Tokens.dim2])
+                .flexShrink(0)
+            }
+          }
+          .constraintSize({ minWidth: 0 })
+          .flexShrink(1)
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .onClick(() => {
+            this.jumpToArtistSpace();
+          })
+
+          if (!this.audioIsLive && (AudioPlayerManager.shared().getCurrentTrack()?.artistMid ?? 0) > 0) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.headphones'))
+                .fontSize(11.5)
+                .maxFontScale(1.12)
+                .fontColor([
+                  this.listenUpSourcesRev >= 0 &&
+                    PrefsStore.isListenUpSource(AudioPlayerManager.shared().getCurrentTrack()?.artistMid ?? 0)
+                    ? Tokens.accent
+                    : Tokens.dim
+                ])
+              Text(
+                this.listenUpSourcesRev >= 0 &&
+                  PrefsStore.isListenUpSource(AudioPlayerManager.shared().getCurrentTrack()?.artistMid ?? 0)
+                  ? '已加听来源'
+                  : '加入听来源'
+              )
+                .fontSize(11)
+                .maxFontScale(1.15)
+                .maxLines(1)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(
+                  this.listenUpSourcesRev >= 0 &&
+                    PrefsStore.isListenUpSource(AudioPlayerManager.shared().getCurrentTrack()?.artistMid ?? 0)
+                    ? Tokens.accent
+                    : Tokens.dim
+                )
+            }
+            .id('audio_player_up_source_btn')
+            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(
+              this.listenUpSourcesRev >= 0 &&
+                PrefsStore.isListenUpSource(AudioPlayerManager.shared().getCurrentTrack()?.artistMid ?? 0)
+                ? Tokens.accentSoft
+                : Tokens.surface2
+            )
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              const cur: AudioTrackItem | null = AudioPlayerManager.shared().getCurrentTrack();
+              if (cur === null || cur.artistMid <= 0) {
+                return;
+              }
+              const upName: string = cur.artist !== '' ? cur.artist : ('UP ' + String(cur.artistMid));
+              const added: boolean = PrefsStore.toggleListenUpSource({
+                mid: cur.artistMid,
+                name: upName,
+                face: cur.artistFace,
+                sign: '',
+                fans: 0,
+                addedAt: Date.now(),
+                lastPlayedAt: 0,
+                totalVideos: 0,
+                sortOrder: LISTEN_UP_SOURCE_SORT_PUBDATE
+              });
+              if (added) {
+                Haptics.success();
+                Toast.ok('已将「' + upName + '」加入听视频来源');
+              } else {
+                Haptics.soft();
+                Toast.info('已移出听视频来源「' + upName + '」');
+              }
+            })
           }
         }
-        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-        .borderRadius(Tokens.rPill)
-        .onClick(() => {
-          this.jumpToArtistSpace();
-        })
+        .constraintSize({ maxWidth: '100%' })
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)

@@ -2105,7 +2105,7 @@ export struct PlayerMoreOptionsSheetView {
               const nextOn: boolean = !this.showControlsOnAutoPlay;
               Haptics.toggle(nextOn);
               PrefsStore.setShowControlsOnAutoPlay(nextOn);
-              Toast.ok(nextOn ? '已开启自动播放时弹出播放控件' : '已关闭自动起播弹出控件，下次起播生效');
+              Toast.ok(nextOn ? '已开启自动播放时弹出播放控件' : '已关闭起播自动弹出控件，自动与手动起播均保持纯净画面');
             })
         }
         .width('100%')

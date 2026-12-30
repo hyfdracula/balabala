@@ -641,7 +641,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '自动播放时弹出播放控件（进入视频 / 切集 / 直播 / 小窗起播纯净不遮挡开关）',
     simpleTitle: '自动播放时弹出播放控件',
     subtitle: '播放与手势 → 播放设置 → 播放行为',
-    keywords: '播放控件 控制栏 播控 控件 弹出 弹出控件 自动弹出 强制显示 隐藏控件 不弹出 不显示 遮挡 自动播放 起播 进入视频 纯净播放 纯净起播 piliplus PiliPlus 关闭弹出 开关',
+    keywords: '播放控件 控制栏 播控 控件 弹出 弹出控件 自动弹出 强制显示 隐藏控件 不弹出 不显示 遮挡 自动播放 手动播放 手动起播 起播 进入视频 纯净播放 纯净起播 piliplus PiliPlus 关闭弹出 开关',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'show_controls_on_auto_play',

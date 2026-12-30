@@ -6,6 +6,8 @@ import { Toast } from '../../common/Toast';
 import {
   AudioQueueSnapshot,
   AudioTrackItem,
+  AudioUpSourceContinuation,
+  AudioUpSourceCursor,
   LivePlayInfo,
   OfflineCacheItem,
   PlayerRouteParam,
@@ -18,7 +20,21 @@ import {
   VideoStreamTrack,
   VideoViewPoint
 } from '../../common/Types';
+import { BiliUpSpaceApi, UpVideosPage } from '../api/BiliUpSpaceApi';
 import { BiliVideoApi, PlayerV2Meta, qualityLabelOf } from '../api/BiliVideoApi';
+import {
+  UpSourcePageAdvanceMeta,
+  appendUniqueUpSourceTracks,
+  applyMultiUpSourcePageToContinuation,
+  applySingleUpSourcePageToContinuation,
+  formatAudioUpSourceLabel,
+  hasMoreUpSourcePages,
+  normalizeAudioUpSourceContinuation,
+  pickNextMultiUpSourceCursorIndex,
+  resolveContinuousLoopModeForUpSource,
+  shouldFetchMoreUpSourceOnAdvance,
+  shouldPrefetchNextUpSourcePage
+} from '../../feature/listen/ListenUpSourceRules';
 import { BiliHttp } from '../net/BiliHttp';
 import { PrefsStore } from '../storage/PrefsStore';
 import { isResumePositionCompleted, isWatchProgressCompleted } from '../storage/WatchProgressHelper';
@@ -187,6 +203,10 @@ export class AudioPlayerManager {
 
   private initialized: boolean = false;
   private videoReturnMode: boolean = false;
+  private upSourceContinuation: AudioUpSourceContinuation | null = null;
+  private continuationFetchInFlight: boolean = false;
+  private continuationFetchPromise: Promise<number> | null = null;
+  private continuationSeq: number = 0;
 
   private constructor() {}
 
@@ -200,6 +220,7 @@ export class AudioPlayerManager {
     const snap: AudioQueueSnapshot | null = PrefsStore.loadAudioQueueSnapshot();
     if (snap === null || snap.queue.length === 0) {
       this.loopMode = savedLoopMode;
+      this.upSourceContinuation = null;
       this.syncAppStorage(false);
       return;
     }
@@ -209,6 +230,9 @@ export class AudioPlayerManager {
     this.loopMode = normalizeAudioLoopMode(snap.loopMode);
     this.speed = snap.speed;
     this.videoReturnMode = snap.videoReturnMode === true;
+    this.upSourceContinuation = normalizeAudioUpSourceContinuation(
+      snap.upSourceContinuation as Object | undefined
+    );
     const cur: AudioTrackItem | null = this.getCurrentTrack();
     const snapDurMs: number = snap.durationMs !== undefined && snap.durationMs > 0 ? snap.durationMs : 0;
     this.durMs = snapDurMs > 0 ? snapDurMs : (cur !== null && cur.durationSec > 0 ? cur.durationSec * 1000 : 0);
@@ -216,6 +240,19 @@ export class AudioPlayerManager {
       this.posMs = resolveAudioColdStartResumePosMs(this.posMs, this.durMs, cur.isLive === true);
     }
     this.syncAppStorage(true);
+  }
+
+  getUpSourceContinuation(): AudioUpSourceContinuation | null {
+    return this.upSourceContinuation;
+  }
+
+  private clearUpSourceContinuation(): void {
+    this.continuationSeq += 1;
+    this.upSourceContinuation = null;
+    this.continuationFetchInFlight = false;
+    this.continuationFetchPromise = null;
+    AppStorage.setOrCreate(StorageKeys.AUDIO_UP_SOURCE_LABEL, '');
+    AppStorage.setOrCreate(StorageKeys.AUDIO_UP_SOURCE_LOADING_MORE, false);
   }
 
   getLoopMode(): AudioLoopMode {
@@ -372,6 +409,7 @@ export class AudioPlayerManager {
       }
     }
     // 2. 曲末最后 15 秒预热下一首流地址，确保锁屏/后台跨曲零卡顿秒切（单曲循环 / 播完暂停 / 顺序播放末尾自动跳过）
+    this.maybePrefetchUpSourceNextPage();
     if (shouldPrewarmNextAudioTrack(this.loopMode, cur.isLive === true, this.queue.length, this.currentIdx, this.durMs, this.posMs)) {
       const nextIdx: number = this.computeNextIndex(true);
       if (nextIdx >= 0 && nextIdx !== this.currentIdx) {
@@ -457,6 +495,24 @@ export class AudioPlayerManager {
       }
     }
     const sleepConsumed: boolean = SleepTimerManager.shared().consumeAfterCurrentStop(false, true);
+    if (
+      !sleepConsumed &&
+      shouldFetchMoreUpSourceOnAdvance(
+        this.loopMode,
+        this.queue.length,
+        this.currentIdx,
+        true,
+        this.upSourceContinuation
+      )
+    ) {
+      AvPlayerController.extendBackgroundSwitchGrace(10000);
+      void this.advanceAfterUpSourceFetch(true);
+      return;
+    }
+    this.finishTrackCompletedDecision(sleepConsumed);
+  }
+
+  private finishTrackCompletedDecision(sleepConsumed: boolean): void {
     const decision: AudioAutoCompleteDecision = resolveAudioAutoCompleteDecision(
       sleepConsumed,
       this.queue.length,
@@ -487,6 +543,173 @@ export class AudioPlayerManager {
     }
   }
 
+  private maybePrefetchUpSourceNextPage(): void {
+    if (
+      shouldPrefetchNextUpSourcePage(
+        this.loopMode,
+        this.queue.length,
+        this.currentIdx,
+        this.upSourceContinuation,
+        this.continuationFetchInFlight
+      )
+    ) {
+      void this.loadMoreUpSourceTracks();
+    }
+  }
+
+  /**
+   * 自动拉取当前 UP 主来源（单 UP 或多 UP 混播）下一页投稿并去重追加至播放队列：
+   * - 复用在途 Promise，避免播到队尾时并发重复拉取或提前误判 0 条回绕；
+   * - 校验 continuationSeq，切换队列后自动丢弃过期分页响应。
+   */
+  async loadMoreUpSourceTracks(): Promise<number> {
+    if (this.continuationFetchInFlight && this.continuationFetchPromise !== null) {
+      return await this.continuationFetchPromise;
+    }
+    if (!hasMoreUpSourcePages(this.upSourceContinuation)) {
+      return 0;
+    }
+    const seq: number = this.continuationSeq;
+    const cont: AudioUpSourceContinuation | null = this.upSourceContinuation;
+    if (cont === null) {
+      return 0;
+    }
+    this.continuationFetchInFlight = true;
+    AppStorage.setOrCreate(StorageKeys.AUDIO_UP_SOURCE_LOADING_MORE, true);
+
+    const task: Promise<number> = (async (): Promise<number> => {
+      try {
+        if (cont.kind === 'up_single') {
+          const pageRes: UpVideosPage = await BiliUpSpaceApi.fetchUpVideosPage(
+            cont.mid,
+            cont.nextPage,
+            cont.order,
+            '',
+            cont.lastAid
+          );
+          if (seq !== this.continuationSeq || this.upSourceContinuation === null) {
+            return 0;
+          }
+          const appended = appendUniqueUpSourceTracks(
+            this.queue,
+            pageRes.items,
+            cont.upName,
+            cont.upFace,
+            '来源 · ' + cont.upName
+          );
+          const singleMeta: UpSourcePageAdvanceMeta = {
+            hasMore: pageRes.hasMore,
+            totalCount: pageRes.totalCount,
+            lastAid: pageRes.lastAid,
+            ok: pageRes.ok
+          };
+          this.upSourceContinuation = applySingleUpSourcePageToContinuation(
+            this.upSourceContinuation,
+            singleMeta,
+            appended.addedCount
+          );
+          if (pageRes.totalCount > 0 && PrefsStore.isListenUpSource(cont.mid)) {
+            PrefsStore.updateListenUpSourceMeta(cont.mid, pageRes.totalCount);
+          }
+          if (appended.addedCount > 0) {
+            this.queue = appended.queue;
+            this.syncAppStorage(true);
+            this.persistSnapshot(false);
+          } else {
+            this.syncAppStorage(false);
+            this.persistSnapshot(false);
+          }
+          return appended.addedCount;
+        }
+
+        const cIdx: number = pickNextMultiUpSourceCursorIndex(cont);
+        const cursors: AudioUpSourceCursor[] = cont.multiCursors ?? [];
+        if (cIdx < 0 || cIdx >= cursors.length) {
+          return 0;
+        }
+        const curCursor: AudioUpSourceCursor = cursors[cIdx];
+        const pageRes: UpVideosPage = await BiliUpSpaceApi.fetchUpVideosPage(
+          curCursor.mid,
+          curCursor.nextPage,
+          'pubdate',
+          '',
+          curCursor.lastAid
+        );
+        if (seq !== this.continuationSeq || this.upSourceContinuation === null) {
+          return 0;
+        }
+        const appended = appendUniqueUpSourceTracks(
+          this.queue,
+          pageRes.items,
+          curCursor.name,
+          curCursor.face,
+          '来源 · ' + curCursor.name
+        );
+        const multiMeta: UpSourcePageAdvanceMeta = {
+          hasMore: pageRes.hasMore,
+          totalCount: pageRes.totalCount,
+          lastAid: pageRes.lastAid,
+          ok: pageRes.ok
+        };
+        this.upSourceContinuation = applyMultiUpSourcePageToContinuation(
+          this.upSourceContinuation,
+          cIdx,
+          multiMeta,
+          appended.addedCount
+        );
+        if (pageRes.totalCount > 0 && PrefsStore.isListenUpSource(curCursor.mid)) {
+          PrefsStore.updateListenUpSourceMeta(curCursor.mid, pageRes.totalCount);
+        }
+        if (appended.addedCount > 0) {
+          this.queue = appended.queue;
+          this.syncAppStorage(true);
+          this.persistSnapshot(false);
+        } else {
+          this.syncAppStorage(false);
+          this.persistSnapshot(false);
+        }
+        return appended.addedCount;
+      } catch (err) {
+        DiagLog.record('AUDIO', 'loadMoreUpSourceTracks err=' + String(err));
+        return 0;
+      } finally {
+        if (seq === this.continuationSeq) {
+          this.continuationFetchInFlight = false;
+          this.continuationFetchPromise = null;
+          AppStorage.setOrCreate(StorageKeys.AUDIO_UP_SOURCE_LOADING_MORE, false);
+        }
+      }
+    })();
+
+    this.continuationFetchPromise = task;
+    return await task;
+  }
+
+  private async advanceAfterUpSourceFetch(fromAutoComplete: boolean): Promise<void> {
+    const prevLen: number = this.queue.length;
+    const prevSeq: number = this.continuationSeq;
+    await this.loadMoreUpSourceTracks();
+    if (prevSeq !== this.continuationSeq) {
+      return;
+    }
+    if (this.queue.length > prevLen && prevLen < this.queue.length) {
+      AvPlayerController.extendBackgroundSwitchGrace(8500);
+      await this.loadTrackAt(prevLen, 0, true, false);
+      return;
+    }
+    if (fromAutoComplete) {
+      this.finishTrackCompletedDecision(false);
+      return;
+    }
+    const nextIdx: number = this.computeNextIndex(false);
+    if (nextIdx < 0) {
+      Toast.playerInfo('已到听单末尾');
+      return;
+    }
+    AvPlayerController.extendBackgroundSwitchGrace(8000);
+    await this.loadTrackAt(nextIdx, 0, true, false);
+  }
+
   private computeNextIndex(fromAutoComplete: boolean): number {
     return resolveAudioNextIndex(this.queue.length, this.currentIdx, this.loopMode, fromAutoComplete);
   }
@@ -514,6 +737,8 @@ export class AudioPlayerManager {
     AppStorage.setOrCreate('audioSleepMode', SleepTimerManager.shared().getModeMin());
     AppStorage.setOrCreate('audioSleepRemainSec', SleepTimerManager.shared().getRemainSec());
     AppStorage.setOrCreate(StorageKeys.AUDIO_VIDEO_RETURN_MODE, cur !== null && this.videoReturnMode);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_UP_SOURCE_LABEL, cur !== null ? formatAudioUpSourceLabel(this.upSourceContinuation) : '');
+    AppStorage.setOrCreate(StorageKeys.AUDIO_UP_SOURCE_LOADING_MORE, cur !== null && this.continuationFetchInFlight);
     if (bumpQueueRev) {
       const prevRev: number = AppStorage.get<number>('audioQueueRev') ?? 0;
       AppStorage.setOrCreate('audioQueueRev', prevRev + 1);
@@ -537,7 +762,8 @@ export class AudioPlayerManager {
       loopMode: this.loopMode,
       speed: this.speed,
       videoReturnMode: this.videoReturnMode ? true : undefined,
-      durationMs: this.durMs > 0 ? this.durMs : undefined
+      durationMs: this.durMs > 0 ? this.durMs : undefined,
+      upSourceContinuation: this.upSourceContinuation !== null ? this.upSourceContinuation : undefined
     }, syncFlush);
   }
 
@@ -560,7 +786,8 @@ export class AudioPlayerManager {
     startIndex: number = 0,
     startMs: number = 0,
     autoPlay: boolean = true,
-    preserveVideoReturnMode: boolean = false
+    preserveVideoReturnMode: boolean = false,
+    preserveUpContinuation: boolean = false
   ): Promise<void> {
     if (tracks.length === 0) {
       return;
@@ -576,9 +803,38 @@ export class AudioPlayerManager {
     if (!preserveVideoReturnMode) {
       this.videoReturnMode = false;
     }
+    if (!preserveUpContinuation) {
+      this.clearUpSourceContinuation();
+    }
     this.queue = tracks.slice();
     const safeIdx: number = Math.max(0, Math.min(this.queue.length - 1, startIndex));
     await this.loadTrackAt(safeIdx, startMs, autoPlay, false);
+  }
+
+  /** 启动带 UP 主来源自动跨页续播能力的纯音频队列（单 UP 或多 UP 来源混播通用） */
+  async playUpSourceQueue(
+    tracks: AudioTrackItem[],
+    startIndex: number,
+    continuation: AudioUpSourceContinuation,
+    autoPlay: boolean = true,
+    ensureContinuousMode: boolean = true
+  ): Promise<void> {
+    if (tracks.length === 0) {
+      return;
+    }
+    if (!this.initialized) {
+      this.loopMode = PrefsStore.loadAudioLoopMode();
+      this.initialized = true;
+    }
+    const targetLoop: AudioLoopMode = resolveContinuousLoopModeForUpSource(this.loopMode, ensureContinuousMode);
+    if (targetLoop !== this.loopMode) {
+      this.setLoopMode(targetLoop);
+    }
+    this.continuationSeq += 1;
+    this.continuationFetchInFlight = false;
+    this.continuationFetchPromise = null;
+    this.upSourceContinuation = normalizeAudioUpSourceContinuation(continuation as Object);
+    await this.playQueue(tracks, startIndex, 0, autoPlay, false, true);
   }
 
   /**
@@ -604,6 +860,7 @@ export class AudioPlayerManager {
     }
     this.loadSeq += 1;
     this.loadInFlight = false;
+    this.clearUpSourceContinuation();
     if (this.ctrl !== null && !this.ctrl.isDisposed()) {
       const dead: AvPlayerController = this.ctrl;
       this.ctrl = null;
@@ -962,6 +1219,19 @@ export class AudioPlayerManager {
   }
 
   async playNext(fromAutoComplete: boolean = false): Promise<void> {
+    if (
+      shouldFetchMoreUpSourceOnAdvance(
+        this.loopMode,
+        this.queue.length,
+        this.currentIdx,
+        fromAutoComplete,
+        this.upSourceContinuation
+      )
+    ) {
+      AvPlayerController.extendBackgroundSwitchGrace(10000);
+      await this.advanceAfterUpSourceFetch(fromAutoComplete);
+      return;
+    }
     const nextIdx: number = this.computeNextIndex(fromAutoComplete);
     if (nextIdx < 0) {
       Toast.playerInfo('已到听单末尾');
@@ -1172,6 +1442,7 @@ export class AudioPlayerManager {
     }
     this.loadSeq += 1;
     this.loadInFlight = false;
+    this.clearUpSourceContinuation();
     if (this.ctrl !== null && !this.ctrl.isDisposed()) {
       const dead: AvPlayerController = this.ctrl;
       this.ctrl = null;
@@ -1252,6 +1523,7 @@ export class AudioPlayerManager {
     if (tracks.length <= 1) {
       return 0;
     }
+    this.clearUpSourceContinuation();
     this.queue = tracks;
     this.currentIdx = matchedIdx;
     this.syncAppStorage(true);
@@ -1318,6 +1590,7 @@ export class AudioPlayerManager {
     this.bumpMetaRev();
     PrefsStore.recordRecentAudioTrack(track);
     this.persistSnapshot(false);
+    this.maybePrefetchUpSourceNextPage();
 
     try {
       const ctrl: AvPlayerController = this.ensureController();

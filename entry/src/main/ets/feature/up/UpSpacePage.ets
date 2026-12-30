@@ -43,6 +43,7 @@ import { UpSpaceCursorLoadPrevBar, UpSpaceLocatePlayingPill } from './UpSpacePla
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { OfficialVerifyBadge, OfficialVerifyInlineRow, VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
+import { LISTEN_UP_SOURCE_SORT_PUBDATE } from '../listen/ListenUpSourceRules';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -180,6 +181,7 @@ export struct UpSpacePage {
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
+  @StorageLink(StorageKeys.LISTEN_UP_SOURCES_REV) @Watch('syncListenSourceState') listenUpSourcesRev: number = 0;
   @StorageLink('inAppPipRev') @Watch('onLivePlayingSourceChange') inAppPipRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
@@ -294,6 +296,7 @@ export struct UpSpacePage {
   @State private accountBlocked: boolean = false;
   @State private blockSheetOpen: boolean = false;
   @State private whitelisted: boolean = false;
+  @State private inListenSources: boolean = false;
   @State private localRemark: string = '';
   @State private remarkSheetOpen: boolean = false;
   @State private remarkDraft: string = '';
@@ -442,6 +445,7 @@ export struct UpSpacePage {
     this.blocked = PrefsStore.isBlockedUp(this.param.mid);
     this.syncCachedAccountBlockState();
     this.whitelisted = PrefsStore.isWhitelistedUp(this.param.mid);
+    this.inListenSources = PrefsStore.isListenUpSource(this.param.mid);
     this.localRemark = PrefsStore.getUpRemark(this.param.mid);
     this.replaceNameOn = PrefsStore.settings().remarkReplaceName;
     const initColId: number = this.param.initialCollectionId !== undefined ? Math.floor(this.param.initialCollectionId) : 0;
@@ -2456,6 +2460,41 @@ export struct UpSpacePage {
     this.whitelisted = added;
     Haptics.tick();
     Toast.ok(added ? '已加入共享白名单（豁免关键词与阈值过滤）' : '已移出共享白名单');
+  }
+
+  private syncListenSourceState(): void {
+    if (this.listenUpSourcesRev >= 0 && this.param.mid > 0) {
+      this.inListenSources = PrefsStore.isListenUpSource(this.param.mid);
+    }
+  }
+
+  private toggleListenUpSource(): void {
+    if (this.param.mid <= 0) {
+      return;
+    }
+    const name: string = this.rawUpName();
+    const face: string = this.info !== null && this.info.face !== '' ? this.info.face : this.param.face;
+    const sign: string = this.info !== null ? this.info.sign : '';
+    const fans: number = this.info !== null ? this.info.follower : 0;
+    const added: boolean = PrefsStore.toggleListenUpSource({
+      mid: this.param.mid,
+      name: name,
+      face: face,
+      sign: sign,
+      fans: fans,
+      addedAt: Date.now(),
+      lastPlayedAt: 0,
+      totalVideos: this.videosTotalCount > 0 ? this.videosTotalCount : 0,
+      sortOrder: LISTEN_UP_SOURCE_SORT_PUBDATE
+    });
+    this.inListenSources = added;
+    if (added) {
+      Haptics.success();
+      Toast.ok('已将「' + name + '」加入听视频来源，可在「听 → 来源」连播投稿');
+    } else {
+      Haptics.soft();
+      Toast.info('已移出听视频来源「' + name + '」');
+    }
   }
 
   private openRemarkSheet(): void {
@@ -5179,6 +5218,28 @@ export struct UpSpacePage {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             this.toggleWhitelist();
+          })
+
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.headphones'))
+              .fontSize(12)
+              .maxFontScale(1.15)
+              .fontColor([this.inListenSources ? Tokens.accent : Tokens.dim])
+            Text(this.inListenSources ? '已加听来源' : '加入听来源')
+              .fontSize(11.5)
+              .maxFontScale(1.18)
+              .maxLines(1)
+              .fontColor(this.inListenSources ? Tokens.accent : Tokens.dim)
+          }
+          .id('up_space_listen_source_btn')
+          .accessibilityText(this.inListenSources ? '移出听视频来源' : '加入听视频来源')
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .margin({ right: 8, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.inListenSources ? Tokens.accentSoft : Tokens.surface2)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.toggleListenUpSource();
           })
 
           if (!this.isSelfSpace()) {

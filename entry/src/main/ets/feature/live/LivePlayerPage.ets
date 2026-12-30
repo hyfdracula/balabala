@@ -231,12 +231,16 @@ import {
 } from '../player/PlayerPureHelpers';
 import {
   ManualPlayDispatchAction,
+  ManualStartControlsOutcome,
   PlayerSessionAutoPlayPrediction,
   predictPlayerSessionAutoPlay,
+  resolveControlsOutcomeOnManualStart,
   resolveControlsVisibleOnSessionStart,
   resolveManualPlayDispatchAction,
   shouldAwaitManualStartOnResolvedLoad,
   shouldAwaitManualStartOnSessionStart,
+  shouldRevealControlsOnSessionBlocked,
+  shouldShowLiveManualStartCenterPlayOrb,
   shouldSingleTapStageStartPlayback
 } from '../player/PlayerControlsVisibilityPolicy';
 import {
@@ -542,7 +546,7 @@ export struct LivePlayerPage {
   private pendingHistoryRecordSeq: number = -1;
   private pageDisposed: boolean = false;
   private pageActive: boolean = true;
-  private awaitingManualStart: boolean = false;
+  @State private awaitingManualStart: boolean = false;
   private manualStartRequestedSeq: number = -1;
   private liveLoadInFlightSeq: number = -1;
   private readonly navPushGuard: NavPushTransitionGuard = new NavPushTransitionGuard();
@@ -1727,20 +1731,38 @@ export struct LivePlayerPage {
     }
     const wantPlay: boolean = !this.isPlaying;
     if (wantPlay) {
+      const wasAwaitingManualStart: boolean = this.awaitingManualStart;
+      const manualStartCtrl: ManualStartControlsOutcome = resolveControlsOutcomeOnManualStart(
+        wasAwaitingManualStart,
+        PrefsStore.settings().showControlsOnAutoPlay,
+        this.controlsVisible
+      );
       this.awaitingManualStart = false;
       this.manualStartRequestedSeq = this.sessionSeq;
       this.playError = '';
+      if (manualStartCtrl.shouldHideControls) {
+        this.sessionScope.cancelPage('live_hide_ctrl');
+        this.clearFsControlsRevealTimer();
+        if (this.controlsVisible) {
+          this.controlsVisible = false;
+          this.syncFsStatusTimer();
+        }
+      }
       const loadInFlight: boolean = this.liveLoadInFlightSeq === this.sessionSeq;
       const nativeAccepted: boolean = loadInFlight ? this.avCtrl.promoteToAutoPlay() : this.avCtrl.play();
       const action: ManualPlayDispatchAction = resolveManualPlayDispatchAction(loadInFlight, nativeAccepted);
       if (action === 'promote_inflight_load') {
         this.isBuffering = true;
-        this.scheduleHideControls();
+        if (manualStartCtrl.shouldScheduleAutoHide) {
+          this.scheduleHideControls();
+        }
       } else if (action === 'adopt_playing') {
         if (!this.isPlaying && !this.firstFrameReady && !this.audioOnlyMode) {
           this.isBuffering = true;
         }
-        this.scheduleHideControls();
+        if (manualStartCtrl.shouldScheduleAutoHide) {
+          this.scheduleHideControls();
+        }
       } else if (action === 'reload_with_force_autoplay') {
         const rid: number = this.currentRoomId();
         if (rid > 0) {
@@ -3117,6 +3139,19 @@ export struct LivePlayerPage {
         cellularWarn: false
       });
       this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(liveStartPred, false);
+      if (!keepWs) {
+        const nextLiveCtrlVisible: boolean = resolveControlsVisibleOnSessionStart({
+          showControlsOnAutoPlay: liveStartCfg.showControlsOnAutoPlay,
+          willAutoPlay: liveStartPred.willAutoPlay,
+          awaitingManualStart: this.awaitingManualStart
+        });
+        this.controlsVisible = nextLiveCtrlVisible;
+        if (nextLiveCtrlVisible) {
+          this.scheduleHideControls();
+        } else {
+          this.sessionScope.cancelPage('live_hide_ctrl');
+        }
+      }
       this.ensureAvCtrl();
       this.isBuffering = !this.awaitingManualStart;
       this.firstFrameReady = false;
@@ -3262,7 +3297,9 @@ export struct LivePlayerPage {
       this.awaitingManualStart = shouldAwaitManualStartOnResolvedLoad(allowLiveAutoPlay, false, false, this.playError);
       if (!allowLiveAutoPlay) {
         this.isBuffering = false;
-        if (!this.controlsVisible) {
+        if (shouldRevealControlsOnSessionBlocked(
+          this.playError, false, false, allowLiveAutoPlay, PrefsStore.settings().showControlsOnAutoPlay
+        ) && !this.controlsVisible) {
           this.controlsVisible = true;
         }
       }
@@ -4577,11 +4614,12 @@ export struct LivePlayerPage {
       dataSaverReadMode: false,
       cellularWarn: false
     });
+    this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(livePred, false);
     const initLiveCtrlVisible: boolean = resolveControlsVisibleOnSessionStart({
       showControlsOnAutoPlay: cfg.showControlsOnAutoPlay,
-      willAutoPlay: livePred.willAutoPlay
+      willAutoPlay: livePred.willAutoPlay,
+      awaitingManualStart: this.awaitingManualStart
     });
-    this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(livePred, false);
     this.controlsVisible = initLiveCtrlVisible;
     if (!initLiveCtrlVisible) {
       this.sessionScope.cancelPage('live_hide_ctrl');
@@ -6069,6 +6107,39 @@ export struct LivePlayerPage {
                   })
               )
             )
+
+          // 待手动起播且控制栏隐藏时的居中轻量化播放图标（直挂舞台 Stack 不包全屏容器，严禁拦截手势透传）
+          if (shouldShowLiveManualStartCenterPlayOrb({
+            awaitingManualStart: this.awaitingManualStart,
+            isPlaying: this.isPlaying,
+            isBuffering: this.isBuffering,
+            playError: this.playError,
+            audioOnlyMode: this.audioOnlyMode,
+            screenLocked: this.screenLocked,
+            controlsVisible: this.controlsVisible,
+            zoomHudVisible: this.zoomHudVisible,
+            centerPlayBtn: this.playbackRev >= 0 ? PrefsStore.settings().centerPlayBtn : true
+          })) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.play_fill'))
+                .fontSize(this.lm().minimalChrome ? 34 : 26)
+                .maxFontScale(1.15)
+                .fontColor(['#F2FFFFFF'])
+                .symbolShadow(this.lSymSh())
+            }
+            .id('live_center_play_orb')
+            .accessibilityText('播放直播')
+            .width(56)
+            .height(56)
+            .borderRadius(28)
+            .backgroundColor(this.lm().minimalChrome ? Color.Transparent : '#73000000')
+            .border(this.lm().minimalChrome ? undefined : { width: 1, color: '#40FFFFFF' })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+            .onClick(() => {
+              Haptics.tap();
+              this.handleLiveUserPlayPause();
+            })
+          }
 
           // 缓冲指示 / 错误重试（居中缩放 HUD 展示时隐藏缓冲圈，避免双中心叠层透光误看作滑块异常）
           if (this.isBuffering && this.playError === '' && !this.zoomHudVisible) {

@@ -1,11 +1,15 @@
 /**
  * 播放控件起播自动显隐与待手动起播策略纯逻辑模块（零 HarmonyOS SDK 依赖，支持 Node 秒级回归单测）：
  * - 统一收口点播 / 番剧 / 离线缓存 / 直播间 / 应用内悬浮小窗在「首次进页、路由复用、页内切集/连播、
- *   播完循环/连播、网络拦截/报错/未自动起播兜底」等全部节点上的控制栏初始显隐与单击画面起播决策；
+ *   待手动起播与手动点击起播、播完循环/连播、网络拦截/报错兜底」等全部节点上的控制栏显隐与单击画面起播决策；
  * - 默认开启（`showControlsOnAutoPlay = true`），完整保留原有交互习惯；
- * - 关闭后（`showControlsOnAutoPlay = false`），满足自动播放条件时直接以纯净无遮挡画面起播，
- *   不强制弹出控制栏数秒，用户单点画面可随时呼出；若未自动播放、触发省流/流量确认拦截或发生播放报错，
- *   仍自动展示控制栏确保返回键与重试入口立即可用。
+ * - 关闭后（`showControlsOnAutoPlay = false`）：
+ *   - 满足自动播放条件时直接以纯净无遮挡画面起播，不强制弹出控制栏数秒；
+ *   - 进入待手动起播态（`awaitingManualStart = true`，如关闭进入页自动播放、仅 Wi-Fi 自动播放命中蜂窝网）
+ *     及用户首次手动起播瞬间同样不主动弹出或滞留控制栏（仅保留封面与中央播放图标，单击画面任意处直接纯净起播），
+ *     彻底消除待播封面控制栏常驻不收起与手动起播仍残留控件的问题；
+ *   - 若为播中暂停还原（如暂停态小窗还原）、触发省流/流量确认拦截、播完停播或发生播放报错，
+ *     仍自动展示控制栏确保返回键与重试入口立即可用。
  */
 
 export const PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT: boolean = true;
@@ -151,8 +155,26 @@ export type ManualPlayDispatchAction =
 export interface SessionControlsVisibilityInput {
   showControlsOnAutoPlay: boolean | undefined | null;
   willAutoPlay: boolean;
+  awaitingManualStart?: boolean;
   hasNetworkHold?: boolean;
   hasPlayError?: boolean;
+}
+
+export interface ManualStartControlsOutcome {
+  shouldHideControls: boolean;
+  shouldScheduleAutoHide: boolean;
+}
+
+export interface LiveManualStartCenterPlayOrbInput {
+  awaitingManualStart: boolean;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  playError: string;
+  audioOnlyMode: boolean;
+  screenLocked: boolean;
+  controlsVisible: boolean;
+  zoomHudVisible: boolean;
+  centerPlayBtn: boolean;
 }
 
 export interface CompletedControlsOutcomeInput {
@@ -230,8 +252,12 @@ export function predictPlayerSessionAutoPlay(
 /**
  * 统一决策会话启动瞬间控制栏是否应自动弹出：
  * - 开关开启（默认）：始终展示控制栏并在起播后按定时自动隐藏；
- * - 开关关闭：仅在预计自动起播且无报错、无网络拦截时保持隐藏；
- *   若未自动播放（如关闭自动播放、仅 Wi-Fi 自动播放于蜂窝网、小窗暂停还原）、命中省流/流量拦截或报错，则自动展示控制栏。
+ * - 开关关闭：
+ *   - 报错或命中省流/蜂窝流量确认拦截卡：始终展示控制栏确保返回与重试入口可用；
+ *   - 预计自动起播（`willAutoPlay === true`）或处于待手动起播封面态（`awaitingManualStart === true`）：
+ *     保持控制栏隐藏，避免未开播时顶底控件常驻遮挡封面且永不收起，以及点击起播时残留控条；
+ *   - 其余非自动起播态（如从悬浮小窗/接力还原且此前已处于播中暂停状态，`awaitingManualStart !== true`）：
+ *     仍自动展示控制栏。
  */
 export function resolveControlsVisibleOnSessionStart(
   input: SessionControlsVisibilityInput
@@ -239,10 +265,13 @@ export function resolveControlsVisibleOnSessionStart(
   if (normalizeShowControlsOnAutoPlay(input.showControlsOnAutoPlay)) {
     return true;
   }
-  if (input.hasPlayError === true || input.hasNetworkHold === true || !input.willAutoPlay) {
+  if (input.hasPlayError === true || input.hasNetworkHold === true) {
     return true;
   }
-  return false;
+  if (input.willAutoPlay || input.awaitingManualStart === true) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -260,15 +289,76 @@ export function resolveControlsVisibleOnPlaybackCompleted(
 }
 
 /**
- * 异步拉流/起播期间发生阻塞或异常（报错、省流/流量确认拦截、最终判定不自动起播）时，是否应兜底呼出控制栏。
+ * 异步拉流/起播期间发生阻塞或异常（报错、省流/流量确认拦截、最终判定不自动起播）时，是否应兜底呼出控制栏：
+ * - 发生播放报错或命中省流/蜂窝流量确认卡时始终呼出控制栏；
+ * - 仅因未自动起播（待手动播放）时，仅在开启「自动播放时弹出播放控件」时呼出，关闭时保持纯净封面不反手弹出控条。
  */
 export function shouldRevealControlsOnSessionBlocked(
   playError: string,
   dataSaverHold: boolean,
   cellularConfirmHold: boolean,
-  allowAutoPlay: boolean
+  allowAutoPlay: boolean,
+  showControlsOnAutoPlay: boolean | undefined | null = true
 ): boolean {
-  return playError !== '' || dataSaverHold || cellularConfirmHold || !allowAutoPlay;
+  if (playError !== '' || dataSaverHold || cellularConfirmHold) {
+    return true;
+  }
+  return !allowAutoPlay && normalizeShowControlsOnAutoPlay(showControlsOnAutoPlay);
+}
+
+/**
+ * 决策从「待手动起播」态（`wasAwaitingManualStart === true`）或普通暂停态触发播放瞬间对控制栏的处理：
+ * - 若是从待手动起播态首次开始播放且用户关闭了「自动播放时弹出播放控件」（`showControlsOnAutoPlay === false`）：
+ *   立即隐藏或保持隐藏控制栏并禁止重启延时隐藏定时器，确保手动起播与自动起播一致实现纯净开播；
+ * - 若为播中暂停后续播或开关开启（默认）：保持既有交互，已显示控制栏时正常续期自动隐藏定时器。
+ */
+export function resolveControlsOutcomeOnManualStart(
+  wasAwaitingManualStart: boolean,
+  showControlsOnAutoPlay: boolean | undefined | null,
+  controlsVisible: boolean
+): ManualStartControlsOutcome {
+  if (wasAwaitingManualStart && !normalizeShowControlsOnAutoPlay(showControlsOnAutoPlay)) {
+    return {
+      shouldHideControls: true,
+      shouldScheduleAutoHide: false
+    };
+  }
+  return {
+    shouldHideControls: false,
+    shouldScheduleAutoHide: controlsVisible
+  };
+}
+
+/**
+ * 判定评论区上滑收起的视频舞台重新展开回顶时，是否应自动呼出控制栏：
+ * - 当关闭「自动播放时弹出播放控件」且当前处于待手动起播或正由紧凑顶栏发起纯净起播时，保持控制栏隐藏。
+ */
+export function shouldRevealControlsOnCollapseExpand(
+  awaitingManualStart: boolean,
+  suppressOnExpand: boolean,
+  showControlsOnAutoPlay: boolean | undefined | null
+): boolean {
+  if (!normalizeShowControlsOnAutoPlay(showControlsOnAutoPlay) && (awaitingManualStart || suppressOnExpand)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 判定直播间处于「待手动起播且控制栏隐藏」态时，是否在封面中央展示轻量化手动播放按钮提示。
+ */
+export function shouldShowLiveManualStartCenterPlayOrb(
+  input: LiveManualStartCenterPlayOrbInput
+): boolean {
+  return input.awaitingManualStart &&
+    !input.isPlaying &&
+    !input.isBuffering &&
+    input.playError === '' &&
+    !input.audioOnlyMode &&
+    !input.screenLocked &&
+    !input.controlsVisible &&
+    !input.zoomHudVisible &&
+    input.centerPlayBtn;
 }
 
 /**

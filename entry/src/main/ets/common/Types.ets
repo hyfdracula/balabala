@@ -1052,6 +1052,47 @@ export interface LocalAudioPlaylist {
   tracks: AudioTrackItem[];
 }
 
+/** 「听」模块 UP 主来源排序方式 */
+export type ListenUpSourceSortOrder = 'pubdate' | 'click';
+
+/** 「听」模块 UP 主听视频来源条目模型 */
+export interface ListenUpSourceItem {
+  mid: number;
+  name: string;
+  face: string;
+  sign: string;
+  fans: number;
+  addedAt: number;
+  lastPlayedAt: number;
+  totalVideos: number;
+  sortOrder: ListenUpSourceSortOrder;
+}
+
+/** 单个 UP 主在多来源混播中的分页游标 */
+export interface AudioUpSourceCursor {
+  mid: number;
+  name: string;
+  face: string;
+  nextPage: number;
+  lastAid: number;
+  hasMore: boolean;
+  totalCount: number;
+}
+
+/** 音频队列关联的 UP 主来源自动续播分页元数据（支持单 UP 与多 UP 混播跨页续播及冷启恢复） */
+export interface AudioUpSourceContinuation {
+  kind: 'up_single' | 'up_multi';
+  mid: number;
+  upName: string;
+  upFace: string;
+  order: ListenUpSourceSortOrder;
+  nextPage: number;
+  lastAid: number;
+  hasMore: boolean;
+  totalCount: number;
+  multiCursors?: AudioUpSourceCursor[];
+}
+
 /** 音频队列持久化快照（冷启动恢复上次听单上下文） */
 export interface AudioQueueSnapshot {
   queue: AudioTrackItem[];
@@ -1061,4 +1102,5 @@ export interface AudioQueueSnapshot {
   speed: number;
   videoReturnMode?: boolean;
   durationMs?: number;
+  upSourceContinuation?: AudioUpSourceContinuation;
 }

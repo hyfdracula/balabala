@@ -19,6 +19,36 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  LISTEN_UP_SOURCE_MAX_COUNT,
+  LISTEN_UP_SOURCE_SORT_CLICK,
+  LISTEN_UP_SOURCE_SORT_PUBDATE,
+  appendUniqueUpSourceTracks,
+  applyMultiUpSourcePageToContinuation,
+  applySingleUpSourcePageToContinuation,
+  buildUpSourceAudioTrack,
+  formatAudioUpSourceLabel,
+  formatAudioUpSourceQueueStatus,
+  formatListenUpSourceSubtitle,
+  hasMoreUpSourcePages,
+  isUpInListenSources,
+  mergeBackupListenUpSources,
+  mergeMultiUpSourceCards,
+  mergeUpSourceCandidates,
+  moveListenUpSource,
+  normalizeAudioUpSourceContinuation,
+  parseListenUpSourcesJson,
+  parseUpSourceSearchInput,
+  pickNextMultiUpSourceCursorIndex,
+  removeListenUpSource,
+  resolveContinuousLoopModeForUpSource,
+  resolveListenTopCapsuleLayout,
+  serializeListenUpSources,
+  shouldFetchMoreUpSourceOnAdvance,
+  shouldPrefetchNextUpSourcePage,
+  updateListenUpSourceMetaInList,
+  upsertListenUpSource
+} from '../entry/src/main/ets/feature/listen/ListenUpSourceRules.ets';
+import {
   AUTO_CHECK_UPDATE_DEFAULT,
   buildQuietStartExpectedUri,
   buildQuietStartUpdateCheckUrl,
@@ -896,18 +926,21 @@ import {
 import {
   BILI_GRPC_SEARCH_ALL,
   decodeSearchAllReply,
+  decodeUriVideoMeta,
   encodeSearchAllReq,
   extractCorrectedKeywordFromSuggest,
   GRPC_SEARCH_ORDER_CLICK,
   GRPC_SEARCH_ORDER_DANMAKU,
   GRPC_SEARCH_ORDER_DEFAULT,
   GRPC_SEARCH_ORDER_PUBDATE,
+  isSupportedAppSearchVideoGoto,
   isValidWebSearchVideoRaw,
   mapDurationToGrpcDurationList,
   mapWebOrderToGrpcSearchOrder,
   mergeGrpcAuthorsIntoUps,
   mergeUniqueSearchBangumis,
   mergeUniqueSearchVideos,
+  parseInlineRelativePtime,
   parseSearchDurationText
 } from '../entry/src/main/ets/core/api/BiliSearchGrpcCodec.ets';
 
@@ -2534,6 +2567,7 @@ import {
   formatPlayerHideStatusBarStatusLabel,
   formatPlayerHideStatusBarSubtitle,
   formatPlayerHideStatusBarToast,
+  resolveSafeTopInsets,
   resolveSystemBarVisibility,
   shouldHidePlayerStatusBarScope
 } from '../entry/src/main/ets/feature/player/PlayerStatusBarPolicy.ets';
@@ -2696,6 +2730,7 @@ import {
   normalizeLongPressHideControls,
   normalizeShowControlsOnAutoPlay,
   predictPlayerSessionAutoPlay,
+  resolveControlsOutcomeOnManualStart,
   resolveControlsVisibilityOnLongPressBoostStart,
   resolveControlsVisibleOnPlaybackCompleted,
   resolveControlsVisibleOnSessionStart,
@@ -2704,7 +2739,9 @@ import {
   shouldAwaitManualStartOnSessionStart,
   shouldDeferAutoHideForLongPress,
   shouldProbeCellularForSessionAutoPlay,
+  shouldRevealControlsOnCollapseExpand,
   shouldRevealControlsOnSessionBlocked,
+  shouldShowLiveManualStartCenterPlayOrb,
   shouldSingleTapStageStartPlayback,
   shouldSuppressControlsRevealDuringLongPress
 } from '../entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets';
@@ -73418,5 +73455,924 @@ describe('Suite 388: QuietStart Store In-App Update Protocol, Security Guards & 
     }
     assert.equal(read('entry/src/main/ets/pages/Index.ets').includes('QuietStartUpdateHost()'), true);
     assert.equal(read('entry/src/main/ets/feature/settings/SettingsPage.ets').includes(".id('settings_check_update_row')"), true);
+  });
+});
+
+// ============================================================================
+// Suite 389: Prevent Home TopInset Dip/Bounce When Restoring Hidden Player Status Bar (#761)
+// ============================================================================
+describe('Suite 389: Prevent Home TopInset Dip/Bounce When Restoring Hidden Player Status Bar (#761)', () => {
+  it('holds prevTopInset instead of shrinking to shorter physical cutout while restored TYPE_SYSTEM topRect is still 0', () => {
+    const duringRestore = resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 0,
+      cutoutTopVp: 37,
+      prevTopInset: 39,
+      prevSysStatusBarVp: 39
+    });
+    assert.deepEqual(duringRestore, {
+      topInsetVp: 39,
+      sysStatusBarVp: 39,
+      hasValidSysTop: false
+    });
+
+    const afterSystemArrives = resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 39,
+      cutoutTopVp: 37,
+      prevTopInset: duringRestore.topInsetVp,
+      prevSysStatusBarVp: duringRestore.sysStatusBarVp
+    });
+    assert.deepEqual(afterSystemArrives, {
+      topInsetVp: 39,
+      sysStatusBarVp: 39,
+      hasValidSysTop: true
+    });
+
+    const foldStep1 = resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 0,
+      cutoutTopVp: 30,
+      prevTopInset: 42,
+      prevSysStatusBarVp: 42
+    });
+    assert.equal(foldStep1.topInsetVp, 42);
+    assert.equal(foldStep1.hasValidSysTop, false);
+    const foldStep2 = resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 36,
+      cutoutTopVp: 30,
+      prevTopInset: foldStep1.topInsetVp,
+      prevSysStatusBarVp: foldStep1.sysStatusBarVp
+    });
+    assert.equal(foldStep2.topInsetVp, 36);
+    assert.equal(foldStep2.sysStatusBarVp, 36);
+    assert.equal(foldStep2.hasValidSysTop, true);
+  });
+
+  it('respects hidden freeze, giant cutouts, landscape/multi-window zero-cutout, and safe clamp boundaries', () => {
+    assert.deepEqual(resolveSafeTopInsets({
+      statusBarHidden: true,
+      sysTopVp: 0,
+      cutoutTopVp: 46,
+      prevTopInset: 40,
+      prevSysStatusBarVp: 38
+    }), {
+      topInsetVp: 40,
+      sysStatusBarVp: 38,
+      hasValidSysTop: false
+    });
+
+    assert.deepEqual(resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 38,
+      cutoutTopVp: 46,
+      prevTopInset: 40,
+      prevSysStatusBarVp: 38
+    }), {
+      topInsetVp: 46,
+      sysStatusBarVp: 38,
+      hasValidSysTop: true
+    });
+
+    assert.deepEqual(resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 0,
+      cutoutTopVp: 45
+    }), {
+      topInsetVp: 45,
+      sysStatusBarVp: 40,
+      hasValidSysTop: false
+    });
+
+    assert.deepEqual(resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 0,
+      cutoutTopVp: 0,
+      prevTopInset: 38,
+      prevSysStatusBarVp: 38
+    }), {
+      topInsetVp: 38,
+      sysStatusBarVp: 38,
+      hasValidSysTop: false
+    });
+
+    assert.deepEqual(resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 28,
+      cutoutTopVp: 0,
+      prevTopInset: 40,
+      prevSysStatusBarVp: 40
+    }), {
+      topInsetVp: 28,
+      sysStatusBarVp: 28,
+      hasValidSysTop: true
+    });
+
+    assert.deepEqual(resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 99,
+      cutoutTopVp: Number.NaN,
+      prevTopInset: Number.NaN,
+      prevSysStatusBarVp: -5
+    }), {
+      topInsetVp: 76,
+      sysStatusBarVp: 56,
+      hasValidSysTop: true
+    });
+    assert.deepEqual(resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 12,
+      cutoutTopVp: 0,
+      prevTopInset: 40,
+      prevSysStatusBarVp: 40
+    }), {
+      topInsetVp: 20,
+      sysStatusBarVp: 24,
+      hasValidSysTop: true
+    });
+  });
+
+  it('wires resolveSafeTopInsets & settled-refresh fallback across all SafeArea status-bar-restore sites with zero Emoji (#761)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerStatusBarPolicy.ets'), 'utf8');
+    const safeAreaSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+
+    assert.equal(policySrc.includes('export function resolveSafeTopInsets('), true);
+    assert.equal(safeAreaSrc.includes('resolveSafeTopInsets({'), true);
+    assert.equal(safeAreaSrc.includes('private static refreshInsetsAfterStatusBarRestore(win: window.Window): void'), true);
+    assert.equal((safeAreaSrc.match(/SafeArea\.refreshInsetsAfterStatusBarRestore\(win\);/g) || []).length, 7);
+    assert.equal(safeAreaSrc.includes('if ((topRes.hasValidSysTop || rawBot > 0) && !statusHiddenNow && !SafeArea.rotationInProgress)'), true);
+    assert.equal(safeAreaSrc.includes('SafeArea.lastRefreshHadValidSysTop = false;'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false, 'PlayerStatusBarPolicy.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(safeAreaSrc), false, 'SafeArea.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 390: Hot Search ugc_inline & ogv_inline gRPC & App REST Decoding (#763)
+// ============================================================================
+describe('Suite 390: Hot Search ugc_inline & ogv_inline Decoding (#763)', () => {
+  it('validates supported App search video goto values and relative inline publish time parsing', () => {
+    assert.equal(isSupportedAppSearchVideoGoto('av'), true);
+    assert.equal(isSupportedAppSearchVideoGoto('ugc_inline'), true);
+    assert.equal(isSupportedAppSearchVideoGoto(' UGC_INLINE '), true);
+    assert.equal(isSupportedAppSearchVideoGoto('video_ad'), false);
+    assert.equal(isSupportedAppSearchVideoGoto('hot_banner'), false);
+    assert.equal(isSupportedAppSearchVideoGoto('cheese'), false);
+    assert.equal(isSupportedAppSearchVideoGoto(''), false);
+
+    const nowSec = Math.floor(new Date(2026, 11, 30, 12, 0, 0).getTime() / 1000);
+    assert.equal(parseInlineRelativePtime('分析学爱好者 · 刚刚', nowSec), nowSec);
+    assert.equal(parseInlineRelativePtime('分析学爱好者 · 45秒前', nowSec), nowSec - 45);
+    assert.equal(parseInlineRelativePtime('分析学爱好者 · 12分钟前', nowSec), nowSec - 12 * 60);
+    assert.equal(parseInlineRelativePtime('分析学爱好者 · 3小时前', nowSec), nowSec - 3 * 3600);
+    assert.equal(parseInlineRelativePtime('六神磊磊 · 2天前', nowSec), nowSec - 2 * 86400);
+    const yesterdayAt0051 = Math.floor(new Date(2026, 11, 29, 0, 51, 0).getTime() / 1000);
+    assert.equal(parseInlineRelativePtime('最强水法upp · 昨天 00:51', nowSec), yesterdayAt0051);
+    const twoDaysAgoAt1830 = Math.floor(new Date(2026, 11, 28, 18, 30, 0).getTime() / 1000);
+    assert.equal(parseInlineRelativePtime('测试UP · 前天 18:30', nowSec), twoDaysAgoAt1830);
+    const dec26 = Math.floor(new Date(2026, 11, 26, 12, 0, 0).getTime() / 1000);
+    assert.equal(parseInlineRelativePtime('测试UP · 12-26', nowSec), dec26);
+    const ymd2025 = Math.floor(new Date(2025, 10, 2, 12, 0, 0).getTime() / 1000);
+    assert.equal(parseInlineRelativePtime('测试UP · 2025-11-02', nowSec), ymd2025);
+    const jan2Sec = Math.floor(new Date(2027, 0, 2, 12, 0, 0).getTime() / 1000);
+    const prevDec30 = Math.floor(new Date(2026, 11, 30, 12, 0, 0).getTime() / 1000);
+    assert.equal(parseInlineRelativePtime('跨年UP · 12-30', jan2Sec), prevDec30);
+    assert.equal(parseInlineRelativePtime('无时间纯昵称', nowSec), 0);
+    assert.equal(parseInlineRelativePtime('', nowSec), 0);
+
+    const meta = decodeUriVideoMeta('bilibili://video/117870293942704?cid=44896225307&player_width=1080&player_height=1920&player_rotate=0');
+    assert.equal(meta.cid, 44896225307);
+    assert.equal(meta.width, 1080);
+    assert.equal(meta.height, 1920);
+  });
+
+  it('decodes hot-search ugc_inline (field 27) before regular av cards, falls back to inner URI dimensions, deduplicates same bvid, and decodes ogv_inline (field 35)', () => {
+    const nowSec = Math.floor(new Date(2026, 11, 30, 12, 0, 0).getTime() / 1000);
+    const resp: number[] = [];
+    appendStringField(resp, 1, '影视飓风最长的一期');
+    appendStringField(resp, 2, 'hot_track_001');
+
+    const hotBanner: number[] = [];
+    appendStringField(hotBanner, 3, '影视飓风最长的一期');
+    appendStringField(hotBanner, 4, '完整榜单');
+    const itemBanner: number[] = [];
+    appendStringField(itemBanner, 2, '228776');
+    appendStringField(itemBanner, 3, 'hot_banner');
+    appendBytesField(itemBanner, 40, new Uint8Array(hotBanner));
+    appendBytesField(resp, 4, new Uint8Array(itemBanner));
+
+    const pArgs: number[] = [];
+    appendIntField(pArgs, 2, 117869018875366);
+    appendIntField(pArgs, 3, 44886262193);
+    appendIntField(pArgs, 10, 815);
+
+    const upInfo: number[] = [];
+    appendIntField(upInfo, 1, 946974);
+    appendStringField(upInfo, 2, '影视飓风');
+    appendStringField(upInfo, 3, 'https://i0.hdslb.com/bfs/face/ysjf.jpg');
+
+    const sharePlane: number[] = [];
+    appendStringField(sharePlane, 1, '和Links徒步三天，拍出了最长的一期');
+    appendIntField(sharePlane, 5, 117869018875366);
+    appendStringField(sharePlane, 6, 'BV1FZ2MzbE1B');
+    appendStringField(sharePlane, 8, '影视飓风');
+    appendIntField(sharePlane, 9, 946974);
+
+    const inlineBody: number[] = [];
+    appendStringField(inlineBody, 1, 'bilibili://video/117869018875366?cid=44886262193&player_width=3840&player_height=2160&player_rotate=0');
+    appendStringField(inlineBody, 2, '和Links徒步三天，拍出了<em class="keyword">影视飓风最长的一期</em>');
+    appendBytesField(inlineBody, 3, new Uint8Array(pArgs));
+    appendStringField(inlineBody, 8, 'https://i0.hdslb.com/bfs/archive/ysjf_long.jpg');
+    appendStringField(inlineBody, 11, '156.3万');
+    appendStringField(inlineBody, 12, '1925');
+    appendBytesField(inlineBody, 13, new Uint8Array(upInfo));
+    appendBytesField(inlineBody, 21, new Uint8Array(sharePlane));
+    appendStringField(inlineBody, 24, '13:35');
+    appendStringField(inlineBody, 25, '影视飓风 · 5小时前');
+
+    const ugcCard: number[] = [];
+    appendStringField(ugcCard, 1, '和Links徒步三天，拍出了<em class="keyword">影视飓风最长的一期</em>');
+    appendStringField(ugcCard, 2, 'https://i0.hdslb.com/bfs/archive/ysjf_long.jpg');
+    appendStringField(ugcCard, 3, '影视飓风');
+    appendIntField(ugcCard, 4, 1925);
+    appendStringField(ugcCard, 6, 'ugc_inline');
+    appendIntField(ugcCard, 7, 946974);
+    appendIntField(ugcCard, 8, 1562632);
+    appendBytesField(ugcCard, 9, new Uint8Array(inlineBody));
+
+    const itemUgc: number[] = [];
+    appendStringField(itemUgc, 1, 'bilibili://video/117869018875366?biz_type=1&trackid=inline_trk');
+    appendStringField(itemUgc, 2, '117869018875366');
+    appendStringField(itemUgc, 3, 'ugc_inline');
+    appendStringField(itemUgc, 6, 'inline_trk');
+    appendBytesField(itemUgc, 27, new Uint8Array(ugcCard));
+    appendBytesField(resp, 4, new Uint8Array(itemUgc));
+
+    const dupSv: number[] = [];
+    appendStringField(dupSv, 1, 'bv1FZ2MzbE1B');
+    const dupShare: number[] = [];
+    appendBytesField(dupShare, 2, new Uint8Array(dupSv));
+    const dupAvCard: number[] = [];
+    appendStringField(dupAvCard, 1, '重复视频不应二次入列');
+    appendBytesField(dupAvCard, 6, new Uint8Array(dupShare));
+    const itemDupAv: number[] = [];
+    appendStringField(itemDupAv, 2, '117869018875366');
+    appendStringField(itemDupAv, 3, 'av');
+    appendBytesField(itemDupAv, 37, new Uint8Array(dupAvCard));
+    appendBytesField(resp, 4, new Uint8Array(itemDupAv));
+
+    const seoSv: number[] = [];
+    appendStringField(seoSv, 1, 'BV1nwSEztEKe');
+    const seoShare: number[] = [];
+    appendBytesField(seoShare, 2, new Uint8Array(seoSv));
+    const seoAvCard: number[] = [];
+    appendStringField(seoAvCard, 1, '影视飓风最长的一期');
+    appendBytesField(seoAvCard, 6, new Uint8Array(seoShare));
+    appendIntField(seoAvCard, 8, 254);
+    appendStringField(seoAvCard, 10, '一点冷知识儿');
+    appendStringField(seoAvCard, 12, '2:21');
+    const itemSeoAv: number[] = [];
+    appendStringField(itemSeoAv, 2, '117852275219006');
+    appendStringField(itemSeoAv, 3, 'av');
+    appendBytesField(itemSeoAv, 37, new Uint8Array(seoAvCard));
+    appendBytesField(resp, 4, new Uint8Array(itemSeoAv));
+
+    const ogvPArgs: number[] = [];
+    appendIntField(ogvPArgs, 7, 8932410);
+    appendIntField(ogvPArgs, 11, 358613);
+    const ogvBody: number[] = [];
+    appendStringField(ogvBody, 1, 'https://www.bilibili.com/bangumi/play/ep8932410');
+    appendBytesField(ogvBody, 3, new Uint8Array(ogvPArgs));
+    const ogvBadge: number[] = [];
+    appendStringField(ogvBadge, 1, '国创');
+    const ogvCard: number[] = [];
+    appendStringField(ogvCard, 1, '<em class="keyword">三体</em>短篇集：平行之境');
+    appendStringField(ogvCard, 2, 'https://i0.hdslb.com/bfs/bangumi/santi.jpg');
+    appendBytesField(ogvCard, 10, new Uint8Array(ogvBody));
+    appendBytesField(ogvCard, 15, new Uint8Array(ogvBadge));
+    const itemOgv: number[] = [];
+    appendStringField(itemOgv, 1, 'https://www.bilibili.com/bangumi/play/ss358613?trackid=t');
+    appendStringField(itemOgv, 2, '523054779');
+    appendStringField(itemOgv, 3, 'ogv_inline');
+    appendBytesField(itemOgv, 35, new Uint8Array(ogvCard));
+    appendBytesField(resp, 4, new Uint8Array(itemOgv));
+
+    const decoded = decodeSearchAllReply(new Uint8Array(resp), '影视飓风最长的一期', nowSec);
+    assert.equal(decoded.videos.length, 2, 'must keep pinned ugc_inline + distinct av and drop duplicate bvid');
+    assert.equal(decoded.videos[0].bvid, 'BV1FZ2MzbE1B');
+    assert.equal(decoded.videos[0].aid, 117869018875366);
+    assert.equal(decoded.videos[0].cid, 44886262193);
+    assert.equal(decoded.videos[0].author, '影视飓风');
+    assert.equal(decoded.videos[0].mid, 946974);
+    assert.equal(decoded.videos[0].face, 'https://i0.hdslb.com/bfs/face/ysjf.jpg');
+    assert.equal(decoded.videos[0].play, 1562632);
+    assert.equal(decoded.videos[0].viewContent, '156.3万');
+    assert.equal(decoded.videos[0].danmaku, 1925);
+    assert.equal(decoded.videos[0].durationText, '13:35');
+    assert.equal(decoded.videos[0].ptime, nowSec - 5 * 3600);
+    assert.equal(decoded.videos[0].width, 3840);
+    assert.equal(decoded.videos[0].height, 2160);
+    assert.equal(decoded.videos[0].trackId, 'inline_trk');
+    assert.equal(decoded.videos[1].bvid, 'BV1nwSEztEKe');
+    assert.equal(decoded.videos[1].author, '一点冷知识儿');
+
+    assert.equal(decoded.bangumis.length, 1);
+    assert.equal(decoded.bangumis[0].seasonId, 358613);
+    assert.equal(decoded.bangumis[0].epId, 8932410);
+    assert.equal(decoded.bangumis[0].title, '三体短篇集：平行之境');
+    assert.equal(decoded.bangumis[0].seasonTypeName, '国创');
+
+    const codecSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliSearchGrpcCodec.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    assert.equal(codecSrc.includes('decodeSearchUgcInlineCard('), true);
+    assert.equal(codecSrc.includes('decodeSearchOgvInlineCard('), true);
+    assert.equal(apiSrc.includes('isSupportedAppSearchVideoGoto(gotoVal)'), true);
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(codecSrc), false, 'BiliSearchGrpcCodec.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(apiSrc), false, 'BiliFeedApi.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 391: Listen UP Video Source List & Cross-Page Auto Continuation (#764)
+// ============================================================================
+describe('Suite 391: Listen UP Video Source List & Cross-Page Auto Continuation (#764)', () => {
+  it('normalizes, persists, upserts, reorders, removes, and caps UP listen sources cleanly', () => {
+    const empty = parseListenUpSourcesJson('');
+    assert.deepEqual(empty, []);
+    assert.deepEqual(parseListenUpSourcesJson('{bad'), []);
+
+    let list = upsertListenUpSource([], {
+      mid: 946974,
+      name: '影视飓风',
+      face: 'https://example.com/a.jpg',
+      sign: '无限进步',
+      fans: 19000000,
+      addedAt: 0,
+      lastPlayedAt: 0,
+      totalVideos: 953,
+      sortOrder: LISTEN_UP_SOURCE_SORT_PUBDATE
+    }, 1700000001000);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].addedAt, 1700000001000);
+    assert.equal(isUpInListenSources(list, 946974), true);
+    assert.equal(isUpInListenSources(list, 12345), false);
+
+    list = upsertListenUpSource(list, {
+      mid: 12345,
+      name: '新评科技',
+      face: '',
+      sign: '',
+      fans: 900000,
+      addedAt: 0,
+      lastPlayedAt: 0,
+      totalVideos: 0,
+      sortOrder: LISTEN_UP_SOURCE_SORT_PUBDATE
+    }, 1700000002000);
+    assert.deepEqual(list.map((x) => x.mid), [12345, 946974]);
+
+    list = updateListenUpSourceMetaInList(list, 946974, 960, '', '', LISTEN_UP_SOURCE_SORT_CLICK, 1700000005000);
+    assert.equal(list[1].totalVideos, 960);
+    assert.equal(list[1].sortOrder, LISTEN_UP_SOURCE_SORT_CLICK);
+    assert.equal(list[1].addedAt, 1700000001000);
+    assert.equal(formatListenUpSourceSubtitle(list[1]), '共 960 条投稿 · 最多播放');
+    assert.equal(formatListenUpSourceSubtitle(list[0]), '按最新发布自动连播');
+
+    list = moveListenUpSource(list, 946974, -1);
+    assert.deepEqual(list.map((x) => x.mid), [946974, 12345]);
+    list = moveListenUpSource(list, 946974, -1);
+    assert.deepEqual(list.map((x) => x.mid), [946974, 12345]);
+
+    const raw = serializeListenUpSources(list);
+    const restored = parseListenUpSourcesJson(raw);
+    assert.deepEqual(restored.map((x) => x.mid), [946974, 12345]);
+    assert.equal(restored[0].sortOrder, LISTEN_UP_SOURCE_SORT_CLICK);
+
+    list = removeListenUpSource(list, 12345);
+    assert.deepEqual(list.map((x) => x.mid), [946974]);
+
+    let bigList = list;
+    for (let i = 1; i <= LISTEN_UP_SOURCE_MAX_COUNT + 10; i++) {
+      bigList = upsertListenUpSource(bigList, {
+        mid: 100000 + i,
+        name: 'UP_' + String(i),
+        face: '',
+        sign: '',
+        fans: i,
+        addedAt: i,
+        lastPlayedAt: 0,
+        totalVideos: 0,
+        sortOrder: LISTEN_UP_SOURCE_SORT_PUBDATE
+      }, i);
+    }
+    assert.equal(bigList.length, LISTEN_UP_SOURCE_MAX_COUNT);
+  });
+
+  it('parses UID / space URL / nickname search input and merges deduplicated UP candidates by priority', () => {
+    assert.deepEqual(parseUpSourceSearchInput('   '), { kind: 'empty', uid: 0, keyword: '' });
+    assert.deepEqual(parseUpSourceSearchInput('946974'), { kind: 'uid', uid: 946974, keyword: '946974' });
+    assert.deepEqual(parseUpSourceSearchInput('UID: 946974'), { kind: 'uid', uid: 946974, keyword: '946974' });
+    assert.deepEqual(
+      parseUpSourceSearchInput('https://space.bilibili.com/946974/video'),
+      { kind: 'uid', uid: 946974, keyword: '946974' }
+    );
+    assert.deepEqual(parseUpSourceSearchInput('影视飓风'), { kind: 'keyword', uid: 0, keyword: '影视飓风' });
+
+    const merged = mergeUpSourceCandidates(
+      { mid: 946974, name: '影视飓风', face: 'f1', sign: '', fans: 19000000, videos: 0, isFollowed: false, exactMatch: true },
+      [
+        { mid: 946974, name: '影视飓风', face: '', sign: 'sig', fans: 0, videos: 0, isFollowed: true, exactMatch: false },
+        { mid: 200, name: '关注UP', face: 'f2', sign: '', fans: 500, videos: 10, isFollowed: true, exactMatch: false }
+      ],
+      [
+        { mid: 946974, name: '影视飓风', face: '', sign: '', fans: 19000000, videos: 953, isFollowed: false, exactMatch: false },
+        { mid: 300, name: '全站UP', face: 'f3', sign: '', fans: 1000, videos: 20, isFollowed: false, exactMatch: false }
+      ]
+    );
+    assert.deepEqual(merged.map((x) => x.mid), [946974, 200, 300]);
+    assert.equal(merged[0].isFollowed, true);
+    assert.equal(merged[0].exactMatch, true);
+    assert.equal(merged[0].videos, 953);
+  });
+
+  it('governs cross-page UP source prefetch, tail auto-continue, deduplication, and multi-UP timeline merging', () => {
+    const makeCard = (bvid: string, aid: number, pubdate: number, ownerMid: number, ownerName: string) => ({
+      id: 'c_' + bvid,
+      bvid,
+      aid,
+      cid: aid * 10,
+      title: 'Title ' + bvid,
+      cover: 'https://example.com/' + bvid + '.jpg',
+      ownerName,
+      ownerMid,
+      ownerFace: '',
+      viewCount: 1000,
+      danmakuCount: 10,
+      likeCount: 50,
+      duration: 600,
+      pubdate,
+      tname: '',
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    });
+
+    const singleCont = normalizeAudioUpSourceContinuation({
+      kind: 'up_single',
+      mid: 946974,
+      upName: '影视飓风',
+      upFace: '',
+      order: 'pubdate',
+      nextPage: 2,
+      lastAid: 1020,
+      hasMore: true,
+      totalCount: 953
+    });
+    assert.ok(singleCont !== null);
+    assert.equal(hasMoreUpSourcePages(singleCont), true);
+    assert.equal(formatAudioUpSourceLabel(singleCont), '来源连播 · 影视飓风');
+    assert.equal(resolveContinuousLoopModeForUpSource('pause', true), 'order');
+    assert.equal(resolveContinuousLoopModeForUpSource('single', true), 'order');
+    assert.equal(resolveContinuousLoopModeForUpSource('list', true), 'list');
+    assert.equal(resolveContinuousLoopModeForUpSource('order', true), 'order');
+    assert.equal(resolveContinuousLoopModeForUpSource('random', true), 'random');
+    assert.equal(resolveContinuousLoopModeForUpSource('pause', false), 'pause');
+    assert.equal(formatAudioUpSourceQueueStatus('pause', false), '当前为播完暂停');
+    assert.equal(formatAudioUpSourceQueueStatus('single', false), '当前为单曲循环');
+    assert.equal(formatAudioUpSourceQueueStatus('order', false), '自动续播后续投稿');
+    assert.equal(formatAudioUpSourceQueueStatus('order', true), '正在续载后续投稿...');
+
+    assert.equal(shouldPrefetchNextUpSourcePage('list', 20, 15, singleCont, false), false);
+    assert.equal(shouldPrefetchNextUpSourcePage('list', 20, 16, singleCont, false), true);
+    assert.equal(shouldPrefetchNextUpSourcePage('order', 20, 19, singleCont, false), true);
+    assert.equal(shouldPrefetchNextUpSourcePage('single', 20, 19, singleCont, false), false);
+    assert.equal(shouldPrefetchNextUpSourcePage('pause', 20, 19, singleCont, false), false);
+    assert.equal(shouldPrefetchNextUpSourcePage('list', 20, 19, singleCont, true), false);
+
+    assert.equal(shouldFetchMoreUpSourceOnAdvance('list', 20, 18, true, singleCont), false);
+    assert.equal(shouldFetchMoreUpSourceOnAdvance('list', 20, 19, true, singleCont), true);
+    assert.equal(shouldFetchMoreUpSourceOnAdvance('order', 20, 19, true, singleCont), true);
+    assert.equal(shouldFetchMoreUpSourceOnAdvance('single', 20, 19, true, singleCont), false);
+    assert.equal(shouldFetchMoreUpSourceOnAdvance('pause', 20, 19, true, singleCont), false);
+    assert.equal(shouldFetchMoreUpSourceOnAdvance('pause', 20, 19, false, singleCont), true);
+
+    const t0 = buildUpSourceAudioTrack(makeCard('BV1a', 101, 5000, 946974, '影视飓风'), '影视飓风', '', '来源 · 影视飓风');
+    const appended = appendUniqueUpSourceTracks(
+      [t0],
+      [makeCard('BV1a', 101, 5000, 946974, '影视飓风'), makeCard('BV1b', 100, 4000, 946974, '影视飓风')],
+      '影视飓风',
+      '',
+      '来源 · 影视飓风'
+    );
+    assert.equal(appended.addedCount, 1);
+    assert.deepEqual(appended.queue.map((x) => x.bvid), ['BV1a', 'BV1b']);
+
+    const nextSingle = applySingleUpSourcePageToContinuation(singleCont!, {
+      hasMore: true,
+      totalCount: 955,
+      lastAid: 100,
+      ok: true
+    }, 1);
+    assert.equal(nextSingle.nextPage, 3);
+    assert.equal(nextSingle.lastAid, 100);
+    assert.equal(nextSingle.hasMore, true);
+
+    const stalledSingle = applySingleUpSourcePageToContinuation(nextSingle, {
+      hasMore: true,
+      totalCount: 955,
+      lastAid: 100,
+      ok: true
+    }, 0);
+    assert.equal(stalledSingle.hasMore, false);
+
+    const mergedCards = mergeMultiUpSourceCards([
+      { mid: 1, name: 'UP1', face: '', cards: [makeCard('BV_old', 1, 1000, 1, 'UP1'), makeCard('BV_new', 2, 3000, 1, 'UP1')] },
+      { mid: 2, name: 'UP2', face: '', cards: [makeCard('BV_mid', 3, 2000, 2, 'UP2'), makeCard('BV_new', 2, 3000, 2, 'UP2')] }
+    ]);
+    assert.deepEqual(mergedCards.map((x) => x.bvid), ['BV_new', 'BV_mid', 'BV_old']);
+
+    const multiCont = normalizeAudioUpSourceContinuation({
+      kind: 'up_multi',
+      mid: 0,
+      upName: '2 位 UP 主',
+      upFace: '',
+      order: 'pubdate',
+      nextPage: 2,
+      lastAid: 0,
+      hasMore: true,
+      totalCount: 200,
+      multiCursors: [
+        { mid: 1, name: 'UP1', face: '', nextPage: 3, lastAid: 50, hasMore: true, totalCount: 100 },
+        { mid: 2, name: 'UP2', face: '', nextPage: 2, lastAid: 60, hasMore: true, totalCount: 100 }
+      ]
+    });
+    assert.ok(multiCont !== null);
+    assert.equal(pickNextMultiUpSourceCursorIndex(multiCont), 1);
+    const afterMulti = applyMultiUpSourcePageToContinuation(multiCont!, 1, {
+      hasMore: false,
+      totalCount: 100,
+      lastAid: 40,
+      ok: true
+    }, 10);
+    assert.equal(afterMulti.hasMore, true);
+    assert.equal(pickNextMultiUpSourceCursorIndex(afterMulti), 0);
+
+    const snapJson = serializeAudioQueueSnapshot({
+      queue: appended.queue,
+      index: 1,
+      positionMs: 12000,
+      loopMode: 'list',
+      speed: 1.0,
+      upSourceContinuation: nextSingle
+    });
+    const parsedSnap = parseAudioQueueSnapshotJson(snapJson);
+    assert.ok(parsedSnap !== null);
+    assert.ok(parsedSnap!.upSourceContinuation !== undefined);
+    assert.equal(parsedSnap!.upSourceContinuation!.mid, 946974);
+    assert.equal(parsedSnap!.upSourceContinuation!.nextPage, 3);
+  });
+
+  it('adapts 5-tab Listen top bar geometry and routes root back key out of UP source detail', () => {
+    const phone = resolveListenTopCapsuleLayout({
+      winWidthVp: 412,
+      pagePadVp: 14,
+      topBarWidth: 'standard',
+      btnSizeVp: 40,
+      extraBtnCount: 0,
+      audioActive: true,
+      tabCount: 5,
+      mdBreakpointVp: 600
+    });
+    assert.equal(phone.capsuleWidthVp <= 286, true);
+    assert.equal(phone.scrollable, false);
+    assert.equal(phone.equalWidth, true);
+
+    const narrow = resolveListenTopCapsuleLayout({
+      winWidthVp: 320,
+      pagePadVp: 12,
+      topBarWidth: 'standard',
+      btnSizeVp: 36,
+      extraBtnCount: 2,
+      audioActive: true,
+      tabCount: 5,
+      mdBreakpointVp: 600
+    });
+    assert.equal(narrow.scrollable, true);
+    assert.equal(narrow.equalWidth, false);
+
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 3,
+      homeActiveTab: 'rcmd',
+      homeZoneTid: 0,
+      dynSelectedMid: 0,
+      listenActiveSub: 'sources',
+      listenPlaylistDetailOpen: false,
+      listenSourceDetailOpen: true
+    }), 'reset_listen_source_detail');
+    assert.equal(resolveRootSubViewBackAction({
+      curTab: 3,
+      homeActiveTab: 'rcmd',
+      homeZoneTid: 0,
+      dynSelectedMid: 0,
+      listenActiveSub: 'sources',
+      listenPlaylistDetailOpen: false,
+      listenSourceDetailOpen: false
+    }), 'none');
+  });
+
+  it('wires #764 UI anchors, persistence, API search, AudioPlayerManager continuation & zero Emoji across modified files', () => {
+    const files: string[] = [
+      'entry/src/main/ets/common/Types.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/common/ExitConfirmPolicy.ets',
+      'entry/src/main/ets/core/api/BiliFeedApi.ets',
+      'entry/src/main/ets/core/player/AudioPlayerManager.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/feature/listen/AudioQueueSheetView.ets',
+      'entry/src/main/ets/feature/listen/AudioPlayerPage.ets',
+      'entry/src/main/ets/feature/listen/ListenTabPage.ets',
+      'entry/src/main/ets/feature/listen/ListenUpSourceAddSheet.ets',
+      'entry/src/main/ets/feature/listen/ListenUpSourceRules.ets',
+      'entry/src/main/ets/feature/listen/ListenUpSourcesPane.ets',
+      'entry/src/main/ets/feature/shell/ShellTopBar.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets',
+      'entry/src/main/ets/pages/Index.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+
+    const shellTopSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellTopBar.ets'), 'utf8');
+    const audioMgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const upSpaceSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+    const paneSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/ListenUpSourcesPane.ets'), 'utf8');
+    const addSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/ListenUpSourceAddSheet.ets'), 'utf8');
+
+    assert.equal(shellTopSrc.includes("{ id: 'sources', label: '来源' }"), true);
+    assert.equal(audioMgrSrc.includes('async playUpSourceQueue('), true);
+    assert.equal(audioMgrSrc.includes('async loadMoreUpSourceTracks('), true);
+    assert.equal(upSpaceSrc.includes("id('up_space_listen_source_btn')"), true);
+    assert.equal(paneSrc.includes("id('listen_sources_add_btn')"), true);
+    assert.equal(paneSrc.includes("id('listen_source_detail_play_all_btn')"), true);
+    assert.equal(addSheetSrc.includes("id('listen_source_add_search_input')"), true);
+    assert.equal(addSheetSrc.includes('Scroll('), false, 'ListenUpSourceAddSheet must not nest Scroll inside bindSheet');
+  });
+});
+
+// ============================================================================
+// Suite 392: Manual Playback Controls Visibility Suppression & Clean Start (#772)
+// ============================================================================
+describe('Suite 392: Manual Playback Controls Visibility Suppression & Clean Start (#772)', () => {
+  it('suppresses persistent controls on manual-start entry and start transition when showControlsOnAutoPlay is OFF while preserving paused/error/hold/default behavior (#772)', () => {
+    assert.equal(resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: false, willAutoPlay: false, awaitingManualStart: true
+    }), false);
+    assert.equal(resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: true, willAutoPlay: false, awaitingManualStart: true
+    }), true);
+    assert.equal(resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: undefined, willAutoPlay: false, awaitingManualStart: true
+    }), true);
+    assert.equal(resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: false, willAutoPlay: false, awaitingManualStart: false
+    }), true);
+    assert.equal(resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: false, willAutoPlay: false
+    }), true);
+    assert.equal(resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: false, willAutoPlay: false, awaitingManualStart: true, hasNetworkHold: true
+    }), true);
+    assert.equal(resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: false, willAutoPlay: false, awaitingManualStart: true, hasPlayError: true
+    }), true);
+
+    assert.equal(shouldRevealControlsOnSessionBlocked('', false, false, false, false), false);
+    assert.equal(shouldRevealControlsOnSessionBlocked('', false, false, false, true), true);
+    assert.equal(shouldRevealControlsOnSessionBlocked('', false, false, false), true);
+    assert.equal(shouldRevealControlsOnSessionBlocked('load error', false, false, false, false), true);
+    assert.equal(shouldRevealControlsOnSessionBlocked('', true, false, false, false), true);
+    assert.equal(shouldRevealControlsOnSessionBlocked('', false, true, false, false), true);
+
+    assert.deepEqual(resolveControlsOutcomeOnManualStart(true, false, true), {
+      shouldHideControls: true,
+      shouldScheduleAutoHide: false
+    });
+    assert.deepEqual(resolveControlsOutcomeOnManualStart(true, false, false), {
+      shouldHideControls: true,
+      shouldScheduleAutoHide: false
+    });
+    assert.deepEqual(resolveControlsOutcomeOnManualStart(true, true, true), {
+      shouldHideControls: false,
+      shouldScheduleAutoHide: true
+    });
+    assert.deepEqual(resolveControlsOutcomeOnManualStart(true, true, false), {
+      shouldHideControls: false,
+      shouldScheduleAutoHide: false
+    });
+    assert.deepEqual(resolveControlsOutcomeOnManualStart(false, false, true), {
+      shouldHideControls: false,
+      shouldScheduleAutoHide: true
+    });
+    assert.deepEqual(resolveControlsOutcomeOnManualStart(false, false, false), {
+      shouldHideControls: false,
+      shouldScheduleAutoHide: false
+    });
+
+    assert.equal(shouldRevealControlsOnCollapseExpand(true, false, false), false);
+    assert.equal(shouldRevealControlsOnCollapseExpand(false, true, false), false);
+    assert.equal(shouldRevealControlsOnCollapseExpand(false, false, false), true);
+    assert.equal(shouldRevealControlsOnCollapseExpand(true, false, true), true);
+    assert.equal(shouldRevealControlsOnCollapseExpand(false, true, true), true);
+
+    const liveOrbBase = {
+      awaitingManualStart: true,
+      isPlaying: false,
+      isBuffering: false,
+      playError: '',
+      audioOnlyMode: false,
+      screenLocked: false,
+      controlsVisible: false,
+      zoomHudVisible: false,
+      centerPlayBtn: true
+    };
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb(liveOrbBase), true);
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb({ ...liveOrbBase, awaitingManualStart: false }), false);
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb({ ...liveOrbBase, isPlaying: true }), false);
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb({ ...liveOrbBase, isBuffering: true }), false);
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb({ ...liveOrbBase, playError: 'err' }), false);
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb({ ...liveOrbBase, audioOnlyMode: true }), false);
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb({ ...liveOrbBase, screenLocked: true }), false);
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb({ ...liveOrbBase, controlsVisible: true }), false);
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb({ ...liveOrbBase, zoomHudVisible: true }), false);
+    assert.equal(shouldShowLiveManualStartCenterPlayOrb({ ...liveOrbBase, centerPlayBtn: false }), false);
+  });
+
+  it('wires PlayerPage, LivePlayerPage, PlayerMoreOptionsSheet, SettingsPlayerPages & SettingsRegistry cleanly with zero Emoji (#772)', () => {
+    const files: Array<[string, string]> = [
+      ['PlayerControlsVisibilityPolicy.ets', 'entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['PlayerMoreOptionsSheet.ets', 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('awaitingManualStart: this.awaitingManualStart'), true);
+    assert.equal(playerSrc.includes('resolveControlsOutcomeOnManualStart('), true);
+    assert.equal(playerSrc.includes('shouldRevealControlsOnCollapseExpand('), true);
+    assert.equal(playerSrc.includes('PrefsStore.settings().showControlsOnAutoPlay'), true);
+
+    const liveSrc = srcMap.get('LivePlayerPage.ets')!;
+    assert.equal((liveSrc.match(/awaitingManualStart:\s*this\.awaitingManualStart/g) || []).length >= 2, true);
+    assert.equal(liveSrc.includes('resolveControlsOutcomeOnManualStart('), true);
+    assert.equal(liveSrc.includes('shouldRevealControlsOnSessionBlocked('), true);
+    assert.equal(liveSrc.includes('shouldShowLiveManualStartCenterPlayOrb('), true);
+    assert.equal(liveSrc.includes(".id('live_center_play_orb')"), true);
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must not introduce raw timers');
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_show_controls_on_autoplay');
+    assert.ok(regItem !== undefined);
+    assert.ok(matchSettingsSearchRank(regItem!, '手动播放', false, true) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '手动起播', false, true) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 393: Cross-Issue Synthesis & Sibling Elevation Regression (#761 / #763 / #764 / #772)
+// ============================================================================
+describe('Suite 393: Cross-Issue Synthesis & Sibling Elevation Regression (#761 / #763 / #764 / #772)', () => {
+  it('merges and overwrites listenUpSources in full cloud/local backup bundles without breaking legacy bundles (#764 elevation)', () => {
+    const localList = [
+      {
+        mid: 946974,
+        name: '影视飓风',
+        face: '',
+        sign: '',
+        fans: 0,
+        addedAt: 1000,
+        lastPlayedAt: 5000,
+        totalVideos: 950,
+        sortOrder: LISTEN_UP_SOURCE_SORT_CLICK
+      },
+      {
+        mid: 202,
+        name: '本地播客UP',
+        face: 'https://example.com/202.jpg',
+        sign: 'local',
+        fans: 1200,
+        addedAt: 2000,
+        lastPlayedAt: 0,
+        totalVideos: 30,
+        sortOrder: LISTEN_UP_SOURCE_SORT_PUBDATE
+      }
+    ];
+    const incomingList = [
+      {
+        mid: 946974,
+        name: '影视飓风',
+        face: 'https://example.com/946974.jpg',
+        sign: '无限进步',
+        fans: 19000000,
+        addedAt: 900,
+        lastPlayedAt: 3000,
+        totalVideos: 960,
+        sortOrder: LISTEN_UP_SOURCE_SORT_PUBDATE
+      },
+      {
+        mid: 303,
+        name: '备份新增UP',
+        face: 'https://example.com/303.jpg',
+        sign: 'remote',
+        fans: 8800,
+        addedAt: 3000,
+        lastPlayedAt: 4000,
+        totalVideos: 88,
+        sortOrder: LISTEN_UP_SOURCE_SORT_PUBDATE
+      }
+    ];
+
+    // merge strategy preserves local ordering & local sortOrder while enriching missing face/sign/fans and appending new UPs
+    const merged = mergeBackupListenUpSources(localList, incomingList, 'merge');
+    assert.deepEqual(merged.map((x) => x.mid), [946974, 202, 303]);
+    assert.equal(merged[0].sortOrder, LISTEN_UP_SOURCE_SORT_CLICK, 'must preserve local sortOrder');
+    assert.equal(merged[0].face, 'https://example.com/946974.jpg', 'must enrich missing local face');
+    assert.equal(merged[0].fans, 19000000);
+    assert.equal(merged[0].lastPlayedAt, 5000);
+
+    // overwrite strategy replaces with normalized incoming list
+    const overwritten = mergeBackupListenUpSources(localList, incomingList, 'overwrite');
+    assert.deepEqual(overwritten.map((x) => x.mid), [946974, 303]);
+    assert.equal(overwritten[0].sortOrder, LISTEN_UP_SOURCE_SORT_PUBDATE);
+
+    // Full cloud backup bundle includes listenUpSources when passed, and inspectCloudBackupJson stays valid with 0 unknown warnings
+    const knownKeys = Object.keys(defaultAppSettings());
+    const bundleJson = buildCloudBackupBundleJson(
+      defaultAppSettings(),
+      false,
+      [1001],
+      ['测试屏蔽词'],
+      null,
+      incomingList
+    );
+    const parsedBundle = JSON.parse(bundleJson) as Record<string, unknown>;
+    assert.equal(Array.isArray(parsedBundle['listenUpSources']), true);
+    assert.equal((parsedBundle['listenUpSources'] as unknown[]).length, 2);
+    const inspected = inspectCloudBackupJson(bundleJson, knownKeys);
+    assert.equal(inspected.valid, true);
+    assert.equal(inspected.kind, 'full_bundle');
+    assert.equal(inspected.unknownSettingCount, 0);
+
+    // Legacy bundle call without listenUpSources keeps schema clean and backward-compatible
+    const legacyBundleJson = buildCloudBackupBundleJson(
+      defaultAppSettings(),
+      false,
+      [1001],
+      ['测试屏蔽词'],
+      null
+    );
+    const parsedLegacy = JSON.parse(legacyBundleJson) as Record<string, unknown>;
+    assert.equal(parsedLegacy['listenUpSources'], undefined);
+    assert.equal(inspectCloudBackupJson(legacyBundleJson, knownKeys).valid, true);
+  });
+
+  it('verifies cross-issue coexistence across BiliFeedApi (#763 x #764), AudioPlayerPage sibling entry (#764), and LivePlayerPage room-start reset (#772)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const feedApiSrc = read('entry/src/main/ets/core/api/BiliFeedApi.ets');
+    const audioPageSrc = read('entry/src/main/ets/feature/listen/AudioPlayerPage.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const moreSrc = read('entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets');
+
+    // #763 + #764 cleanly fused in BiliFeedApi.ets with full nested ugc_inline fallbacks
+    assert.equal(feedApiSrc.includes('isSupportedAppSearchVideoGoto(gotoVal)'), true);
+    assert.equal(feedApiSrc.includes("inlineObj['up_info']"), true);
+    assert.equal(feedApiSrc.includes("inlineObj['avatar']"), true);
+    assert.equal(feedApiSrc.includes("inlineObj['cover_left_text_2']"), true);
+    assert.equal(feedApiSrc.includes('static async searchUsers('), true);
+
+    // #764 sibling entry in AudioPlayerPage & backup wiring in PrefsStore
+    assert.equal(audioPageSrc.includes(".id('audio_player_up_source_btn')"), true);
+    assert.equal(audioPageSrc.includes('PrefsStore.toggleListenUpSource('), true);
+    assert.equal(prefsSrc.includes('mergeBackupListenUpSources('), true);
+    assert.equal(prefsSrc.includes('PrefsStore.loadListenUpSources()'), true);
+
+    // #772 sibling parity in LivePlayerPage startLivePlayback (!keepWs) & PlayerMoreOptionsSheet toast copy
+    assert.equal(liveSrc.includes('if (!keepWs) {'), true);
+    assert.equal(moreSrc.includes('自动与手动起播均保持纯净画面'), true);
   });
 });

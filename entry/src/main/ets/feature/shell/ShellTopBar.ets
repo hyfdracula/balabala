@@ -64,6 +64,7 @@ import {
   parseHomeZonePinnedKey,
   zoneTidSupportsLayoutSwitch
 } from '../home/HomeZonePinConfig';
+import { ListenTopCapsuleLayout, resolveListenTopCapsuleLayout } from '../listen/ListenUpSourceRules';
 
 function subSpecsToSegments(specs: HomeSubSpec[]): SegmentOption[] {
   const out: SegmentOption[] = [];
@@ -88,7 +89,8 @@ const LISTEN_SUB_TABS: SegmentOption[] = [
   { id: 'music', label: '发现' },
   { id: 'playlist', label: '歌单' },
   { id: 'queue', label: '听单' },
-  { id: 'radio', label: '电台' }
+  { id: 'radio', label: '电台' },
+  { id: 'sources', label: '来源' }
 ];
 
 export function setTopBarHidden(hidden: boolean): void {
@@ -645,24 +647,21 @@ export struct ShellTopBar {
     return this.homeTopCapsuleLayout().sizePreset;
   }
 
+  private listenTopCapsuleLayout(): ListenTopCapsuleLayout {
+    return resolveListenTopCapsuleLayout({
+      winWidthVp: this.winWidthVp,
+      pagePadVp: resolvePagePad(this.winWidthVp),
+      topBarWidth: this.normalizedTopBarWidth(),
+      btnSizeVp: this.homeTopBtnSize(),
+      extraBtnCount: this.topBarCustomItemsForTab(3).length,
+      audioActive: this.audioActive,
+      tabCount: LISTEN_SUB_TABS.length,
+      mdBreakpointVp: BREAKPOINT_MD_END
+    });
+  }
+
   private listenTopCapsuleWidth(): number {
-    const pad: number = resolvePagePad(this.winWidthVp);
-    const btnSize: number = this.homeTopBtnSize();
-    const extraBtns: number = this.topBarCustomItemsForTab(3).length;
-    const rightBtns: number = 1 + (this.audioActive ? 1 : 0) + extraBtns;
-    const gap: number = extraBtns >= 2 ? 6 : 8;
-    const avail: number = Math.max(138, Math.floor(this.winWidthVp - pad * 2 - rightBtns * btnSize - rightBtns * gap));
-    const mode: string = this.normalizedTopBarWidth();
-    if (mode === 'fill') {
-      return this.winWidthVp >= BREAKPOINT_MD_END ? Math.min(avail, 680) : avail;
-    }
-    if (mode === 'compact') {
-      return Math.min(avail, 212);
-    }
-    if (mode === 'mini') {
-      return Math.min(avail, 182);
-    }
-    return Math.min(avail, 248);
+    return this.listenTopCapsuleLayout().capsuleWidthVp;
   }
 
   private dynTopBtnSize(): number {
@@ -1133,15 +1132,16 @@ export struct ShellTopBar {
           selected: this.listenActiveSub,
           compact: true,
           floatingGlass: true,
-          scrollable: this.listenTopCapsuleWidth() < 176,
+          scrollable: this.listenTopCapsuleLayout().scrollable,
           capsuleWidth: this.listenTopCapsuleWidth(),
-          equalWidth: this.listenTopCapsuleWidth() >= 176,
-          sizePreset: this.listenTopCapsuleWidth() < 194 ? 'mini' : this.normalizedTopBarWidth(),
+          equalWidth: this.listenTopCapsuleLayout().equalWidth,
+          sizePreset: this.listenTopCapsuleLayout().sizePreset,
           onSelect: (id: string) => {
             this.listenActiveSub = id;
           }
         })
       }
+      .id('listen_top_tabs_capsule')
       .constraintSize({ maxWidth: this.listenTopCapsuleWidth() })
 
       Blank(0)

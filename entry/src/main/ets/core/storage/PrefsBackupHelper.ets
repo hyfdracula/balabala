@@ -3,8 +3,14 @@ import { util } from '@kit.ArkTS';
 import {
   AudioQueueSnapshot,
   AudioTrackItem,
+  AudioUpSourceContinuation,
+  ListenUpSourceItem,
   LocalAudioPlaylist
 } from '../../common/Types';
+import {
+  normalizeAudioUpSourceContinuation,
+  normalizeListenUpSources
+} from '../../feature/listen/ListenUpSourceRules';
 import {
   AUDIO_QUEUE_SNAPSHOT_MAX_ITEMS,
   AudioQueueWindowSlice,
@@ -574,7 +580,8 @@ export function buildCloudBackupBundleJson(
   includeSecrets: boolean,
   blockedMids: number[],
   blockedKeywords: string[],
-  encryptedSecrets: EncryptedBackupSecrets | null = null
+  encryptedSecrets: EncryptedBackupSecrets | null = null,
+  listenUpSources?: ListenUpSourceItem[]
 ): string {
   const cloned = JSON.parse(JSON.stringify(src)) as AppSettings;
   // WebDAV 应用密码始终不随备份明文流出；启用加密密钥时亦严格清空明文字段，仅写入 AES-256-GCM 密文块
@@ -592,6 +599,9 @@ export function buildCloudBackupBundleJson(
   bundle['settings'] = cloned as Object;
   bundle['blockedMids'] = blockedMids as Object;
   bundle['blockedKeywords'] = blockedKeywords as Object;
+  if (listenUpSources !== undefined) {
+    bundle['listenUpSources'] = normalizeListenUpSources(listenUpSources as Object) as Object;
+  }
   if (encryptedSecrets !== null) {
     bundle['encryptedSecrets'] = encryptedSecrets as Object;
   }
@@ -1196,6 +1206,9 @@ export function parseAudioQueueSnapshotJson(raw: string): AudioQueueSnapshot | n
     const parsedDurMs: number = (typeof snap.durationMs === 'number' && Number.isFinite(snap.durationMs) && snap.durationMs > 0)
       ? Math.floor(snap.durationMs)
       : 0;
+    const parsedCont: AudioUpSourceContinuation | null = normalizeAudioUpSourceContinuation(
+      snap.upSourceContinuation as Object | undefined
+    );
     return {
       queue: snap.queue,
       index: typeof snap.index === 'number' ? Math.max(0, Math.min(snap.queue.length - 1, Math.floor(snap.index))) : 0,
@@ -1203,7 +1216,8 @@ export function parseAudioQueueSnapshotJson(raw: string): AudioQueueSnapshot | n
       loopMode: normalizeAudioLoopMode(snap.loopMode),
       speed: typeof snap.speed === 'number' && snap.speed >= 0.5 && snap.speed <= 2.0 ? snap.speed : 1.0,
       videoReturnMode: snap.videoReturnMode === true ? true : undefined,
-      durationMs: parsedDurMs > 0 ? parsedDurMs : undefined
+      durationMs: parsedDurMs > 0 ? parsedDurMs : undefined,
+      upSourceContinuation: parsedCont !== null ? parsedCont : undefined
     };
   } catch (_e) {
     return null;
@@ -1215,6 +1229,9 @@ export function serializeAudioQueueSnapshot(snap: AudioQueueSnapshot): string {
   const cleanDurMs: number = (snap.durationMs !== undefined && Number.isFinite(snap.durationMs) && snap.durationMs > 0)
     ? Math.floor(snap.durationMs)
     : 0;
+  const cleanCont: AudioUpSourceContinuation | null = normalizeAudioUpSourceContinuation(
+    snap.upSourceContinuation as Object | undefined
+  );
   const cleanSnap: AudioQueueSnapshot = {
     queue: win.queue,
     index: win.index,
@@ -1222,7 +1239,8 @@ export function serializeAudioQueueSnapshot(snap: AudioQueueSnapshot): string {
     loopMode: normalizeAudioLoopMode(snap.loopMode),
     speed: snap.speed,
     videoReturnMode: snap.videoReturnMode === true ? true : undefined,
-    durationMs: cleanDurMs > 0 ? cleanDurMs : undefined
+    durationMs: cleanDurMs > 0 ? cleanDurMs : undefined,
+    upSourceContinuation: cleanCont !== null ? cleanCont : undefined
   };
   return JSON.stringify(cleanSnap);
 }

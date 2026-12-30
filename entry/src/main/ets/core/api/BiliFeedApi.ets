@@ -38,18 +38,22 @@ import {
 import {
   BILI_GRPC_SEARCH_ALL,
   decodeSearchAllReply,
+  decodeUriVideoMeta,
   encodeSearchAllReq,
   extractCorrectedKeywordFromSuggest,
   GrpcSearchAuthorRaw,
   GrpcSearchBangumiRaw,
   GrpcSearchVideoRaw,
+  isSupportedAppSearchVideoGoto,
   isValidWebSearchVideoRaw,
   mapDurationToGrpcDurationList,
   mapWebOrderToGrpcSearchOrder,
   mergeGrpcAuthorsIntoUps,
   mergeUniqueSearchBangumis,
+  parseInlineRelativePtime,
   parseSearchDurationText,
-  SearchAllGrpcDecoded
+  SearchAllGrpcDecoded,
+  UriVideoMetaDecoded
 } from './BiliSearchGrpcCodec';
 import {
   storyNormalizeVideoKey,
@@ -3568,6 +3572,7 @@ export class BiliFeedApi {
       return null;
     }
     const videos: VideoCardItem[] = [];
+    const seenVideoKeys: Set<string> = new Set<string>();
     const authors: SearchUpItem[] = [];
     let correctedKeyword: string = '';
     for (let i = 0; i < rawItems.length; i++) {
@@ -3612,18 +3617,62 @@ export class BiliFeedApi {
         });
         continue;
       }
-      if (gotoVal !== 'av') {
+      if (!isSupportedAppSearchVideoGoto(gotoVal)) {
         continue;
       }
-      const aid: number = Math.floor(asNum(obj['param'] ?? obj['aid']));
+      const inlineObj: Record<string, Object> | null = asObj(obj['ugc_inline']);
+      const inlinePlayerArgs: Record<string, Object> | null =
+        inlineObj !== null ? asObj(inlineObj['player_args']) : null;
+      const inlineSharePlane: Record<string, Object> | null =
+        inlineObj !== null ? asObj(inlineObj['share_plane']) : null;
+      const inlineUpInfo: Record<string, Object> | null =
+        inlineObj !== null ? asObj(inlineObj['up_info']) : null;
+      const inlineAvatar: Record<string, Object> | null =
+        inlineObj !== null ? asObj(inlineObj['avatar']) : null;
+      const inlineArgs: Record<string, Object> | null =
+        inlineObj !== null ? asObj(inlineObj['args']) : null;
+      const aid: number = Math.floor(asNum(
+        obj['param'] ??
+        obj['aid'] ??
+        (inlinePlayerArgs !== null ? inlinePlayerArgs['aid'] : undefined) ??
+        (inlineSharePlane !== null ? inlineSharePlane['aid'] : undefined) ??
+        (inlineArgs !== null ? inlineArgs['aid'] : undefined)
+      ));
       const shareObj: Record<string, Object> | null = asObj(obj['share']);
       const shareVideo: Record<string, Object> | null = shareObj !== null ? asObj(shareObj['video']) : null;
-      const rawBv: string = shareVideo !== null ? asStr(shareVideo['bvid']) : asStr(obj['bvid']);
+      let rawBv: string = shareVideo !== null ? asStr(shareVideo['bvid']) : asStr(obj['bvid']);
+      if (rawBv === '' && inlineSharePlane !== null) {
+        rawBv = asStr(inlineSharePlane['bvid']);
+      }
       const bvid: string = rawBv !== '' ? rawBv : (aid > 0 ? avToBv(aid) : '');
       if (bvid === '' && aid <= 0) {
         continue;
       }
-      const cid: number = shareVideo !== null ? Math.floor(asNum(shareVideo['cid'])) : Math.floor(asNum(obj['cid']));
+      const dedupKey: string = bvid !== ''
+        ? (bvid.startsWith('bv') || bvid.startsWith('BV') ? ('BV' + bvid.substring(2)) : bvid)
+        : ('av_' + String(aid));
+      if (seenVideoKeys.has(dedupKey)) {
+        continue;
+      }
+      seenVideoKeys.add(dedupKey);
+      const outerUri: string = asStr(obj['uri']);
+      const innerUri: string = inlineObj !== null ? asStr(inlineObj['uri']) : '';
+      const outerUriMeta: UriVideoMetaDecoded = decodeUriVideoMeta(outerUri);
+      const innerUriMeta: UriVideoMetaDecoded = (innerUri !== '' && innerUri !== outerUri)
+        ? decodeUriVideoMeta(innerUri)
+        : { cid: 0 };
+      const effWidth: number | undefined = outerUriMeta.width !== undefined ? outerUriMeta.width : innerUriMeta.width;
+      const effHeight: number | undefined = outerUriMeta.height !== undefined ? outerUriMeta.height : innerUriMeta.height;
+      let cid: number = shareVideo !== null ? Math.floor(asNum(shareVideo['cid'])) : Math.floor(asNum(obj['cid']));
+      if (cid <= 0 && inlinePlayerArgs !== null) {
+        cid = Math.floor(asNum(inlinePlayerArgs['cid']));
+      }
+      if (cid <= 0 && outerUriMeta.cid > 0) {
+        cid = outerUriMeta.cid;
+      }
+      if (cid <= 0 && innerUriMeta.cid > 0) {
+        cid = innerUriMeta.cid;
+      }
       const videoKey: string = bvid !== '' ? bvid : String(aid);
       const rawCharge: boolean = ChargeContentLabel.detectFromRaw(obj);
       if (bvid !== '' && rawCharge) {
@@ -3635,31 +3684,90 @@ export class BiliFeedApi {
       const effLink: string = cachedNotice !== null ? cachedNotice.link : '';
       const viewCount: number = asNum(obj['play']) > 0
         ? Math.floor(asNum(obj['play']))
-        : parseCountText(obj['view_content']);
-      const appSearchPubdate: number = Math.max(0, Math.floor(asNum(obj['ptime'])));
+        : parseCountText(obj['view_content'] ?? (inlineObj !== null ? inlineObj['cover_left_text_1'] : undefined));
+      let danmakuCount: number = Math.max(0, Math.floor(asNum(obj['danmaku'])));
+      if (danmakuCount <= 0 && inlineObj !== null) {
+        danmakuCount = parseCountText(inlineObj['cover_left_text_2']);
+      }
+      let appSearchPubdate: number = Math.max(0, Math.floor(asNum(obj['ptime'])));
+      if (appSearchPubdate <= 0 && inlineObj !== null) {
+        appSearchPubdate = parseInlineRelativePtime(asStr(inlineObj['desc']));
+      }
       if (aid > 0 && appSearchPubdate > 0) {
         VideoPubdateCache.rememberSilent(aid, appSearchPubdate);
+      }
+      let durationSec: number = parseSearchDurationText(
+        asStr(obj['duration']) !== ''
+          ? asStr(obj['duration'])
+          : (inlineObj !== null ? asStr(inlineObj['cover_right_text']) : '')
+      );
+      if (durationSec <= 0 && inlinePlayerArgs !== null) {
+        durationSec = Math.max(0, Math.floor(asNum(inlinePlayerArgs['duration'])));
+      }
+      let rawAuthor: string = asStr(obj['author']);
+      if (rawAuthor === '') {
+        if (inlineUpInfo !== null && asStr(inlineUpInfo['name']) !== '') {
+          rawAuthor = asStr(inlineUpInfo['name']);
+        } else if (inlineAvatar !== null && asStr(inlineAvatar['text']) !== '') {
+          rawAuthor = asStr(inlineAvatar['text']);
+        } else if (inlineSharePlane !== null && asStr(inlineSharePlane['author']) !== '') {
+          rawAuthor = asStr(inlineSharePlane['author']);
+        } else if (inlineArgs !== null) {
+          rawAuthor = asStr(inlineArgs['up_name'] ?? inlineArgs['author']);
+        }
+      }
+      let ownerMid: number = Math.floor(asNum(obj['mid']));
+      if (ownerMid <= 0) {
+        ownerMid = Math.floor(asNum(
+          (inlineUpInfo !== null ? inlineUpInfo['mid'] : undefined) ??
+          (inlineAvatar !== null ? (inlineAvatar['up_id'] ?? inlineAvatar['mid']) : undefined) ??
+          (inlineSharePlane !== null ? (inlineSharePlane['author_id'] ?? inlineSharePlane['mid']) : undefined) ??
+          (inlineArgs !== null ? (inlineArgs['up_id'] ?? inlineArgs['mid']) : undefined)
+        ));
+      }
+      let rawFace: string = asStr(obj['face']);
+      if (rawFace === '') {
+        if (inlineUpInfo !== null && asStr(inlineUpInfo['avatar'] ?? inlineUpInfo['face']) !== '') {
+          rawFace = asStr(inlineUpInfo['avatar'] ?? inlineUpInfo['face']);
+        } else if (inlineAvatar !== null) {
+          rawFace = asStr(inlineAvatar['cover'] ?? inlineAvatar['face']);
+        }
       }
       videos.push({
         id: 'sa_' + page + '_' + order + '_' + videoKey + '_' + i,
         bvid: bvid,
         aid: aid,
         cid: cid,
-        title: Format.stripHtml(asStr(obj['title'])),
-        cover: Format.imgUrl(asStr(obj['cover']), 480),
-        ownerName: Format.stripHtml(asStr(obj['author'])),
-        ownerMid: Math.floor(asNum(obj['mid'])),
-        ownerFace: Format.imgUrl(asStr(obj['face']), 100),
+        title: Format.stripHtml(
+          asStr(obj['title']) !== ''
+            ? asStr(obj['title'])
+            : (inlineObj !== null && asStr(inlineObj['title']) !== ''
+              ? asStr(inlineObj['title'])
+              : (inlineSharePlane !== null ? asStr(inlineSharePlane['title']) : ''))
+        ),
+        cover: Format.imgUrl(
+          asStr(obj['cover']) !== ''
+            ? asStr(obj['cover'])
+            : (inlineObj !== null && asStr(inlineObj['cover']) !== ''
+              ? asStr(inlineObj['cover'])
+              : (inlineSharePlane !== null ? asStr(inlineSharePlane['cover']) : '')),
+          480
+        ),
+        ownerName: Format.stripHtml(rawAuthor),
+        ownerMid: Math.max(0, ownerMid),
+        ownerFace: Format.imgUrl(rawFace, 100),
         viewCount: viewCount,
-        danmakuCount: Math.max(0, Math.floor(asNum(obj['danmaku']))),
+        danmakuCount: danmakuCount,
         likeCount: 0,
-        duration: parseSearchDurationText(asStr(obj['duration'])),
+        duration: durationSec,
         pubdate: appSearchPubdate,
         tname: '',
         badgeText: '',
         isLive: false,
         roomId: 0,
         progressSec: 0,
+        width: effWidth,
+        height: effHeight,
         isChargeOnly: isCharge,
         argueMsg: effMsg !== '' ? effMsg : undefined,
         argueLink: effLink !== '' ? effLink : undefined,
@@ -3769,6 +3877,91 @@ export class BiliFeedApi {
       BiliFeedApi.buildWebSearchHeaders(kw)
     );
     return BiliFeedApi.parseArticleSearchResponse(res, safePage, SEARCH_ARTICLE_PAGE_SIZE);
+  }
+
+  /**
+   * 轻量检索 UP 主账号（供「听视频」来源添加等单域场景复用，避免触发综合搜索多路并发请求）：
+   * - 优先请求 Web WBI `/x/web-interface/wbi/search/type?search_type=bili_user`；
+   * - 游客态遇风控或首屏结果为空时自动回退移动端 gRPC 搜索的作者卡片，并按关键词相关性排序。
+   */
+  static async searchUsers(keyword: string, page: number = 1, pageSize: number = 20): Promise<SearchUpItem[]> {
+    const kw: string = keyword.trim();
+    if (kw === '') {
+      return [];
+    }
+    await BiliHttp.ensureBuvid();
+    const safePage: number = Math.max(1, Math.floor(page));
+    const safeSize: number = Math.max(1, Math.min(30, Math.floor(pageSize)));
+    const userKw: string = resolveBiliUserSearchKeyword(kw);
+    const auxHeaders: Record<string, string> = BiliFeedApi.buildWebSearchHeaders(kw);
+    const webUps: SearchUpItem[] = [];
+    const uRes: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/web-interface/wbi/search/type',
+      {
+        'search_type': 'bili_user',
+        'keyword': userKw,
+        'page': String(safePage),
+        'page_size': String(safeSize)
+      },
+      auxHeaders
+    );
+    if (uRes.ok && uRes.raw !== null) {
+      const uData: Record<string, Object> | null = asObj(uRes.raw['data']);
+      const uList = uData !== null ? uData['result'] : undefined;
+      if (Array.isArray(uList)) {
+        for (let i = 0; i < uList.length; i++) {
+          const uObj: Record<string, Object> | null = asObj(uList[i] as Object);
+          if (uObj === null) {
+            continue;
+          }
+          const mid: number = Math.floor(asNum(uObj['mid']));
+          if (mid <= 0) {
+            continue;
+          }
+          const ov: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(uObj);
+          const verifyDesc: string = Format.stripHtml(ov.title).trim();
+          const rawLive: Object | undefined = uObj['is_live'];
+          const isLive: boolean = rawLive === true || Math.floor(asNum(rawLive, 0)) === 1;
+          const roomId: number = Math.max(0, Math.floor(asNum(uObj['room_id'], 0)));
+          const level: number = Math.max(0, Math.floor(asNum(uObj['level'], 0)));
+          const rawUpuser: Object | undefined = uObj['is_upuser'];
+          const isUpuser: boolean = rawUpuser === true || Math.floor(asNum(rawUpuser, 0)) === 1;
+          webUps.push({
+            mid: mid,
+            uname: Format.stripHtml(asStr(uObj['uname'])),
+            face: Format.imgUrl(asStr(uObj['upic']), 120),
+            sign: asStr(uObj['usign']),
+            fans: Math.max(0, Math.floor(asNum(uObj['fans']))),
+            videos: Math.max(0, Math.floor(asNum(uObj['videos']))),
+            officialVerify: ov.type >= 0 ? ov.type : undefined,
+            officialDesc: verifyDesc !== '' ? verifyDesc : undefined,
+            officialVerifyType: ov.type,
+            officialVerifyDesc: verifyDesc,
+            isLive: isLive && roomId > 0,
+            roomId: roomId,
+            level: level,
+            isUpuser: isUpuser
+          });
+        }
+      }
+    }
+    let primaryAuthors: SearchUpItem[] = [];
+    if (safePage === 1 && webUps.length < 3) {
+      try {
+        const grpcRes: SearchAllGrpcDecoded | null = await BiliFeedApi.fetchSearchAllGrpc(kw, 0, 0, '', false);
+        if (grpcRes !== null && grpcRes.authors.length > 0) {
+          for (let i = 0; i < grpcRes.authors.length; i++) {
+            primaryAuthors.push(BiliFeedApi.convertGrpcSearchAuthor(grpcRes.authors[i]));
+          }
+        }
+      } catch (_ge) {
+      }
+    }
+    let merged: SearchUpItem[] = mergeGrpcAuthorsIntoUps(primaryAuthors, webUps);
+    if (merged.length > 1) {
+      merged = sortSearchUpsByKeyword(merged, kw, (mid: number) => PrefsStore.getUpRemark(mid));
+    }
+    return merged;
   }
 
   static async searchAll(

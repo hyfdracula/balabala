@@ -130,6 +130,11 @@ export class StorageKeys {
   static readonly LISTEN_PLAYLIST_ORDER_KEY: string = 'listenPlaylistOrderKey';
   static readonly LISTEN_PLAYLIST_DETAIL_OPEN: string = 'listenPlaylistDetailOpen';
   static readonly LISTEN_RESET_PLAYLIST_DETAIL_TICK: string = 'listenResetPlaylistDetailTick';
+  static readonly LISTEN_UP_SOURCES_REV: string = 'listenUpSourcesRev';
+  static readonly LISTEN_SOURCE_DETAIL_OPEN: string = 'listenSourceDetailOpen';
+  static readonly LISTEN_RESET_SOURCE_DETAIL_TICK: string = 'listenResetSourceDetailTick';
+  static readonly AUDIO_UP_SOURCE_LABEL: string = 'audioUpSourceLabel';
+  static readonly AUDIO_UP_SOURCE_LOADING_MORE: string = 'audioUpSourceLoadingMore';
 
   // ===================== 消息未读与评论/AI 过滤偏好 =====================
   static readonly MINE_UNREAD_MSG: string = 'mineUnreadMsg';

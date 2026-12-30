@@ -94,7 +94,8 @@ export type RootSubViewBackAction =
   | 'none'
   | 'reset_home_zone'
   | 'reset_dyn_up'
-  | 'reset_listen_playlist_detail';
+  | 'reset_listen_playlist_detail'
+  | 'reset_listen_source_detail';
 
 export interface RootSubViewBackInput {
   curTab: number;
@@ -103,13 +104,15 @@ export interface RootSubViewBackInput {
   dynSelectedMid: number;
   listenActiveSub: string;
   listenPlaylistDetailOpen: boolean;
+  listenSourceDetailOpen?: boolean;
 }
 
 /**
  * 统一仲裁根外壳各主标签内部钻取子视图的系统侧滑返回 / 键盘返回优先级：
  * 1) 首页「分区」频道处于具体分区或内嵌热门/排行/影视子流（`homeZoneTid !== 0`）时，优先退回分区总览广场（`0`）；
  * 2) 动态页查看单个 UP 主动态（`dynSelectedMid > 0`）时，优先退回全部动态；
- * 3) 「听 → 歌单」处于具体收藏夹或自建歌单曲目详情（`listenPlaylistDetailOpen === true`）时，优先退回歌单总览。
+ * 3) 「听 → 歌单」处于具体收藏夹或自建歌单曲目详情（`listenPlaylistDetailOpen === true`）时，优先退回歌单总览；
+ * 4) 「听 → 来源」处于具体 UP 主投稿详情（`listenSourceDetailOpen === true`）时，优先退回来源总览。
  */
 export function resolveRootSubViewBackAction(input: RootSubViewBackInput): RootSubViewBackAction {
   if (
@@ -125,6 +128,9 @@ export function resolveRootSubViewBackAction(input: RootSubViewBackInput): RootS
   }
   if (input.curTab === 3 && input.listenActiveSub === 'playlist' && input.listenPlaylistDetailOpen) {
     return 'reset_listen_playlist_detail';
+  }
+  if (input.curTab === 3 && input.listenActiveSub === 'sources' && input.listenSourceDetailOpen === true) {
+    return 'reset_listen_source_detail';
   }
   return 'none';
 }

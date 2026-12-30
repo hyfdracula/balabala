@@ -8,6 +8,8 @@ import {
   AiSummaryItem,
   AudioQueueSnapshot,
   AudioTrackItem,
+  ListenUpSourceItem,
+  ListenUpSourceSortOrder,
   LocalAudioPlaylist,
   OfflineCacheFolder,
   OfflineCacheItem,
@@ -177,6 +179,16 @@ import {
   normalizeListenPlaylistOrder,
   serializeListenPlaylistOrder
 } from '../../feature/listen/ListenPlaylistOrderConfig';
+import {
+  isUpInListenSources,
+  mergeBackupListenUpSources,
+  moveListenUpSource,
+  parseListenUpSourcesJson,
+  removeListenUpSource,
+  serializeListenUpSources,
+  updateListenUpSourceMetaInList,
+  upsertListenUpSource
+} from '../../feature/listen/ListenUpSourceRules';
 import {
   DEFAULT_HOME_TABS,
   HomeTabId,
@@ -5870,6 +5882,14 @@ export class PrefsStore {
           );
           PrefsStore.saveBlockedKeywords(nextKws);
         }
+        if (Array.isArray(parsed['listenUpSources'])) {
+          const nextUpSources: ListenUpSourceItem[] = mergeBackupListenUpSources(
+            PrefsStore.loadListenUpSources(),
+            parsed['listenUpSources'] as Object,
+            strategy
+          );
+          PrefsStore.saveListenUpSources(nextUpSources);
+        }
       }
       PrefsStore.saveSettings(normalized);
       return true;
@@ -5878,13 +5898,15 @@ export class PrefsStore {
     }
   }
 
-  /** 导出完整云同步备份包（含设置、全局屏蔽规则、本地黑名单、白名单、UP 备注、弹幕屏蔽词；默认剔除敏感 API Key 与 WebDAV 密码） */
+  /** 导出完整云同步备份包（含设置、全局屏蔽规则、本地黑名单、白名单、UP 备注、弹幕屏蔽词及听视频 UP 主来源列表；默认剔除敏感 API Key 与 WebDAV 密码） */
   static exportCloudBackupJson(includeSecrets: boolean = false): string {
     return buildCloudBackupBundleJson(
       PrefsStore.settings(),
       includeSecrets,
       PrefsStore.loadBlockedMids(),
-      PrefsStore.loadBlockedKeywords()
+      PrefsStore.loadBlockedKeywords(),
+      null,
+      PrefsStore.loadListenUpSources()
     );
   }
 
@@ -5906,7 +5928,8 @@ export class PrefsStore {
       false,
       PrefsStore.loadBlockedMids(),
       PrefsStore.loadBlockedKeywords(),
-      enc
+      enc,
+      PrefsStore.loadListenUpSources()
     );
   }
 
@@ -6713,6 +6736,82 @@ export class PrefsStore {
 
   static clearRecentAudioTracks(): void {
     PrefsStore.putStr('listen_recent_tracks_v1', '[]');
+  }
+
+  // ===================== 独立「听」模块：听视频 UP 主来源列表 =====================
+
+  private static bumpListenUpSourcesRev(): void {
+    const prev: number = AppStorage.get<number>(StorageKeys.LISTEN_UP_SOURCES_REV) ?? 0;
+    AppStorage.setOrCreate(StorageKeys.LISTEN_UP_SOURCES_REV, prev + 1);
+  }
+
+  static loadListenUpSources(): ListenUpSourceItem[] {
+    return parseListenUpSourcesJson(PrefsStore.getStr('listen_up_sources_v1', ''));
+  }
+
+  static saveListenUpSources(list: ListenUpSourceItem[]): void {
+    PrefsStore.putStr('listen_up_sources_v1', serializeListenUpSources(list));
+    PrefsStore.bumpListenUpSourcesRev();
+  }
+
+  static isListenUpSource(mid: number): boolean {
+    if (!Number.isFinite(mid) || mid <= 0) {
+      return false;
+    }
+    return isUpInListenSources(PrefsStore.loadListenUpSources(), mid);
+  }
+
+  static addListenUpSource(item: ListenUpSourceItem, moveExistingToTop: boolean = false): ListenUpSourceItem[] {
+    const next: ListenUpSourceItem[] = upsertListenUpSource(
+      PrefsStore.loadListenUpSources(),
+      item,
+      Date.now(),
+      moveExistingToTop
+    );
+    PrefsStore.saveListenUpSources(next);
+    return next;
+  }
+
+  static removeListenUpSource(mid: number): ListenUpSourceItem[] {
+    const next: ListenUpSourceItem[] = removeListenUpSource(PrefsStore.loadListenUpSources(), mid);
+    PrefsStore.saveListenUpSources(next);
+    return next;
+  }
+
+  static toggleListenUpSource(item: ListenUpSourceItem): boolean {
+    if (PrefsStore.isListenUpSource(item.mid)) {
+      PrefsStore.removeListenUpSource(item.mid);
+      return false;
+    }
+    PrefsStore.addListenUpSource(item, true);
+    return true;
+  }
+
+  static moveListenUpSource(mid: number, delta: number): ListenUpSourceItem[] {
+    const next: ListenUpSourceItem[] = moveListenUpSource(PrefsStore.loadListenUpSources(), mid, delta);
+    PrefsStore.saveListenUpSources(next);
+    return next;
+  }
+
+  static updateListenUpSourceMeta(
+    mid: number,
+    totalVideos: number,
+    name: string = '',
+    face: string = '',
+    sortOrder?: ListenUpSourceSortOrder,
+    lastPlayedAt: number = 0
+  ): ListenUpSourceItem[] {
+    const next: ListenUpSourceItem[] = updateListenUpSourceMetaInList(
+      PrefsStore.loadListenUpSources(),
+      mid,
+      totalVideos,
+      name,
+      face,
+      sortOrder,
+      lastPlayedAt
+    );
+    PrefsStore.saveListenUpSources(next);
+    return next;
   }
 
   static loadAudioLoopMode(): AudioLoopMode {

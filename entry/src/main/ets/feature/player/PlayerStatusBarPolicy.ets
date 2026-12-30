@@ -17,6 +17,21 @@ export interface SystemBarVisibilityState {
   anyBarHidden: boolean;
 }
 
+export interface SafeTopInsetInput {
+  statusBarHidden: boolean;
+  sysTopVp: number;
+  cutoutTopVp: number;
+  prevTopInset?: number;
+  prevSysStatusBarVp?: number;
+}
+
+export interface SafeTopInsetResult {
+  topInsetVp: number;
+  sysStatusBarVp: number;
+  /** 本次是否采到了真实有效的系统顶部状态栏避让高度（sysTopVp > 0），用于区分实测更新与恢复过渡态保底 */
+  hasValidSysTop: boolean;
+}
+
 export interface PlayerStatusBarScopeInput {
   settingEnabled: boolean;
   pageActive: boolean;
@@ -48,6 +63,66 @@ export function resolveSystemBarVisibility(
     hideStatusBar: hideStatusBar,
     hideNavigationIndicator: hideNavigationIndicator,
     anyBarHidden: hideStatusBar || hideNavigationIndicator
+  };
+}
+
+/**
+ * 依据当前窗口系统状态栏避让高度（TYPE_SYSTEM）与物理挖孔高度（TYPE_CUTOUT）解析稳定的顶部安全区：
+ * - 状态栏主动隐藏期间：严格沿用上一次有效值，不响应 0 高度或挖孔回退；
+ * - 退出隐藏状态栏 / 全屏 / 纯净沉浸后的异步恢复窗口内：HarmonyOS 的 `setSpecificSystemBarEnabled('status', true)`
+ *   Promise 会早于 SceneBoard 推送恢复后的 `TYPE_SYSTEM` 避让区返回，此时 `sysTopVp === 0` 但物理摄像头挖孔
+ *   `cutoutTopVp > 0`（且通常比完整状态栏矮 2~8vp）。若此时直接用 `max(0, cutoutTopVp)` 写回 `topInset`，
+ *   会导致首页顶栏与卡片列表先上移数 vp，待 `avoidAreaChange(TYPE_SYSTEM)` 抵达后又跳回原位，产生肉眼可见的上下抖动。
+ * - 仅当 `sysTopVp > 0` 时才采信 `max(sysTopVp, cutoutTopVp)` 并允许向下收敛与持久化；
+ *   当 `sysTopVp <= 0` 时绝不因裸挖孔高度拉低 `topInset`，仅在新屏幕挖孔确实高于既往值时向上兜底避让。
+ */
+export function resolveSafeTopInsets(input: SafeTopInsetInput): SafeTopInsetResult {
+  const hasPrevTop: boolean = input.prevTopInset !== undefined &&
+    Number.isFinite(input.prevTopInset) &&
+    input.prevTopInset >= 20 &&
+    input.prevTopInset <= 76;
+  const safePrevTop: number = hasPrevTop ? Math.ceil(input.prevTopInset as number) : 40;
+
+  const hasPrevSysBar: boolean = input.prevSysStatusBarVp !== undefined &&
+    Number.isFinite(input.prevSysStatusBarVp) &&
+    input.prevSysStatusBarVp >= 24 &&
+    input.prevSysStatusBarVp <= 56;
+  const safePrevSysBar: number = hasPrevSysBar
+    ? Math.ceil(input.prevSysStatusBarVp as number)
+    : Math.min(54, Math.max(24, safePrevTop));
+
+  if (input.statusBarHidden === true) {
+    return {
+      topInsetVp: safePrevTop,
+      sysStatusBarVp: safePrevSysBar,
+      hasValidSysTop: false
+    };
+  }
+
+  const safeSysTop: number = Number.isFinite(input.sysTopVp) && input.sysTopVp > 0
+    ? Math.ceil(input.sysTopVp)
+    : 0;
+  const safeCutTop: number = Number.isFinite(input.cutoutTopVp) && input.cutoutTopVp > 0
+    ? Math.ceil(input.cutoutTopVp)
+    : 0;
+
+  if (safeSysTop > 0) {
+    const topVp: number = Math.min(76, Math.max(20, Math.max(safeSysTop, safeCutTop)));
+    const sysBarVp: number = Math.min(56, Math.max(24, safeSysTop));
+    return {
+      topInsetVp: topVp,
+      sysStatusBarVp: sysBarVp,
+      hasValidSysTop: true
+    };
+  }
+
+  const guardedTop: number = safeCutTop > safePrevTop
+    ? Math.min(76, Math.max(20, safeCutTop))
+    : safePrevTop;
+  return {
+    topInsetVp: guardedTop,
+    sysStatusBarVp: safePrevSysBar,
+    hasValidSysTop: false
   };
 }
 

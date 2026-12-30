@@ -12,6 +12,7 @@ import {
   normalizeAudioLoopMode
 } from '../../core/player/AudioLoopModeRules';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
+import { formatAudioUpSourceQueueStatus } from './ListenUpSourceRules';
 import {
   buildEpisodeLocateSig,
   resolveEpisodeDisplayIndex,
@@ -35,6 +36,8 @@ export struct AudioQueueSheetView {
   @StorageLink('audioQueueRev') @Watch('onTrackOrQueueChanged') audioQueueRev: number = 0;
   @StorageLink('audioPlaying') audioPlaying: boolean = false;
   @StorageLink(StorageKeys.AUDIO_LOOP_MODE) audioLoopMode: string = 'list';
+  @StorageLink(StorageKeys.AUDIO_UP_SOURCE_LABEL) audioUpSourceLabel: string = '';
+  @StorageLink(StorageKeys.AUDIO_UP_SOURCE_LOADING_MORE) audioUpSourceLoadingMore: boolean = false;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -217,6 +220,36 @@ export struct AudioQueueSheetView {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
+
+      if (this.audioUpSourceLabel !== '' && this.queueList.length > 0) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.headphones'))
+            .fontSize(12.5)
+            .maxFontScale(1.12)
+            .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+            .flexShrink(0)
+          Text(this.audioUpSourceLabel)
+            .fontSize(11.5)
+            .maxFontScale(1.12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text(formatAudioUpSourceQueueStatus(this.audioLoopMode, this.audioUpSourceLoadingMore))
+            .fontSize(10.5)
+            .maxFontScale(1.1)
+            .fontColor(Tokens.dim)
+            .maxLines(1)
+            .flexShrink(0)
+        }
+        .id(this.idPrefix + '_up_source_banner')
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.accentSoft)
+        .alignItems(VerticalAlign.Center)
+      }
 
       if (this.queueList.length === 0) {
         Column({ space: 8 }) {

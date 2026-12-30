@@ -701,7 +701,8 @@ struct Index {
       homeZoneTid: AppStorage.get<number>('homeZoneTid') ?? 0,
       dynSelectedMid: AppStorage.get<number>('dynSelectedMid') ?? 0,
       listenActiveSub: AppStorage.get<string>('listenActiveSub') ?? '',
-      listenPlaylistDetailOpen: AppStorage.get<boolean>(StorageKeys.LISTEN_PLAYLIST_DETAIL_OPEN) ?? false
+      listenPlaylistDetailOpen: AppStorage.get<boolean>(StorageKeys.LISTEN_PLAYLIST_DETAIL_OPEN) ?? false,
+      listenSourceDetailOpen: AppStorage.get<boolean>(StorageKeys.LISTEN_SOURCE_DETAIL_OPEN) ?? false
     });
     if (subAction === 'reset_home_zone') {
       Haptics.soft();
@@ -716,6 +717,11 @@ struct Index {
     if (subAction === 'reset_listen_playlist_detail') {
       const prevTick: number = AppStorage.get<number>(StorageKeys.LISTEN_RESET_PLAYLIST_DETAIL_TICK) ?? 0;
       AppStorage.setOrCreate(StorageKeys.LISTEN_RESET_PLAYLIST_DETAIL_TICK, Math.max(Date.now(), prevTick + 1));
+      return true;
+    }
+    if (subAction === 'reset_listen_source_detail') {
+      const prevTick: number = AppStorage.get<number>(StorageKeys.LISTEN_RESET_SOURCE_DETAIL_TICK) ?? 0;
+      AppStorage.setOrCreate(StorageKeys.LISTEN_RESET_SOURCE_DETAIL_TICK, Math.max(Date.now(), prevTick + 1));
       return true;
     }
     return false;

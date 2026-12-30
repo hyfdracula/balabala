@@ -814,8 +814,11 @@ import {
 import {
   LongPressBoostControlsStartOutcome,
   ManualPlayDispatchAction,
+  ManualStartControlsOutcome,
+  normalizeShowControlsOnAutoPlay,
   PlayerSessionAutoPlayPrediction,
   predictPlayerSessionAutoPlay,
+  resolveControlsOutcomeOnManualStart,
   resolveControlsVisibilityOnLongPressBoostStart,
   resolveControlsVisibleOnPlaybackCompleted,
   resolveControlsVisibleOnSessionStart,
@@ -824,6 +827,7 @@ import {
   shouldAwaitManualStartOnSessionStart,
   shouldDeferAutoHideForLongPress,
   shouldProbeCellularForSessionAutoPlay,
+  shouldRevealControlsOnCollapseExpand,
   shouldRevealControlsOnSessionBlocked,
   shouldSingleTapStageStartPlayback,
   shouldSuppressControlsRevealDuringLongPress
@@ -1268,6 +1272,7 @@ export struct PlayerPage {
   private suppressStoryAutoRedirect: boolean = false;
   private switchingVideoSession: boolean = false;
   private awaitingManualStart: boolean = false;
+  private suppressControlsOnCollapseExpand: boolean = false;
   private manualStartRequestedSeq: number = -1;
   private sessionLoadInFlightSeq: number = -1;
   private userOverrodeAspectInVideo: boolean = false;
@@ -4144,10 +4149,26 @@ export struct PlayerPage {
     if (wantPlay) {
       this.clearAutoNextBanner();
       const ctrl: AvPlayerController = this.ensureLiveAvCtrl();
+      const wasAwaitingManualStart: boolean = this.awaitingManualStart;
+      const manualStartCtrl: ManualStartControlsOutcome = resolveControlsOutcomeOnManualStart(
+        wasAwaitingManualStart,
+        PrefsStore.settings().showControlsOnAutoPlay,
+        this.controlsVisible
+      );
       this.awaitingManualStart = false;
       this.manualStartRequestedSeq = this.videoSessionSeq;
       this.silentPausedByDoubleTap = false;
+      if (manualStartCtrl.shouldHideControls) {
+        this.clearHideTimer();
+        this.clearFsControlsRevealTimer();
+        if (this.controlsVisible) {
+          this.controlsVisible = false;
+        }
+      }
       if (this.videoCollapsed || this.videoCollapseCompositing || this.videoCollapseProgress > 0.001) {
+        if (manualStartCtrl.shouldHideControls) {
+          this.suppressControlsOnCollapseExpand = true;
+        }
         this.setVideoCollapsed(false, true);
       }
       this.pageActive = true;
@@ -4164,7 +4185,9 @@ export struct PlayerPage {
           this.playStartPending = true;
           this.isBuffering = true;
         }
-        this.scheduleAutoHideControls();
+        if (manualStartCtrl.shouldScheduleAutoHide) {
+          this.scheduleAutoHideControls();
+        }
       } else if (action === 'adopt_playing') {
         if (!this.isPlaying) {
           if (this.audioOnlyMode || this.firstFrameReady) {
@@ -4175,7 +4198,9 @@ export struct PlayerPage {
             this.playStartPending = true;
           }
         }
-        this.scheduleAutoHideControls();
+        if (manualStartCtrl.shouldScheduleAutoHide) {
+          this.scheduleAutoHideControls();
+        }
       } else {
         this.playStartPending = false;
         if (this.detail !== null && this.detail.isBangumi === true) {
@@ -4201,23 +4226,29 @@ export struct PlayerPage {
 
   /** 双击画面与键盘播放/暂停快捷键（Space / K / 媒体键）共享的播放/暂停与静默控条策略 */
   private togglePlayPauseWithSilentPolicy(): void {
-    const outcome: PlayPauseControlsOutcome = resolvePlayPauseControlsOutcome(
-      this.isUiPlaying(),
-      PrefsStore.settings().doubleTapSilentPause,
+    const cfgNow: AppSettings = PrefsStore.settings();
+    const manualStartCtrl: ManualStartControlsOutcome = resolveControlsOutcomeOnManualStart(
+      this.awaitingManualStart && !this.isUiPlaying(),
+      cfgNow.showControlsOnAutoPlay,
       this.controlsVisible
     );
-    if (outcome.clearControlTimers) {
+    const outcome: PlayPauseControlsOutcome = resolvePlayPauseControlsOutcome(
+      this.isUiPlaying(),
+      cfgNow.doubleTapSilentPause,
+      this.controlsVisible
+    );
+    if (outcome.clearControlTimers || manualStartCtrl.shouldHideControls) {
       this.clearHideTimer();
       this.clearFsControlsRevealTimer();
     }
-    if (outcome.controlsAction === 'hide') {
+    if (outcome.controlsAction === 'hide' || manualStartCtrl.shouldHideControls) {
       this.controlsVisible = false;
     }
     this.handleUserPlayPause(false, outcome.silentPause);
-    if (outcome.controlsAction === 'show') {
+    if (!manualStartCtrl.shouldHideControls && outcome.controlsAction === 'show') {
       this.controlsVisible = true;
     }
-    if (outcome.scheduleAutoHide) {
+    if (!manualStartCtrl.shouldHideControls && outcome.scheduleAutoHide) {
       this.scheduleAutoHideControls();
     }
   }
@@ -7161,13 +7192,23 @@ export struct PlayerPage {
       this.videoCollapsed = finalCollapsed;
       this.videoCollapseProgress = finalProgress;
       if (finalProgress <= 0.001) {
-        this.controlsVisible = true;
-        this.scheduleAutoHideControls();
+        const suppressOnExpand: boolean = this.suppressControlsOnCollapseExpand;
+        this.suppressControlsOnCollapseExpand = false;
+        if (shouldRevealControlsOnCollapseExpand(
+          this.awaitingManualStart,
+          suppressOnExpand,
+          PrefsStore.settings().showControlsOnAutoPlay
+        )) {
+          this.controlsVisible = true;
+          this.scheduleAutoHideControls();
+        }
         const nextH: number = this.effectiveStageH();
         if (Math.abs(nextH - this.stageH) >= 1) {
           this.stageH = nextH;
         }
         this.clampVideoPan();
+      } else {
+        this.suppressControlsOnCollapseExpand = false;
       }
     });
   }
@@ -7191,6 +7232,7 @@ export struct PlayerPage {
     }
   }
   private resetVideoCollapseImmediate(): void {
+    this.suppressControlsOnCollapseExpand = false;
     this.videoCollapseTracker.resetAll();
     this.videoCollapsedKeepWhilePlaying = false;
     this.commentScrolledDownAfterCollapse = false;
@@ -7699,13 +7741,23 @@ export struct PlayerPage {
       }
       this.abortVideoCollapseCompositor(targetCollapsed);
       if (!targetCollapsed) {
-        this.controlsVisible = true;
-        this.scheduleAutoHideControls();
+        const suppressOnExpand: boolean = this.suppressControlsOnCollapseExpand;
+        this.suppressControlsOnCollapseExpand = false;
+        if (shouldRevealControlsOnCollapseExpand(
+          this.awaitingManualStart,
+          suppressOnExpand,
+          PrefsStore.settings().showControlsOnAutoPlay
+        )) {
+          this.controlsVisible = true;
+          this.scheduleAutoHideControls();
+        }
         const nextH: number = this.effectiveStageH();
         if (Math.abs(nextH - this.stageH) >= 1) {
           this.stageH = nextH;
         }
         this.clampVideoPan();
+      } else {
+        this.suppressControlsOnCollapseExpand = false;
       }
     };
     const shouldAnimate: boolean = animate &&
@@ -7771,8 +7823,19 @@ export struct PlayerPage {
 
   private resumeOrStartFromCollapsedBar(): void {
     Haptics.tap();
+    const isNetworkHold: boolean = this.dataSaverHold || this.cellularConfirmHold;
+    const hideControlsOnStart: boolean = !normalizeShowControlsOnAutoPlay(PrefsStore.settings().showControlsOnAutoPlay) &&
+      (this.awaitingManualStart || isNetworkHold);
+    this.suppressControlsOnCollapseExpand = hideControlsOnStart;
+    if (hideControlsOnStart) {
+      this.clearHideTimer();
+      this.clearFsControlsRevealTimer();
+      if (this.controlsVisible) {
+        this.controlsVisible = false;
+      }
+    }
     this.setVideoCollapsed(false, true);
-    if (this.dataSaverHold || this.cellularConfirmHold) {
+    if (isNetworkHold) {
       this.bypassNetworkHold = true;
       this.dataSaverHold = false;
       this.cellularConfirmHold = false;
@@ -13658,6 +13721,7 @@ export struct PlayerPage {
     const nextVisible: boolean = resolveControlsVisibleOnSessionStart({
       showControlsOnAutoPlay: cfg.showControlsOnAutoPlay,
       willAutoPlay: pred.willAutoPlay,
+      awaitingManualStart: this.awaitingManualStart,
       hasNetworkHold: pred.willHitNetworkHold || this.dataSaverHold || this.cellularConfirmHold,
       hasPlayError: this.playError !== ''
     });
@@ -13678,7 +13742,8 @@ export struct PlayerPage {
       this.playError,
       this.dataSaverHold,
       this.cellularConfirmHold,
-      allowAutoPlay
+      allowAutoPlay,
+      PrefsStore.settings().showControlsOnAutoPlay
     ) && !this.controlsVisible) {
       this.controlsVisible = true;
     }
@@ -27965,6 +28030,11 @@ export struct PlayerPage {
                   this.bypassNetworkHold = true;
                   this.dataSaverHold = false;
                   this.cellularConfirmHold = false;
+                  if (!normalizeShowControlsOnAutoPlay(PrefsStore.settings().showControlsOnAutoPlay)) {
+                    this.clearHideTimer();
+                    this.clearFsControlsRevealTimer();
+                    this.controlsVisible = false;
+                  }
                   void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, true);
                 })
             }
