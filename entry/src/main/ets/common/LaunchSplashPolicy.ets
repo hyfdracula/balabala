@@ -12,6 +12,14 @@ export type LaunchSplashIconMode = 'follow' | 'default' | 'none';
 export const LAUNCH_SPLASH_ICON_FOLLOW: LaunchSplashIconMode = 'follow';
 export const LAUNCH_SPLASH_ICON_DEFAULT: LaunchSplashIconMode = 'default';
 export const LAUNCH_SPLASH_ICON_NONE: LaunchSplashIconMode = 'none';
+export const LAUNCH_SPLASH_COVER_CHOREO_DEFAULT: boolean = true;
+
+export function normalizeLaunchSplashCoverChoreo(raw: boolean | undefined | null): boolean {
+  if (typeof raw === 'boolean') {
+    return raw;
+  }
+  return LAUNCH_SPLASH_COVER_CHOREO_DEFAULT;
+}
 
 export const LAUNCH_SPLASH_BG_LIGHT: string = '#F4F6F9';
 export const LAUNCH_SPLASH_BG_DARK: string = '#0B0D12';

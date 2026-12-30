@@ -76213,8 +76213,61 @@ describe('Cold-launch cover choreography transition across single/multi-column &
       layoutMode: 'grid2', infoBoxStyle: 'card', coverAspectRatio: 'default',
       fontScale: 1.0, hasSubBar: false, immersiveCoverOn: false, totalItemCount: 20, dividerAfterCount: 0
     });
+    assert.equal(grid2Slots.length, 8, 'phone grid2 390x844 must cover all 4 visible rows (8 videos)');
     assert.equal(trimLaunchCoverSlotsToReadyCount(grid2Slots, 5).length, 4);
     assert.equal(trimLaunchCoverSlotsToReadyCount(grid2Slots, 1).length, 0);
+
+    // Full first-screen coverage for grid3 (18 videos across 6 rows down to bottom edge on 390x844)
+    const grid3Slots = computeLaunchCoverTargetSlots({
+      winWidthVp: 390, winHeightVp: 844, topInsetVp: 38,
+      layoutMode: 'grid3', infoBoxStyle: 'card', coverAspectRatio: 'default',
+      fontScale: 1.0, hasSubBar: false, immersiveCoverOn: false, totalItemCount: 20, dividerAfterCount: 0
+    });
+    assert.equal(grid3Slots.length, 18, 'phone grid3 390x844 must cover all 6 visible rows including peeking bottom row (18 videos)');
+    const lastG3 = grid3Slots[grid3Slots.length - 1];
+    assert.ok(lastG3.y < 844 - 8, `last grid3 slot y=${lastG3.y} must be on screen`);
+    assert.ok(lastG3.y + 145 >= 844 - 8, 'next uncovered grid3 row must be below viewport');
+
+    // Symmetrical orbital fan for count >= 7: zero overlap with center TV icon & wave stagger <= 4
+    const g3Fan = computeLaunchCoverFanPlan(grid3Slots, 390, 844, 38, 96, 'grid3');
+    const iconHalf = (96 * g3Fan.iconFanScale) * 0.5;
+    let shadowCount = 0;
+    for (let i = 0; i < g3Fan.poses.length; i++) {
+      const p = g3Fan.poses[i];
+      const s = grid3Slots[i];
+      if (p.showShadow) shadowCount += 1;
+      assert.ok(p.staggerOrder <= 4, `grid3[${i}] staggerOrder=${p.staggerOrder} must use compact wave stagger`);
+      const visHalfH = (s.h * p.fanScale) * 0.5;
+      const clearsIconTop = p.fanCy + visHalfH <= g3Fan.iconFanCy - iconHalf + 1;
+      const clearsIconBot = p.fanCy - visHalfH >= g3Fan.iconFanCy + iconHalf - 1;
+      assert.ok(clearsIconTop || clearsIconBot, `grid3[${i}] fan card (y=${p.fanCy}±${visHalfH}) must not cover center TV icon (${g3Fan.iconFanCy}±${iconHalf})`);
+    }
+    assert.ok(shadowCount <= 6, `orbital shadowCount=${shadowCount} must stay <= 6 for 120Hz fillrate`);
+
+    // Verify grid2 8-card orbital plan also keeps top rows above icon and bottom rows below icon
+    const g2Fan = computeLaunchCoverFanPlan(grid2Slots, 390, 844, 38, 96, 'grid2');
+    for (let i = 0; i < 4; i++) {
+      assert.ok(g2Fan.poses[i].fanCy < g2Fan.iconFanCy, `grid2 upper card ${i} stays above icon`);
+    }
+    for (let i = 4; i < 8; i++) {
+      assert.ok(g2Fan.poses[i].fanCy > g2Fan.iconFanCy, `grid2 lower card ${i} stays below icon`);
+    }
+
+    // Verify tablet 5-col grid3 covers up to MAX_LAUNCH_CHOREO_COVERS (20 videos)
+    const tabG3Slots = computeLaunchCoverTargetSlots({
+      winWidthVp: 1120, winHeightVp: 760, topInsetVp: 32,
+      layoutMode: 'grid3', infoBoxStyle: 'card', coverAspectRatio: 'default',
+      fontScale: 1.0, hasSubBar: false, immersiveCoverOn: false, totalItemCount: 25, dividerAfterCount: 0
+    });
+    assert.equal(tabG3Slots.length, MAX_LAUNCH_CHOREO_COVERS, 'tablet 5-col grid3 must cover 4 full rows (20 videos)');
+
+    // Verify single-col list covers all visible rows on phone (6 rows)
+    const listSlots = computeLaunchCoverTargetSlots({
+      winWidthVp: 390, winHeightVp: 844, topInsetVp: 38,
+      layoutMode: 'list', infoBoxStyle: 'card', coverAspectRatio: 'default',
+      fontScale: 1.0, hasSubBar: false, immersiveCoverOn: false, totalItemCount: 20, dividerAfterCount: 0
+    });
+    assert.ok(listSlots.length >= 6, `phone list must cover >= 6 visible rows, got ${listSlots.length}`);
   });
 
   it('wires coordinator, overlay, HomeFeedCanvas, MorphVideoCard, Index & Settings cleanly with zero Emoji', () => {

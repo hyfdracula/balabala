@@ -643,7 +643,7 @@ export class HomeRcmdCache {
 
   /** 只读提取最多 maxCount 张本地已落盘的 file:// 封面 URI（供设置页开屏预览与冷启动转场零等待取图） */
   static peekCachedCoverUris(maxCount: number = 8): string[] {
-    const cap: number = Math.max(1, Math.min(16, Math.floor(maxCount)));
+    const cap: number = Math.max(1, Math.min(24, Math.floor(maxCount)));
     if (!HomeRcmdCache.ensureInitialized()) {
       return [];
     }

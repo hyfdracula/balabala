@@ -6,9 +6,10 @@
  */
 import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
 import {
+  MAX_LAUNCH_CHOREO_COVERS,
+  MIN_LAUNCH_CHOREO_COVERS,
   computeLaunchCoverTargetSlots,
   LaunchCoverTargetSlot,
-  MIN_LAUNCH_CHOREO_COVERS,
   trimLaunchCoverSlotsToReadyCount
 } from './LaunchCoverChoreoPolicy';
 import { VideoCardItem } from './Types';
@@ -172,12 +173,12 @@ export class LaunchCoverChoreoCoordinator {
     fontScale: number,
     immersiveCoverOn: boolean
   ): LaunchChoreoBoundEntry[] {
-    const uris: string[] = HomeRcmdCache.peekCachedCoverUris(10);
+    const uris: string[] = HomeRcmdCache.peekCachedCoverUris(MAX_LAUNCH_CHOREO_COVERS + 2);
     if (uris.length < MIN_LAUNCH_CHOREO_COVERS) {
       return [];
     }
     // 预览态按虚拟足量列表结算目标布局槽位，再按实际可用本地封面张数对齐整行裁剪
-    const virtualTotal: number = Math.max(12, uris.length + 5);
+    const virtualTotal: number = Math.max(24, uris.length + 5);
     const rawSlots: LaunchCoverTargetSlot[] = computeLaunchCoverTargetSlots({
       winWidthVp: winWidthVp,
       winHeightVp: winHeightVp,

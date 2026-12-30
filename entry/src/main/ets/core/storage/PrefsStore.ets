@@ -37,13 +37,11 @@ import {
 } from '../../common/ClipboardLinkRules';
 import { AUTO_CHECK_UPDATE_DEFAULT } from '../update/QuietStartUpdateRules';
 import {
+  LAUNCH_SPLASH_COVER_CHOREO_DEFAULT,
   LAUNCH_SPLASH_ICON_FOLLOW,
+  normalizeLaunchSplashCoverChoreo,
   normalizeLaunchSplashIconMode
 } from '../../common/LaunchSplashPolicy';
-import {
-  LAUNCH_SPLASH_COVER_CHOREO_DEFAULT,
-  normalizeLaunchSplashCoverChoreo
-} from '../../common/LaunchCoverChoreoPolicy';
 import {
   PREFS_FLUSH_BUSY_DEFER_MS,
   shouldDeferPrefsFlushForBusyUi

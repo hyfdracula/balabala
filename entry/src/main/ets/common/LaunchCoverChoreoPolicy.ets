@@ -12,7 +12,9 @@ import {
   resolvePagePad
 } from './Adaptive';
 import { computeGridSlotWithDivider, GridSlotWithDivider } from './HomeRefreshPolicy';
-import { isLaunchSplashDisabled } from './LaunchSplashPolicy';
+import {
+  isLaunchSplashDisabled
+} from './LaunchSplashPolicy';
 import {
   HOME_COVER_ASPECT_DEFAULT,
   resolveHomeCoverHeight,
@@ -24,10 +26,13 @@ import {
   PLAYER_INFO_BOX_STYLE_DEFAULT,
   resolveHomeFeedCardBoxLayout
 } from '../feature/player/PlayerInfoBoxStylePolicy';
+export {
+  LAUNCH_SPLASH_COVER_CHOREO_DEFAULT,
+  normalizeLaunchSplashCoverChoreo
+} from './LaunchSplashPolicy';
 
-export const LAUNCH_SPLASH_COVER_CHOREO_DEFAULT: boolean = true;
 export const MIN_LAUNCH_CHOREO_COVERS: number = 2;
-export const MAX_LAUNCH_CHOREO_COVERS: number = 8;
+export const MAX_LAUNCH_CHOREO_COVERS: number = 20;
 
 export interface LaunchCoverChoreoGateInput {
   coverChoreoEnabled: boolean;
@@ -83,10 +88,14 @@ export interface LaunchCoverFanPose {
   fanScale: number;
   /** Stage 2 微倾角（度），Stage 3 归零 */
   fanAngleDeg: number;
-  /** 扇形弹出与磁吸归位的错峰序号（0..N-1） */
+  /** 扇形弹出与磁吸归位的错峰序号（基于距图标的径向波纹层 0..5，保障满屏 15~20 张卡依然利落同步） */
   staggerOrder: number;
   /** Stage 2 悬浮态四边统一圆角（vp） */
   fanRadiusVp: number;
+  /** 仅前排焦距层挂载高斯阴影，避免 15~20 张同时运动触发过多离屏填充 */
+  showShadow: boolean;
+  /** 悬浮态叠加层级（前排焦距高于外环卡片） */
+  zOrder: number;
 }
 
 export interface LaunchCoverFanPlan {
@@ -134,13 +143,6 @@ function clampNum(v: number, lo: number, hi: number): number {
     return hi;
   }
   return v;
-}
-
-export function normalizeLaunchSplashCoverChoreo(raw: boolean | undefined | null): boolean {
-  if (typeof raw === 'boolean') {
-    return raw;
-  }
-  return LAUNCH_SPLASH_COVER_CHOREO_DEFAULT;
 }
 
 /** 判定当前冷启动或设置预览是否满足「灵动封面汇聚」执行条件（不满足时无缝回退极简图标开屏） */
@@ -239,26 +241,14 @@ export function computeLaunchCoverTargetSlots(input: LaunchCoverTargetInput): La
     cols = resolveFeedColumns(safeWinW, layout === 'grid3' ? 3 : 2);
   }
 
-  // 根据单列/多列形态决定目标覆盖行数，确保多列网格尽量按整行对齐、单列大卡/长条不飞出屏幕底沿
-  let desiredGridRows: number = 3;
+  // 覆盖首屏直至屏幕底沿（含底部导航栏下方微露的半行卡片），确保双列/三列/大屏全部首屏视频无遗漏
+  let desiredGridRows: number = 7;
   if (layout === 'large') {
-    desiredGridRows = heroCount > 0 ? 2 : 3;
+    desiredGridRows = heroCount > 0 ? 3 : 4;
   } else if (layout === 'list') {
-    if (cols === 1) {
-      desiredGridRows = heroCount > 0 ? 3 : 5;
-    } else {
-      desiredGridRows = heroCount > 0 ? 2 : 3;
-    }
+    desiredGridRows = heroCount > 0 ? 6 : 8;
   } else {
-    if (cols === 2) {
-      desiredGridRows = heroCount > 0 ? 2 : 3;
-    } else if (cols === 3) {
-      desiredGridRows = heroCount > 0 ? (safeWinH >= 820 ? 2 : 1) : 2;
-    } else if (cols === 4) {
-      desiredGridRows = heroCount > 0 ? 1 : 2;
-    } else {
-      desiredGridRows = 1;
-    }
+    desiredGridRows = heroCount > 0 ? 6 : 7;
   }
 
   const rowOffset: number = heroCount > 0 ? 1 : 0;
@@ -294,7 +284,7 @@ export function computeLaunchCoverTargetSlots(input: LaunchCoverTargetInput): La
         const covX: number = cardX + box.listPadH;
         const covY: number = cardY + box.listPadV + resolveHomeListCoverTopOffset(infoH, coverH);
         const covW: number = resolveHomeListCoverWidth(cardW);
-        if (covY + Math.min(coverH * 0.5, 44) > safeWinH && (out.length > 0 || acceptedRows >= 2)) {
+        if (covY >= safeWinH - 8 && (out.length > 0 || acceptedRows >= 2)) {
           rowVisible = false;
           break;
         }
@@ -321,7 +311,7 @@ export function computeLaunchCoverTargetSlots(input: LaunchCoverTargetInput): La
         const slot: GridSlotWithDivider = computeGridSlotWithDivider(gIdx, 1, cardH, box.gapY, dividerAfter);
         const covX: number = box.outerPadH + relX;
         const covY: number = gridOriginY + slot.y;
-        if (covY + Math.min(coverH * 0.35, 52) > safeWinH && (out.length > 0 || acceptedRows >= 2)) {
+        if (covY >= safeWinH - 8 && (out.length > 0 || acceptedRows >= 2)) {
           rowVisible = false;
           break;
         }
@@ -349,7 +339,7 @@ export function computeLaunchCoverTargetSlots(input: LaunchCoverTargetInput): La
         const slot: GridSlotWithDivider = computeGridSlotWithDivider(gIdx, cols, cardH, box.gapY, dividerAfter);
         const covX: number = box.outerPadH + slot.col * (cardW + box.gapX);
         const covY: number = gridOriginY + slot.y;
-        if (covY + Math.min(coverH * 0.42, 54) > safeWinH && (out.length > 0 || acceptedRows >= 1)) {
+        if (covY >= safeWinH - 8 && (out.length > 0 || acceptedRows >= 1)) {
           rowVisible = false;
           break;
         }
@@ -544,7 +534,165 @@ function buildWidePanoramicAnchors(count: number): FanNormalizedAnchor[] {
   return out;
 }
 
-/** 计算 Stage 2 扇形跃出星座几何与中心图标下移呼吸位置，严格保证所有悬浮卡落在屏幕安全边界内 */
+/** 按原始行组聚合槽位（保留 hero 与 grid 各自整行关系），确保上下双区轨道编排零飞行交叉 */
+function groupSlotsByRow(slots: LaunchCoverTargetSlot[]): LaunchCoverTargetSlot[][] {
+  const rows: LaunchCoverTargetSlot[][] = [];
+  let lastRowKey: string = '';
+  for (let i = 0; i < slots.length; i++) {
+    const s: LaunchCoverTargetSlot = slots[i];
+    const key: string = s.slotKind + '_' + String(s.row);
+    if (rows.length === 0 || key !== lastRowKey) {
+      rows.push([s]);
+      lastRowKey = key;
+    } else {
+      rows[rows.length - 1].push(s);
+    }
+  }
+  return rows;
+}
+
+/** 计算单行卡片在上下轨道弧面中的排布坐标（自动适配单列/2列/3列/4列/5列及卡片宽高比，保证不叠不越界） */
+function layoutOrbitalBandRows(
+  bandRows: LaunchCoverTargetSlot[][],
+  isUpperBand: boolean,
+  winWidthVp: number,
+  winHeightVp: number,
+  topInsetVp: number,
+  bandTopY: number,
+  bandBottomY: number,
+  shortEdge: number,
+  outPoses: Map<number, LaunchCoverFanPose>,
+  slotIndexMap: Map<LaunchCoverTargetSlot, number>
+): void {
+  const rowCount: number = bandRows.length;
+  if (rowCount === 0) {
+    return;
+  }
+  const safeTop: number = topInsetVp;
+  const safeBottom: number = winHeightVp - 18;
+  const bandH: number = Math.max(48, bandBottomY - bandTopY);
+  const centerX: number = winWidthVp * 0.5;
+  const sidePad: number = winWidthVp >= 600 ? 22 : 14;
+  const usableW: number = Math.max(120, winWidthVp - sidePad * 2);
+
+  // 为每行预估不重叠的等比缩放上限（同时满足水平列距与纵向行距）
+  const baseRowGap: number = rowCount >= 3 ? 12 : 18;
+  const maxRowH: number = Math.max(36, (bandH - baseRowGap * Math.max(0, rowCount - 1)) / rowCount);
+
+  const rowScales: number[] = [];
+  const rowVisHeights: number[] = [];
+  let totalStackH: number = 0;
+  for (let r = 0; r < rowCount; r++) {
+    const rSlots: LaunchCoverTargetSlot[] = bandRows[r];
+    const m: number = rSlots.length;
+    const minGapX: number = m >= 4 ? 10 : (m === 3 ? 12 : 16);
+    const maxCardWByWidth: number = Math.max(42, (usableW - minGapX * Math.max(0, m - 1)) / m);
+    const refW: number = Math.max(48, rSlots[0].w);
+    const refH: number = Math.max(32, rSlots[0].h);
+    const preferredCardW: number = m === 1
+      ? clampNum(winWidthVp * 0.44, 120, 236)
+      : (m === 2
+        ? clampNum(winWidthVp * 0.36, 102, 196)
+        : (m === 3
+          ? clampNum(winWidthVp * 0.275, 86, 168)
+          : clampNum(maxCardWByWidth * 0.90, 68, 152)));
+    const targetW: number = Math.min(maxCardWByWidth * 0.94, preferredCardW);
+    const scaleByW: number = targetW / refW;
+    const scaleByH: number = (maxRowH * 0.96) / refH;
+    // 越靠外环略微收小一点点营造景深呼吸感
+    const depthIdx: number = isUpperBand ? (rowCount - 1 - r) : r;
+    const depthMul: number = rowCount >= 3 ? (depthIdx === 0 ? 1.0 : (depthIdx === 1 ? 0.95 : 0.90)) : 1.0;
+    const sc: number = Number(clampNum(Math.min(scaleByW, scaleByH) * depthMul, 0.28, 1.02).toFixed(4));
+    rowScales.push(sc);
+    const vh: number = refH * sc;
+    rowVisHeights.push(vh);
+    totalStackH += vh;
+  }
+
+  // 在上下轨道内按实际高度均匀分布行间距，并向中心图标留出柔和弧度
+  const gapY: number = rowCount > 1
+    ? clampNum((bandH - totalStackH) / (rowCount + 0.6), 8, 28)
+    : 0;
+  const occupiedH: number = totalStackH + gapY * Math.max(0, rowCount - 1);
+  // 上轨略靠下贴近图标上方形成皇冠，下轨略靠上贴近图标下方形成对称翼环
+  const startY: number = isUpperBand
+    ? clampNum(bandBottomY - occupiedH - gapY * 0.25, bandTopY, bandBottomY - occupiedH)
+    : clampNum(bandTopY + gapY * 0.25, bandTopY, Math.max(bandTopY, bandBottomY - occupiedH));
+
+  let cursorY: number = startY;
+  for (let r = 0; r < rowCount; r++) {
+    const rSlots: LaunchCoverTargetSlot[] = bandRows[r];
+    const m: number = rSlots.length;
+    const sc: number = rowScales[r];
+    const vh: number = rowVisHeights[r];
+    const baseCy: number = cursorY + vh * 0.5;
+    // 距中心图标的行波纹序：最贴近图标的行先弹出/先回收（0, 1, 2...）
+    const radialStep: number = isUpperBand ? (rowCount - 1 - r) : r;
+
+    // 水平按列对称展开（带轻微边缘内收避免贴死屏幕边缘）
+    const vw: number = rSlots[0].w * sc;
+    const halfSafeX: number = Math.max(12, vw * 0.52 + 8);
+    const availSpanHalf: number = Math.max(0, winWidthVp * 0.5 - halfSafeX);
+    // 靠近外环的行略微收拢一点营造真实环形包裹轮廓
+    const arcPinch: number = rowCount >= 3 ? (radialStep === rowCount - 1 ? 0.88 : (radialStep === 0 ? 0.98 : 0.94)) : (radialStep === 1 ? 0.90 : 0.96);
+    const rowHalfSpan: number = Math.min(availSpanHalf, availSpanHalf * arcPinch);
+
+    for (let c = 0; c < m; c++) {
+      const slot: LaunchCoverTargetSlot = rSlots[c];
+      const slotIndex: number = slotIndexMap.get(slot) ?? 0;
+      const t: number = m === 1 ? 0 : (c / (m - 1)) * 2 - 1; // -1..+1
+      const rawCx: number = m === 1
+        ? centerX + ((r % 2 === 0 ? -1 : 1) * Math.min(28, winWidthVp * 0.08))
+        : (centerX + t * rowHalfSpan);
+      // 柔和弧形偏移：上轨外侧微下弯拥抱图标，下轨外侧微上翘拥抱图标
+      const archLift: number = m > 1
+        ? (t * t) * Math.min(12, vh * 0.22) * (isUpperBand ? 1 : -1)
+        : 0;
+      const rawCy: number = baseCy + archLift;
+      const cardScale: number = Number(clampNum(
+        sc * (slot.slotKind === 'hero' ? 1.0 : 1.0),
+        0.28,
+        1.02
+      ).toFixed(4));
+      const visW: number = slot.w * cardScale;
+      const visH: number = slot.h * cardScale;
+      const edgePadX: number = Math.max(10, Math.round(visW * 0.53));
+      const edgePadY: number = Math.max(10, Math.round(visH * 0.54));
+
+      const safeCx: number = Math.round(clampNum(rawCx, edgePadX, Math.max(edgePadX, winWidthVp - edgePadX)));
+      const safeCy: number = Math.round(clampNum(
+        rawCy,
+        safeTop + edgePadY,
+        Math.max(safeTop + edgePadY, safeBottom - edgePadY)
+      ));
+      const maxTilt: number = rowCount >= 3 ? 9.5 : 11.5;
+      const angleDeg: number = m === 1
+        ? ((r % 2 === 0 ? -1 : 1) * 4.5)
+        : Number((t * maxTilt * (isUpperBand ? 1 : -0.85)).toFixed(1));
+      const isFocalRow: boolean = radialStep === 0 || (isUpperBand && rowCount <= 2);
+
+      outPoses.set(slotIndex, {
+        slotIndex: slotIndex,
+        itemIndex: slot.itemIndex,
+        fanCx: safeCx,
+        fanCy: safeCy,
+        fanScale: cardScale,
+        fanAngleDeg: angleDeg,
+        staggerOrder: Math.min(4, radialStep),
+        fanRadiusVp: shortEdge <= 350 ? 8 : (rowCount >= 3 ? 9 : 11),
+        showShadow: isFocalRow,
+        zOrder: isFocalRow ? (12 + (m - Math.abs(c - (m - 1) * 0.5))) : (4 + Math.max(0, 4 - radialStep))
+      });
+    }
+    cursorY += vh + gapY;
+  }
+}
+
+/** 计算 Stage 2 扇形跃出星座几何与中心图标呼吸位置：
+ * - <= 6 张（大封面 / 紧凑单列 / 少行数）：保留经典「双层皇冠扇面」悬浮于微下沉品牌图标上方；
+ * - >= 7 张（双列 4 行 8 张 / 三列 5~6 行 15~18 张 / 平板 4~5 列 12~20 张）：自动切换为围绕居中品牌图标的「上下对称环形星座」，
+ *   100% 覆盖首屏全部可见视频且零重叠、零飞行轨迹交叉！
+ */
 export function computeLaunchCoverFanPlan(
   slots: LaunchCoverTargetSlot[],
   winWidthVp: number,
@@ -561,7 +709,88 @@ export function computeLaunchCoverFanPlan(
   const iconStartCx: number = safeW / 2;
   const iconStartCy: number = safeH / 2;
   const isLandscapeOrWide: boolean = safeW > safeH * 1.06;
+  const shortEdge: number = Math.min(safeW, safeH);
+  const count: number = slots.length;
 
+  if (count === 0) {
+    return {
+      iconStartCx: iconStartCx,
+      iconStartCy: iconStartCy,
+      iconFanCx: iconStartCx,
+      iconFanCy: iconStartCy,
+      iconFanScale: 1.0,
+      iconExitScale: 0.42,
+      glowCenterY: iconStartCy,
+      glowDiameterVp: Math.round(shortEdge * 0.85),
+      poses: []
+    };
+  }
+
+  // 满屏多行模式（>= 7 张）：中心图标稳坐正中，上下轨道对称环抱覆盖 100% 首屏视频
+  if (count >= 7) {
+    const iconFanScale: number = 0.88;
+    const iconHalfH: number = safeIcon * iconFanScale * 0.5;
+    const iconCenterClear: number = iconHalfH + (isLandscapeOrWide ? 18 : 26);
+
+    const rows: LaunchCoverTargetSlot[][] = groupSlotsByRow(slots);
+    const totalRows: number = rows.length;
+    const upperRowCount: number = Math.max(1, Math.floor(totalRows / 2));
+    const upperRows: LaunchCoverTargetSlot[][] = rows.slice(0, upperRowCount);
+    const lowerRows: LaunchCoverTargetSlot[][] = rows.slice(upperRowCount);
+
+    // 根据上下行数比例微调中心图标纵坐标，让 5 行（上 2 下 3）等奇数行排布也保持完美视觉留白
+    const rowBalance: number = lowerRows.length - upperRows.length;
+    const shiftUpVp: number = rowBalance > 0
+      ? Math.round(clampNum((safeH - safeTop) * 0.045, 16, 42))
+      : 0;
+    const iconFanCy: number = Math.round(clampNum(
+      iconStartCy - shiftUpVp,
+      safeTop + safeIcon * 1.6,
+      safeH - safeIcon * 1.6
+    ));
+
+    const slotIndexMap: Map<LaunchCoverTargetSlot, number> = new Map<LaunchCoverTargetSlot, number>();
+    for (let i = 0; i < count; i++) {
+      slotIndexMap.set(slots[i], i);
+    }
+
+    const poseMap: Map<number, LaunchCoverFanPose> = new Map<number, LaunchCoverFanPose>();
+    const upperTopY: number = safeTop + (isLandscapeOrWide ? 16 : 24);
+    const upperBottomY: number = Math.max(upperTopY + 56, iconFanCy - iconCenterClear);
+    const lowerTopY: number = Math.min(safeH - 72, iconFanCy + iconCenterClear);
+    const lowerBottomY: number = Math.max(lowerTopY + 56, safeH - (isLandscapeOrWide ? 18 : 30));
+
+    layoutOrbitalBandRows(
+      upperRows, true, safeW, safeH, safeTop,
+      upperTopY, upperBottomY, shortEdge, poseMap, slotIndexMap
+    );
+    layoutOrbitalBandRows(
+      lowerRows, false, safeW, safeH, safeTop,
+      lowerTopY, lowerBottomY, shortEdge, poseMap, slotIndexMap
+    );
+
+    const poses: LaunchCoverFanPose[] = [];
+    for (let i = 0; i < count; i++) {
+      const p: LaunchCoverFanPose | undefined = poseMap.get(i);
+      if (p !== undefined) {
+        poses.push(p);
+      }
+    }
+
+    return {
+      iconStartCx: iconStartCx,
+      iconStartCy: iconStartCy,
+      iconFanCx: iconStartCx,
+      iconFanCy: iconFanCy,
+      iconFanScale: iconFanScale,
+      iconExitScale: 0.42,
+      glowCenterY: iconFanCy,
+      glowDiameterVp: Math.round(clampNum(shortEdge * 0.98, 280, 560)),
+      poses: poses
+    };
+  }
+
+  // <= 6 张（大封面 / 紧凑单列 / 少行数）：保留已验证的双层皇冠扇面悬浮于品牌图标上方
   const shiftDownVp: number = isLandscapeOrWide
     ? Math.round(clampNum(safeH * 0.14, 34, 78))
     : Math.round(clampNum(safeH * 0.092, 42, 86));
@@ -572,27 +801,10 @@ export function computeLaunchCoverFanPlan(
     safeH - safeIcon * 0.85 - 24
   );
 
-  const count: number = slots.length;
-  if (count === 0) {
-    return {
-      iconStartCx: iconStartCx,
-      iconStartCy: iconStartCy,
-      iconFanCx: iconFanCx,
-      iconFanCy: iconFanCy,
-      iconFanScale: 1.0,
-      iconExitScale: 0.42,
-      glowCenterY: iconStartCy,
-      glowDiameterVp: Math.round(Math.min(safeW, safeH) * 0.85),
-      poses: []
-    };
-  }
-
   const anchors: FanNormalizedAnchor[] = (isLandscapeOrWide || slots[0].cols >= 4)
     ? buildWidePanoramicAnchors(count)
     : buildPortraitCrownAnchors(count, layoutMode);
 
-  // 目标扇形视觉单卡宽度：让大封面/长条/双列/三列在扇形态都呈现协调匀称的卡片体量
-  const shortEdge: number = Math.min(safeW, safeH);
   let desiredCardW: number = clampNum(safeW * 0.30, 102, 210);
   if (layoutMode === 'large' && count <= 3) {
     desiredCardW = clampNum(safeW * 0.48, 148, 256);
@@ -602,7 +814,6 @@ export function computeLaunchCoverFanPlan(
     desiredCardW = clampNum(safeW * 0.28, 86, 118);
   }
 
-  // 扇冠纵向与横向舞台边界
   const stageTopY: number = safeTop + (isLandscapeOrWide ? 28 : Math.max(42, Math.round(safeH * 0.14)));
   const stageBottomY: number = Math.max(
     stageTopY + 56,
@@ -615,7 +826,6 @@ export function computeLaunchCoverFanPlan(
     const slot: LaunchCoverTargetSlot = slots[i];
     const anc: FanNormalizedAnchor = anchors[i < anchors.length ? i : (anchors.length - 1)];
 
-    // Hero 横幅在单卡 + 网格混合时适度略大一点突显主次，但仍在舞台安全区内
     const cardTargetW: number = (slot.slotKind === 'hero' && count >= 4)
       ? Math.min(safeW * 0.46, desiredCardW * 1.18)
       : desiredCardW;
@@ -644,8 +854,10 @@ export function computeLaunchCoverFanPlan(
       fanCy: safeCy,
       fanScale: fanScale,
       fanAngleDeg: anc.angleDeg,
-      staggerOrder: i,
-      fanRadiusVp: shortEdge <= 350 ? 9 : 11
+      staggerOrder: Math.min(5, i),
+      fanRadiusVp: shortEdge <= 350 ? 9 : 11,
+      showShadow: true,
+      zOrder: 10 + i
     });
   }
 
@@ -661,7 +873,7 @@ export function computeLaunchCoverFanPlan(
     iconFanScale: 0.90,
     iconExitScale: 0.42,
     glowCenterY: midFanY,
-    glowDiameterVp: Math.round(clampNum(Math.min(safeW, safeH) * 0.96, 260, 560)),
+    glowDiameterVp: Math.round(clampNum(shortEdge * 0.96, 260, 560)),
     poses: poses
   };
 }
@@ -685,7 +897,8 @@ export function computeLaunchCoverChoreoTiming(
   const stage2HoldMs: number = Math.round(460 * k);
   const snapStartMs: number = stage1HoldMs + stage2HoldMs;
   const snapStaggerMs: number = Math.max(10, Math.round(16 * mul));
-  const snapSettleMs: number = Math.round(440 * k);
+  // 留足 380ms 归位曲线 + 最大波纹延迟（4 * 16ms）+ 46ms 收敛余量，杜绝外环卡片未落完就显形底图产生微重影
+  const snapSettleMs: number = Math.round(490 * k);
   const iconDissolveMs: number = Math.round(260 * mul);
   const backdropFadeMs: number = Math.round(330 * mul);
   const handoffRevealMs: number = snapStartMs + snapSettleMs;

@@ -136,7 +136,9 @@ struct LaunchChoreoFloatingCover {
     fanScale: 0.65,
     fanAngleDeg: 0,
     staggerOrder: 0,
-    fanRadiusVp: 11
+    fanRadiusVp: 11,
+    showShadow: true,
+    zOrder: 10
   };
   iconStartCx: number = 195;
   iconStartCy: number = 422;
@@ -255,7 +257,7 @@ struct LaunchChoreoFloatingCover {
         })
         .border({
           width: 1,
-          color: this.isDarkSurface ? '#47FFFFFF' : '#73FFFFFF'
+          color: this.isDarkSurface ? '#47FFFFFF' : (this.pose.showShadow ? '#80FFFFFF' : '#260F172A')
         })
         .opacity(this.curRimOpacity())
         .animation(this.curAnim())
@@ -272,12 +274,13 @@ struct LaunchChoreoFloatingCover {
       bottomRight: this.curBottomRadius()
     })
     .clip(true)
-    .shadow(this.phase === 1 ? {
+    .shadow((this.phase === 1 && this.pose.showShadow) ? {
       radius: 22,
       color: this.isDarkSurface ? '#54000000' : '#260F172A',
       offsetX: 0,
       offsetY: 8
     } : undefined)
+    .zIndex(this.phase === 1 ? this.pose.zOrder : 1)
     .opacity(this.curOpacity())
     .scale({ x: this.curScale(), y: this.curScale(), centerX: '50%', centerY: '50%' })
     .rotate({ z: 1, angle: this.curAngle(), centerX: '50%', centerY: '50%' })
@@ -701,7 +704,9 @@ export struct LaunchIconSplashOverlay {
       fanScale: 0.65,
       fanAngleDeg: 0,
       staggerOrder: index,
-      fanRadiusVp: 11
+      fanRadiusVp: 11,
+      showShadow: true,
+      zOrder: 10
     };
   }
 
