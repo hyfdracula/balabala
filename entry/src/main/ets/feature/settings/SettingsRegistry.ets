@@ -73,7 +73,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '外观与显示',
     items: [
-      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片与信息区样式、顶栏底栏与触感' },
+      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片样式与首页封面比例、顶栏底栏与触感' },
       { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、分区域光感开关、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
       { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 70 款样式配色自由定制（含白框字标与纯线单色）' },
       { id: 'desktop_widget', title: '桌面小卡片', subtitle: '鸿蒙原生桌面服务卡片（哔哩推荐 2×2/2×4/4×4 与快捷直达 2×2/2×4）' }
@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '首页与动态',
     items: [
-      { id: 'home_feed', title: '首页与推荐', subtitle: '首页自定义背景、顶部频道标签自定义、推荐源、卡片与信息区样式、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
+      { id: 'home_feed', title: '首页与推荐', subtitle: '首页自定义背景、顶部频道标签自定义、推荐源、卡片与信息区样式、首页封面比例、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
       { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含原生无阻滑屏与卡片跟手）、动态详情页上滑隐藏顶栏、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、未登录全量评论、评论长按复制、信息框展示样式与间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论发送按钮光感、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '热搜/搜索发现/搜索历史上下排序、关闭发现或热搜、搜索直达与联想建议' }
     ]
@@ -203,9 +203,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_layout_cards',
-    title: '首页与动态条目展示（双列 / 三列 / 长条 / 大封面）与卡片样式',
+    title: '首页与动态条目展示（双列 / 三列 / 长条 / 大封面）、卡片样式与首页封面比例',
     subtitle: '外观与显示 → 外观设置 → 首页与卡片',
-    keywords: '条目展示 卡片 卡片样式 方形 方形接续 官方接续 圆角卡片 圆形卡片 布局 双列 三列 长条 大封面 动态条目 列数 网格 首页推荐 首页卡片',
+    keywords: '条目展示 卡片 卡片样式 方形 方形接续 官方接续 圆角卡片 圆形卡片 布局 双列 三列 长条 大封面 动态条目 列数 网格 首页推荐 首页卡片 封面比例 首页封面比例 16:9 16:10 4:3 不裁切 拉长封面',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'layout',
@@ -492,10 +492,22 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: 'Story 播完行为（自动连播 / 单集循环 / 播完暂停 / 跟随播放设置）',
     simpleTitle: 'Story 播完行为（关闭播完自动连播 / 单集循环 / 播完暂停）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',
-    keywords: 'Story story 竖屏 连刷 播完 播完行为 播完暂停 自动连播 自动播放 下一个 下一个视频 关闭连播 停止连播 不连播 单集循环 循环 重播',
+    keywords: 'Story story 竖屏 竖屏全屏 连刷 播完 播完行为 播完暂停 自动连播 自动播放 不自动播放 推荐视频 其他推荐 下一个 下一个视频 关闭连播 停止连播 不连播 单集循环 循环 重播',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'story_complete_mode',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_portrait_fs_no_auto_next_related',
+    title: '竖屏全屏播完不自动连播推荐（Story 竖屏与播放页竖屏全屏不跳其他推荐）',
+    simpleTitle: '竖屏全屏播完不自动连播推荐',
+    subtitle: '播放与手势 → 播放设置 → 播放行为（播放工具箱与 Story 更多面板亦可快捷开关）',
+    keywords: '竖屏全屏 竖屏 全屏 播完 播完后 播放结束 不自动播放 不自动连播 关闭自动播放 关闭连播 停止连播 不连播 其他推荐 推荐视频 下一个 下一个视频 跳转 Story story 竖屏连刷 播完暂停 开关',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'portrait_fs_no_auto_next_related',
     basic: true,
     simpleId: 'play_settings'
   },
@@ -1307,13 +1319,25 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_home_feed',
-    title: '首页与推荐（顶部频道标签 / 推荐源 / 推荐理由 / 封面播放量 / 封面发布时间 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
+    title: '首页与推荐（顶部频道标签 / 推荐源 / 首页封面比例 / 推荐理由 / 封面播放量 / 封面发布时间 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
     subtitle: '首页与动态 → 首页与推荐',
-    keywords: '首页 推荐 顶部频道标签 顶部标签 热门 番剧 排行 直播 推荐源 Web App 混合推荐 推荐理由 角标 封面 播放量 观看 封面播放量 发布时间 视频封面 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
+    keywords: '首页 推荐 顶部频道标签 顶部标签 热门 番剧 排行 直播 推荐源 Web App 混合推荐 推荐理由 角标 封面 封面比例 首页封面比例 16:9 16:10 4:3 不裁切 拉长封面 封面高度 播放量 观看 封面播放量 发布时间 视频封面 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
     group: '首页与动态',
     route: 'settings_home_feed',
     anchorId: 'rcmd',
     basic: false,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_home_cover_aspect_ratio',
+    title: '首页封面比例（默认自适应 / 16:9 宽屏不裁切 / 16:10 经典 / 4:3 官方高画幅）',
+    simpleTitle: '首页封面比例（16:9 / 16:10 / 4:3）',
+    subtitle: '首页与动态 → 首页与推荐（同步位于 外观设置 → 首页与卡片）',
+    keywords: '首页封面 封面比例 首页封面比例 视频封面比例 封面高度 封面拉长 拉长一点 拉长 更高 16:9 16比9 16:10 16比10 4:3 4比3 固定比例 不裁切 裁切 裁剪 宽屏 高画幅 官方比例 首页卡片 双列 三列 长条 大封面',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'rcmd',
+    basic: true,
     simpleId: 'home_feed'
   },
   {

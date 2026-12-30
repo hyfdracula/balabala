@@ -205,6 +205,22 @@ import {
   storyTapModeSwitchToast
 } from '../entry/src/main/ets/feature/story/StoryTapModePolicy.ets';
 import {
+  storyComputePureProgressBarLayout,
+  storyComputePureProgressCornerInsetVp,
+  storyComputePureProgressReserveVp,
+  storyComputeTimeSyncMinGapMs,
+  storyResolvePureModeToggleToast,
+  storyShouldShowPureProgressBar
+} from '../entry/src/main/ets/feature/story/StoryPureModeRules.ets';
+import {
+  estimateDynFilterSegmentWidthVp,
+  estimateFloatingTextPillWidthVp,
+  estimateTwoCharTitlePillWidthVp,
+  resolveDynamicTopBarLayout,
+  resolveListenTopBarLayout,
+  resolveMineTopBarLayout
+} from '../entry/src/main/ets/feature/shell/ShellTopBarLayoutPolicy.ets';
+import {
   countDisabledGlassRegions,
   countEnabledGlassRegions,
   defaultGlassRegionFlags,
@@ -2580,6 +2596,7 @@ import {
   formatPlayerHideStatusBarStatusLabel,
   formatPlayerHideStatusBarSubtitle,
   formatPlayerHideStatusBarToast,
+  resolveRestoredTopInsetVp,
   resolveSafeTopInsets,
   resolveSystemBarVisibility,
   shouldHidePlayerStatusBarScope
@@ -2896,6 +2913,7 @@ import {
   storyPickFreshItems,
   storyResolveEffectiveCompleteAction,
   storyResolveHistoryReport,
+  storyResolveModeForPortraitFsNoAutoNextToggle,
   storySelectStaleFallback,
   storyShouldDrainDeferredLoadMore,
   storyShouldReleaseEntryAnchor,
@@ -3239,6 +3257,7 @@ import {
   resolveAutoNextCountdownTick,
   resolveListBoundaryStopToast,
   resolveManualPartOrSeasonStep,
+  resolvePlayerAllowRelatedAutoNext,
   resolvePlayerAutoNextCandidate,
   resolvePlayerCompleteAutoNext,
   shouldCancelAutoNextCountdownOnTabSwitch,
@@ -3259,6 +3278,25 @@ import {
   resolveRootSubViewBackAction
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
 import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX, SIMPLE_SETTINGS_GROUPS } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
+import {
+  HOME_COVER_ASPECT_16_10,
+  HOME_COVER_ASPECT_16_9,
+  HOME_COVER_ASPECT_4_3,
+  HOME_COVER_ASPECT_DEFAULT,
+  HOME_COVER_ASPECT_OPTIONS,
+  homeCoverAspectDomId,
+  homeCoverAspectFullLabel,
+  homeCoverAspectPreviewHint,
+  homeCoverAspectShortLabel,
+  homeCoverAspectToastText,
+  isCustomHomeCoverAspectRatio,
+  normalizeHomeCoverAspectRatio,
+  resolveHomeCoverAspectNumber,
+  resolveHomeCoverHeight,
+  resolveHomeListCoverTopOffset,
+  resolveHomeListCoverWidth
+} from '../entry/src/main/ets/feature/home/HomeCoverAspectPolicy.ets';
+import { HomeLayoutCalc } from '../entry/src/main/ets/feature/home/VideoCardLayoutHelper.ets';
 import {
   buildResetAppSettings,
   countPersonalRuleEntries,
@@ -13759,7 +13797,7 @@ describe('Suite 62: Card-to-Story Hero Transition when storyAutoAllVideos is ena
     const fillRect = storyComputeHeroStageRect(390, 844, 40, 20, 1920, 1080, 'fill', false, false, null);
     assert.deepEqual(fillRect, { left: 0, top: 0, width: 390, height: 844 });
     assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fill', false, false), 0);
-    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', true, false), 0);
+    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', true, false), landShift);
     assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', false, true), 0);
 
     const foldPort = storyComputeHeroStageRect(840, 760, 32, 16, 1080, 1920, 'fit', false, false, {
@@ -62336,7 +62374,7 @@ describe('Suite 330: Story Single-Tap Pure Mode & Double-Tap Play/Pause Gesture 
     assert.equal(storySrc.includes('storyShouldShowCenterPlayOrb('), true);
     assert.equal(storySrc.includes('storyShouldShowTopImmersiveBtn('), true);
     assert.equal(storySrc.includes('storyShouldSuppressSpeedLockedPill('), true);
-    assert.equal(storySrc.includes('storyPureModeEnterToast('), true);
+    assert.equal(storySrc.includes('storyResolvePureModeToggleToast('), true);
     assert.equal(storySrc.includes('storyTapDoubleWindowMs('), true);
     assert.equal(storySrc.includes('this.resumeCurrentPlayback(true)'), true);
 
@@ -74988,6 +75026,990 @@ describe('Suite 397: Player Video Collapse Reactivity Decoupling (#825), Danmaku
     assert.equal(def.upSpaceImmersive, false);
     assert.equal(def.danmakuComposeImmersive, false);
     assert.equal(def.playerControlsImmersive, false);
+  });
+});
+
+// ============================================================================
+// Suite 398: Portrait Fullscreen No Auto-Next Related Switch Across Player & Story (#781)
+// ============================================================================
+describe('Suite 398: Portrait Fullscreen No Auto-Next Related Switch Across Player & Story (#781)', () => {
+  it('blocks only related auto-next in PlayerPage portrait fullscreen while preserving landscape, non-fullscreen, structured episodes, and countdown reactivity', () => {
+    assert.equal(resolvePlayerAllowRelatedAutoNext(true, false, false), true);
+    assert.equal(resolvePlayerAllowRelatedAutoNext(true, false, true), true, 'non-portrait-fs keeps related auto-next');
+    assert.equal(resolvePlayerAllowRelatedAutoNext(true, true, false), true, 'default off preserves existing portrait-fs behavior');
+    assert.equal(resolvePlayerAllowRelatedAutoNext(true, true, true), false, 'portrait-fs + switch ON blocks related');
+    assert.equal(resolvePlayerAllowRelatedAutoNext(false, false, false), false, 'global autoPlayNext off always blocks');
+    assert.equal(resolvePlayerAllowRelatedAutoNext(false, true, false), false);
+
+    const baseComplete = {
+      playLoopMode: 'list',
+      autoPlayNext: true,
+      pauseAutoNextOnComments: true,
+      inBackgroundOrPip: false,
+      isReadingComments: false,
+      hasCandidate: true,
+      candidateKind: 'related' as const,
+      isRandomRelated: false
+    };
+    assert.equal(
+      resolvePlayerCompleteAutoNext({ ...baseComplete, isPortraitFullscreen: true, portraitFsNoAutoNextRelated: false }).action,
+      'countdown'
+    );
+    assert.equal(
+      resolvePlayerCompleteAutoNext({ ...baseComplete, isPortraitFullscreen: true, portraitFsNoAutoNextRelated: true }).action,
+      'none'
+    );
+    assert.equal(
+      resolvePlayerCompleteAutoNext({ ...baseComplete, inBackgroundOrPip: true, isPortraitFullscreen: true, portraitFsNoAutoNextRelated: true }).action,
+      'none',
+      'even in background/PiP, portrait-fs switch blocks related jump'
+    );
+    assert.equal(
+      resolvePlayerCompleteAutoNext({ ...baseComplete, isPortraitFullscreen: false, portraitFsNoAutoNextRelated: true }).action,
+      'countdown',
+      'landscape fullscreen & half-screen keep related countdown'
+    );
+    for (const kind of ['part', 'season', 'playlist'] as const) {
+      assert.equal(
+        resolvePlayerCompleteAutoNext({
+          ...baseComplete,
+          candidateKind: kind,
+          isPortraitFullscreen: true,
+          portraitFsNoAutoNextRelated: true
+        }).action,
+        'immediate',
+        `structured ${kind} auto-next must not be blocked by portrait-fs related switch`
+      );
+    }
+
+    const baseTick = {
+      pageActive: true,
+      pageDisposed: false,
+      appBackgrounded: false,
+      isPlaying: false,
+      bannerMode: 'countdown' as const,
+      playLoopMode: 'list',
+      targetKind: 'related' as const,
+      autoPlayNext: true,
+      pauseAutoNextOnComments: true,
+      isReadingComments: false,
+      hasBlockingOverlay: false,
+      remainSec: 3
+    };
+    assert.equal(
+      resolveAutoNextCountdownTick({ ...baseTick, isPortraitFullscreen: true, portraitFsNoAutoNextRelated: true }),
+      'clear'
+    );
+    assert.equal(
+      resolveAutoNextCountdownTick({ ...baseTick, isPortraitFullscreen: false, portraitFsNoAutoNextRelated: true }),
+      'tick'
+    );
+    assert.equal(
+      resolveAutoNextCountdownTick({ ...baseTick, targetKind: 'part', isPortraitFullscreen: true, portraitFsNoAutoNextRelated: true }),
+      'tick'
+    );
+  });
+
+  it('integrates portraitFsNoAutoNextRelated into Story completion arbitration, mode convergence, and dynamic summaries', () => {
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'list', true, false), 'next');
+    assert.equal(storyDecideOnCompleted(0, 8, 'follow', 'list', true, false, false), 'advance');
+    assert.equal(storyCompleteModeSummary('follow', 'list', true, false), '跟随 · 连播');
+
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'list', true, true), 'pause');
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'list_loop', true, true), 'pause');
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'random', true, true), 'pause');
+    assert.equal(storyDecideOnCompleted(0, 8, 'follow', 'list', true, false, true), 'pause');
+    assert.equal(storyDecideOnCompleted(7, 8, 'follow', 'list', true, false, true), 'pause');
+    assert.equal(storyCompleteModeSummary('follow', 'list', true, true), '跟随 · 暂停');
+
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'single', true, true), 'single');
+    assert.equal(storyDecideOnCompleted(0, 8, 'follow', 'single', true, false, true), 'replay');
+    assert.equal(storyCompleteModeSummary('follow', 'single', true, true), '跟随 · 循环');
+    assert.equal(storyResolveEffectiveCompleteAction(STORY_COMPLETE_MODE_SINGLE, 'list', true, true), 'single');
+    assert.equal(storyResolveEffectiveCompleteAction(STORY_COMPLETE_MODE_PAUSE, 'list', true, true), 'pause');
+
+    assert.equal(storyResolveEffectiveCompleteAction(STORY_COMPLETE_MODE_NEXT, 'list', true, true), 'next');
+    assert.equal(storyResolveModeForPortraitFsNoAutoNextToggle(STORY_COMPLETE_MODE_NEXT, true), 'follow');
+    assert.equal(storyResolveModeForPortraitFsNoAutoNextToggle(STORY_COMPLETE_MODE_SINGLE, true), 'single');
+    assert.equal(storyResolveModeForPortraitFsNoAutoNextToggle(STORY_COMPLETE_MODE_PAUSE, true), 'pause');
+    assert.equal(storyResolveModeForPortraitFsNoAutoNextToggle('follow', true), 'follow');
+    assert.equal(storyResolveModeForPortraitFsNoAutoNextToggle(STORY_COMPLETE_MODE_NEXT, false), 'next');
+    assert.equal(storyResolveModeForPortraitFsNoAutoNextToggle(STORY_COMPLETE_MODE_PAUSE, false), 'pause');
+  });
+
+  it('closes full PrefsStore -> StorageKeys -> PrefsDomains -> PrefsBackupHelper -> PrefsResetHelper -> PrefsTelemetry -> Settings -> Player/Story loop with zero Emoji (#781)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.portraitFsNoAutoNextRelated, false, 'default must preserve existing auto-next behavior');
+
+    const changed = defaultAppSettings();
+    changed.portraitFsNoAutoNextRelated = true;
+    assert.equal(classifyPrefsFieldDomain('portraitFsNoAutoNextRelated'), 'playback');
+    const domDiff = computeChangedPrefsDomains(def, changed);
+    assert.equal(domDiff.any, true);
+    assert.equal(domDiff.playback, true);
+    assert.equal(domDiff.appearance, false);
+    assert.equal(domDiff.general, false);
+
+    const safeDef = extractSafePrefsMap(def, def);
+    const safeChanged = extractSafePrefsMap(changed, def);
+    assert.deepEqual(computeDiffSafePrefKeys(safeChanged, safeDef), ['portraitFsNoAutoNextRelated']);
+
+    const resetBack = buildResetAppSettings(changed, def, defaultPrefsResetOptions());
+    assert.equal(resetBack.portraitFsNoAutoNextRelated, false);
+
+    const searchItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_portrait_fs_no_auto_next_related');
+    assert.ok(searchItem !== undefined, 'sr_portrait_fs_no_auto_next_related must be registered');
+    assert.equal(searchItem!.route, 'settings_player');
+    assert.equal(searchItem!.anchorId, 'portrait_fs_no_auto_next_related');
+    assert.equal(searchItem!.basic, true);
+    assert.ok(matchSettingsSearchRank(searchItem!, '竖屏全屏', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(searchItem!, '播完 不自动播放', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(searchItem!, '推荐视频', false, false) > 0);
+
+    const storyItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_story_complete_mode');
+    assert.ok(storyItem !== undefined);
+    assert.ok(matchSettingsSearchRank(storyItem!, '竖屏全屏', false, false) > 0);
+
+    const files: Array<[string, string]> = [
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['PrefsTelemetryRules.ets', 'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets'],
+      ['PlayerAutoNextRules.ets', 'entry/src/main/ets/feature/player/PlayerAutoNextRules.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['PlayerMoreOptionsSheet.ets', 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'],
+      ['StoryFeedRules.ets', 'entry/src/main/ets/feature/story/StoryFeedRules.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets'],
+      ['StoryMoreSheet.ets', 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    assert.equal(srcMap.get('StorageKeys.ets')!.includes("PORTRAIT_FS_NO_AUTO_NEXT_RELATED: string = 'portraitFsNoAutoNextRelated';"), true);
+    assert.equal(srcMap.get('PrefsStore.ets')!.includes('static setPortraitFsNoAutoNextRelated(enabled: boolean): void'), true);
+    assert.equal(srcMap.get('PrefsDomains.ets')!.includes("'portraitFsNoAutoNextRelated'"), true);
+    assert.equal(srcMap.get('PrefsBackupHelper.ets')!.includes("'portraitFsNoAutoNextRelated'"), true);
+    assert.equal(srcMap.get('PrefsTelemetryRules.ets')!.includes("'portraitFsNoAutoNextRelated'"), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes(".id('settings_portrait_fs_no_auto_next_related_toggle')"), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes("this.anchorId === 'portrait_fs_no_auto_next_related'"), true);
+    assert.equal(srcMap.get('PlayerMoreOptionsSheet.ets')!.includes(".id('more_portrait_fs_no_auto_next_toggle')"), true);
+    assert.equal(srcMap.get('StoryMoreSheet.ets')!.includes(".id('story_more_portrait_fs_no_auto_next_toggle')"), true);
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    const snapIdx = playerSrc.indexOf('const wasPortraitFsOnComplete: boolean = this.isFullscreen && this.isPortraitFullscreen();');
+    const exitIdx = playerSrc.indexOf('exitFullscreenOnComplete: cfgComp.exitFullscreenOnComplete');
+    assert.ok(snapIdx > 0 && exitIdx > snapIdx, 'must capture wasPortraitFsOnComplete before exitFullscreenOnComplete');
+    assert.equal(playerSrc.includes('resolvePlayerAllowRelatedAutoNext('), true);
+    assert.equal(playerSrc.includes('portraitFsNoAutoNextRelated: cfg.portraitFsNoAutoNextRelated'), true);
+
+    const storySrc = srcMap.get('StoryPage.ets')!;
+    assert.equal(storySrc.includes('cfg.portraitFsNoAutoNextRelated'), true);
+  });
+});
+
+// ============================================================================
+// Suite 399: Story Pure Mode Silent Toggle, Stable Video Frame Alignment,
+// TopInset Restoration Guard & Bottom Progress Bar (#784)
+// ============================================================================
+describe('Suite 399: Story Pure Mode Silent Toggle, Stable Alignment & Bottom Progress Bar (#784)', () => {
+  it('suppresses enter/exit toast blocks for all tap and two-finger gesture combinations (#784)', () => {
+    for (const entering of [true, false]) {
+      for (const tapMode of ['classic', 'pure_toggle', 'invalid']) {
+        for (const twoFinger of [false, true]) {
+          assert.equal(
+            storyResolvePureModeToggleToast(entering, tapMode, twoFinger),
+            '',
+            `Expected silent pure-mode toggle toast for entering=${entering}, tapMode=${tapMode}, twoFinger=${twoFinger}`
+          );
+        }
+      }
+    }
+  });
+
+  it('keeps Story slide shiftUp and hero stage rect 100% invariant across pure-mode toggle while preserving fill/stretch/VR zeroing (#784)', () => {
+    const portNormal = storyComputeSlideShiftUp(844, 695, 40, 20, 'fit', false, false);
+    const portPure = storyComputeSlideShiftUp(844, 695, 40, 20, 'fit', true, false);
+    assert.ok(portNormal > 0, '9:16 video on tall phone should still shift up below status bar');
+    assert.equal(portPure, portNormal, '9:16 pure mode shiftUp must match normal mode (0vp jump)');
+
+    const landNormal = storyComputeSlideShiftUp(844, 220, 40, 20, 'fit', false, false);
+    const landPure = storyComputeSlideShiftUp(844, 220, 40, 20, 'fit', true, false);
+    assert.equal(landNormal, 48);
+    assert.equal(landPure, landNormal, '16:9 pure mode shiftUp must match normal mode (0vp jump)');
+
+    assert.equal(
+      storyComputeSlideShiftUp(750, 675, 28, 16, 'fit', true, false),
+      storyComputeSlideShiftUp(750, 675, 28, 16, 'fit', false, false)
+    );
+    assert.equal(storyComputeSlideShiftUp(760, 760, 32, 16, 'fit', true, false), 0);
+
+    assert.equal(storyComputeSlideShiftUp(844, 220, 40, 20, 'fill', false, false), 0);
+    assert.equal(storyComputeSlideShiftUp(844, 220, 40, 20, 'fill', true, false), 0);
+    assert.equal(storyComputeSlideShiftUp(844, 220, 40, 20, 'stretch', true, false), 0);
+    assert.equal(storyComputeSlideShiftUp(844, 220, 40, 20, 'fit', true, true), 0);
+
+    const rectNormal = storyComputeHeroStageRect(391, 844, 40, 20, 1080, 1920, 'fit', false, false);
+    const rectPure = storyComputeHeroStageRect(391, 844, 40, 20, 1080, 1920, 'fit', true, false);
+    assert.deepEqual(rectPure, rectNormal);
+  });
+
+  it('prevents transient topInset dip-and-rebound during status bar restoration on cutout phones (#784)', () => {
+    assert.equal(resolveRestoredTopInsetVp(false, 0, 117, 36, 48, false), 48);
+    assert.equal(resolveRestoredTopInsetVp(false, 0, 150, 46, 40, false), 46);
+    assert.equal(resolveRestoredTopInsetVp(false, 156, 117, 48, 40, false), 48);
+    assert.equal(resolveRestoredTopInsetVp(false, 120, 117, 37, 48, false), 37);
+    assert.equal(resolveRestoredTopInsetVp(true, 0, 117, 36, 48, false), 48);
+    assert.equal(resolveRestoredTopInsetVp(false, 0, 0, 0, 44, false), 44);
+    assert.equal(resolveRestoredTopInsetVp(false, 0, 117, 36, 48, true), 36);
+  });
+
+  it('governs Story pure-mode bottom progress bar visibility, multi-device layout, corner insets, overlay clearance & time sync (#784)', () => {
+    const baseVis = {
+      isCurrentSlide: true,
+      pureImmersiveMode: true,
+      screenLocked: false,
+      hidePlayerProgressBar: false,
+      hiddenBottomProgress: true,
+      heroPopFrozen: false,
+      durationMs: 120000
+    };
+    assert.equal(storyShouldShowPureProgressBar(baseVis), true);
+    assert.equal(storyShouldShowPureProgressBar({ ...baseVis, isCurrentSlide: false }), false);
+    assert.equal(storyShouldShowPureProgressBar({ ...baseVis, pureImmersiveMode: false }), false);
+    assert.equal(storyShouldShowPureProgressBar({ ...baseVis, screenLocked: true }), false);
+    assert.equal(storyShouldShowPureProgressBar({ ...baseVis, hidePlayerProgressBar: true }), false);
+    assert.equal(storyShouldShowPureProgressBar({ ...baseVis, hiddenBottomProgress: false }), false);
+    assert.equal(storyShouldShowPureProgressBar({ ...baseVis, heroPopFrozen: true }), false);
+    assert.equal(storyShouldShowPureProgressBar({ ...baseVis, durationMs: 0 }), false);
+
+    const phoneBottom = storyComputePureProgressBarLayout({
+      stageW: 391, stageH: 844, bottomInset: 20, screenCornerBL: 38, screenCornerBR: 38,
+      isMultiWindow: false, portraitFsProgressPos: 'bottom', compactViewport: false, ultraShortViewport: false
+    });
+    const phoneSafe = storyComputePureProgressBarLayout({
+      stageW: 391, stageH: 844, bottomInset: 20, screenCornerBL: 38, screenCornerBR: 38,
+      isMultiWindow: false, portraitFsProgressPos: 'safe', compactViewport: false, ultraShortViewport: false
+    });
+    assert.equal(phoneBottom.barHeightVp, 24);
+    assert.equal(phoneBottom.bottomPadVp, 14);
+    assert.equal(phoneBottom.occupiedBottomVp, 38);
+    assert.ok(phoneSafe.bottomPadVp > phoneBottom.bottomPadVp, 'safe mode should lift progress bar above bottomInset');
+    assert.ok(phoneBottom.leftPadVp >= 16 && phoneBottom.rightPadVp >= 16);
+
+    const extremeCorner = storyComputePureProgressCornerInsetVp(56, 10, 390, false);
+    assert.ok(extremeCorner > 20 && extremeCorner <= 48);
+    assert.equal(storyComputePureProgressCornerInsetVp(56, 10, 390, true), 0);
+
+    const puraX = storyComputePureProgressBarLayout({
+      stageW: 326, stageH: 326, bottomInset: 8, screenCornerBL: 20, screenCornerBR: 20,
+      isMultiWindow: false, portraitFsProgressPos: 'bottom', compactViewport: true, ultraShortViewport: true
+    });
+    assert.equal(puraX.barHeightVp, 22);
+    assert.equal(puraX.bottomPadVp, 4);
+    assert.equal(puraX.leftPadVp, 12);
+
+    const reserveHidden = storyComputePureProgressReserveVp(false, {
+      stageW: 391, stageH: 844, bottomInset: 20, screenCornerBL: 38, screenCornerBR: 38,
+      isMultiWindow: false, portraitFsProgressPos: 'bottom', compactViewport: false, ultraShortViewport: false
+    });
+    const reserveVisible = storyComputePureProgressReserveVp(true, {
+      stageW: 391, stageH: 844, bottomInset: 20, screenCornerBL: 38, screenCornerBR: 38,
+      isMultiWindow: false, portraitFsProgressPos: 'bottom', compactViewport: false, ultraShortViewport: false
+    });
+    assert.equal(reserveHidden, 0);
+    assert.equal(reserveVisible, phoneBottom.occupiedBottomVp);
+
+    assert.equal(storyComputeDanmakuBottomAvoidVp(true, 20, false, true, reserveVisible), 44);
+    assert.equal(storyComputeDanmakuBottomAvoidVp(true, 20, true, true, reserveVisible), 84);
+    const fillSubNoBar = storyComputeSubtitlePlacement({
+      stageW: 391, stageH: 844, renderW: 391, renderH: 844, shiftUpVp: 0, topInset: 40, bottomInset: 20,
+      aspectMode: 'fill', vrActive: false, pureImmersiveMode: true, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, actionRailBottomVp: 100, actionRailHeightVp: 264, actionRailWidthVp: 58,
+      actionRailLeftSide: false, subtitleBottomOffset: 2, subtitleBottomOffsetFs: 9, pureProgressBarReserveVp: 0
+    });
+    const fillSubWithBar = storyComputeSubtitlePlacement({
+      stageW: 391, stageH: 844, renderW: 391, renderH: 844, shiftUpVp: 0, topInset: 40, bottomInset: 20,
+      aspectMode: 'fill', vrActive: false, pureImmersiveMode: true, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, actionRailBottomVp: 100, actionRailHeightVp: 264, actionRailWidthVp: 58,
+      actionRailLeftSide: false, subtitleBottomOffset: 2, subtitleBottomOffsetFs: 9, pureProgressBarReserveVp: reserveVisible
+    });
+    assert.equal(fillSubNoBar.bottomPadVp, 36);
+    assert.equal(fillSubWithBar.bottomPadVp, 46, 'Subtitle on full-height video must sit above pure-mode progress bar');
+
+    const sponsorSafe = storyComputeSponsorPillPlacement({
+      stageW: 391, stageH: 844, topInset: 40, bottomInset: 20, pureImmersiveMode: true,
+      compactViewport: false, ultraShortViewport: false, hasBottomNotice: false, vrActive: false,
+      actionRailWidthVp: 58, actionRailLeftSide: false, landscapeFsBtnTopY: -1,
+      pureProgressBarReserveVp: phoneSafe.occupiedBottomVp
+    });
+    assert.equal(sponsorSafe.bottomVp, phoneSafe.occupiedBottomVp + 8);
+
+    assert.equal(storyComputeTimeSyncMinGapMs(true, true, false), 0);
+    assert.equal(storyComputeTimeSyncMinGapMs(true, false, false), 500);
+    assert.equal(storyComputeTimeSyncMinGapMs(true, true, true), 500);
+    assert.equal(storyComputeTimeSyncMinGapMs(false, false, false), 0);
+  });
+
+  it('verifies end-to-end #784 wiring, touch-passthrough safety, stable IDs and zero literal Emoji across all touched files', () => {
+    const touchedFiles: string[] = [
+      'entry/src/main/ets/feature/story/StoryPureModeRules.ets',
+      'entry/src/main/ets/feature/story/StoryPureProgressBar.ets',
+      'entry/src/main/ets/feature/story/StoryHeroTransition.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/feature/story/StoryDanmakuRules.ets',
+      'entry/src/main/ets/feature/story/StorySubtitleRules.ets',
+      'entry/src/main/ets/feature/story/StorySubtitleView.ets',
+      'entry/src/main/ets/feature/story/StorySponsorRules.ets',
+      'entry/src/main/ets/feature/story/StorySponsorView.ets',
+      'entry/src/main/ets/feature/player/PlayerStatusBarPolicy.ets',
+      'entry/src/main/ets/common/SafeArea.ets',
+      'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of touchedFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    assert.equal(storySrc.includes("Toast.playerInfo('已退出纯净沉浸模式')"), false, 'StoryPage must not pop exit pure-mode toast');
+    assert.equal(storySrc.includes('storyResolvePureModeToggleToast('), true);
+    assert.equal(storySrc.includes('storyShouldShowPureProgressBar('), true);
+    assert.equal(storySrc.includes('StoryPureProgressBar({'), true);
+    assert.equal(storySrc.includes('storyComputeTimeSyncMinGapMs('), true);
+    assert.equal(storySrc.includes("@StorageLink('hiddenBottomProgress')"), true);
+    assert.equal(storySrc.includes("@StorageLink('portraitFsProgressPos')"), true);
+    assert.equal(storySrc.includes("@StorageLink('screenCornerBL')"), true);
+    assert.equal(storySrc.includes("@StorageLink('screenCornerBR')"), true);
+
+    const barSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPureProgressBar.ets'), 'utf8');
+    assert.equal(barSrc.includes(".id('story_pure_progress_bar')"), true);
+    assert.equal(barSrc.includes(".id('story_pure_progress_slider')"), true);
+    assert.equal(barSrc.includes('WithTheme({ colorMode: ThemeColorMode.DARK })'), true);
+    assert.equal(barSrc.includes('.hitTestBehavior(HitTestMode.Transparent)'), true);
+    assert.equal(barSrc.includes('.hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)'), true);
+    assert.equal(barSrc.includes('aboutToDisappear(): void'), true);
+
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    assert.equal(safeSrc.includes('resolveRestoredTopInsetVp('), true);
+  });
+});
+
+// ============================================================================
+// Suite 400: ShellTopBar Dynamic/Mine/Listen Overflow Prevention & Scroll Fallback (#790)
+// ============================================================================
+describe('Suite 400: ShellTopBar Dynamic/Mine/Listen Overflow Prevention & Scroll Fallback (#790)', () => {
+  const pagePadOf = (w: number): number => (w >= 840 ? 24 : (w >= 600 ? 18 : 14));
+
+  it('preserves default visual metrics when no custom top-bar buttons are added or on wide screens', () => {
+    const defPhone = resolveDynamicTopBarLayout({
+      winWidthVp: 391,
+      pagePadVp: 14,
+      topBarWidth: 'standard',
+      loggedIn: true,
+      selectedUp: false,
+      extraBtnCount: 0,
+      fontScale: 1.0
+    });
+    assert.equal(defPhone.btnSizeVp, 40);
+    assert.equal(defPhone.iconSizeVp, 18);
+    assert.equal(defPhone.titleHPadVp, 15);
+    assert.equal(defPhone.titleFontSizeVp, 16);
+    assert.equal(defPhone.segmentSizePreset, '');
+    assert.equal(defPhone.segmentScrollable, false);
+    assert.equal(defPhone.barScrollable, false);
+
+    const wideTablet = resolveDynamicTopBarLayout({
+      winWidthVp: 840,
+      pagePadVp: 24,
+      topBarWidth: 'standard',
+      loggedIn: true,
+      selectedUp: false,
+      extraBtnCount: 4,
+      fontScale: 1.2
+    });
+    assert.equal(wideTablet.btnSizeVp, 40);
+    assert.equal(wideTablet.segmentSizePreset, '');
+    assert.equal(wideTablet.segmentScrollable, false);
+    assert.equal(wideTablet.barScrollable, false);
+  });
+
+  it('fixes #790 exact user scenario (391vp Mate 90 Pro Max + 2 custom icons) with zero clipping and no scroll needed', () => {
+    for (const fontScale of [1.0, 1.15, 1.2]) {
+      const layout = resolveDynamicTopBarLayout({
+        winWidthVp: 391,
+        pagePadVp: 14,
+        topBarWidth: 'standard',
+        loggedIn: true,
+        selectedUp: false,
+        extraBtnCount: 2,
+        fontScale
+      });
+      assert.equal(layout.barScrollable, false, `391vp+2extra scale=${fontScale} should fit on one screen`);
+      assert.equal(layout.segmentScrollable, false, `391vp+2extra scale=${fontScale} should show all 3 tabs directly`);
+      const titleW = estimateTwoCharTitlePillWidthVp(layout.titleFontSizeVp, layout.titleHPadVp, fontScale);
+      const segW = estimateDynFilterSegmentWidthVp(layout.segmentSizePreset, fontScale);
+      const totalUsed = titleW + segW + 4 * layout.btnSizeVp + 5 * layout.gapVp;
+      assert.ok(totalUsed <= 391 - 28, `expected totalUsed=${totalUsed} <= 363 for scale=${fontScale}`);
+    }
+    const layout391Three = resolveDynamicTopBarLayout({
+      winWidthVp: 391,
+      pagePadVp: 14,
+      topBarWidth: 'standard',
+      loggedIn: true,
+      selectedUp: false,
+      extraBtnCount: 3,
+      fontScale: 1.0
+    });
+    assert.equal(layout391Three.barScrollable, false);
+    assert.equal(layout391Three.segmentScrollable, false);
+  });
+
+  it('satisfies strict no-clipping and no-nested-scroll invariants across all widths, button counts, presets, font scales, and dynamic states', () => {
+    const widths = [280, 320, 340, 360, 380, 390, 391, 412, 430, 600, 840, 1280];
+    const extras = [0, 1, 2, 3, 4];
+    const presets = ['fill', 'standard', 'compact', 'mini'];
+    const scales = [1.0, 1.15, 1.2, 1.3];
+
+    for (const w of widths) {
+      const pad = pagePadOf(w);
+      const avail = Math.max(200, Math.floor(w - pad * 2));
+      for (const extra of extras) {
+        for (const preset of presets) {
+          for (const fontScale of scales) {
+            const allL = resolveDynamicTopBarLayout({
+              winWidthVp: w,
+              pagePadVp: pad,
+              topBarWidth: preset,
+              loggedIn: true,
+              selectedUp: false,
+              extraBtnCount: extra,
+              fontScale
+            });
+            assert.equal(allL.barScrollable && allL.segmentScrollable, false, 'must never nest horizontal scrolls');
+            if (!allL.barScrollable) {
+              const titleW = estimateTwoCharTitlePillWidthVp(allL.titleFontSizeVp, allL.titleHPadVp, fontScale);
+              const segW = allL.segmentScrollable
+                ? allL.segmentMaxWidthVp
+                : estimateDynFilterSegmentWidthVp(allL.segmentSizePreset, fontScale);
+              if (allL.segmentScrollable) {
+                assert.ok(allL.segmentMaxWidthVp >= 84, `scrollable segment too narrow (${allL.segmentMaxWidthVp}) at w=${w} extra=${extra}`);
+              }
+              const totalBtns = 2 + extra;
+              const used = titleW + segW + totalBtns * allL.btnSizeVp + (1 + totalBtns) * allL.gapVp;
+              assert.ok(used <= avail, `dynamic all overflow: used=${used} > avail=${avail} (w=${w}, extra=${extra}, preset=${preset}, scale=${fontScale})`);
+            }
+
+            const upL = resolveDynamicTopBarLayout({
+              winWidthVp: w,
+              pagePadVp: pad,
+              topBarWidth: preset,
+              loggedIn: true,
+              selectedUp: true,
+              extraBtnCount: extra,
+              fontScale
+            });
+            assert.equal(upL.segmentScrollable, false);
+            if (!upL.barScrollable) {
+              const textPillW = estimateFloatingTextPillWidthVp(4, true, upL.textPillHPadVp, fontScale);
+              const totalBtns = 1 + extra;
+              const used = upL.titleMaxWidthVp + textPillW + totalBtns * upL.btnSizeVp + (1 + totalBtns) * upL.gapVp;
+              assert.ok(used <= avail, `dynamic selectedUp overflow: used=${used} > avail=${avail} (w=${w}, extra=${extra}, scale=${fontScale})`);
+              assert.ok(upL.titleMaxWidthVp >= 76, `UP title too narrow: ${upL.titleMaxWidthVp}`);
+            }
+
+            const guestL = resolveDynamicTopBarLayout({
+              winWidthVp: w,
+              pagePadVp: pad,
+              topBarWidth: preset,
+              loggedIn: false,
+              selectedUp: false,
+              extraBtnCount: extra,
+              fontScale
+            });
+            if (!guestL.barScrollable) {
+              const titleW = estimateTwoCharTitlePillWidthVp(guestL.titleFontSizeVp, guestL.titleHPadVp, fontScale);
+              const rightW = extra > 0 ? extra * (guestL.btnSizeVp + guestL.gapVp) : 0;
+              assert.ok(titleW + rightW <= avail, `dynamic guest overflow at w=${w}, extra=${extra}`);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('activates single-layer horizontal scroll fallback on extreme narrow + max-button cases without clipping', () => {
+    const narrowMax = resolveDynamicTopBarLayout({
+      winWidthVp: 320,
+      pagePadVp: 14,
+      topBarWidth: 'standard',
+      loggedIn: true,
+      selectedUp: false,
+      extraBtnCount: 3,
+      fontScale: 1.15
+    });
+    assert.equal(narrowMax.barScrollable, true);
+    assert.equal(narrowMax.segmentScrollable, false);
+
+    const phoneFourExtra = resolveDynamicTopBarLayout({
+      winWidthVp: 391,
+      pagePadVp: 14,
+      topBarWidth: 'standard',
+      loggedIn: true,
+      selectedUp: false,
+      extraBtnCount: 4,
+      fontScale: 1.0
+    });
+    assert.equal(phoneFourExtra.barScrollable, true);
+    assert.equal(phoneFourExtra.segmentScrollable, false);
+  });
+
+  it('eliminates sibling mineTopBar and listenTopBar horizontal overflow across widths and extra button counts', () => {
+    const widths = [320, 360, 390, 391, 412, 600, 840];
+    for (const w of widths) {
+      const pad = pagePadOf(w);
+      const avail = Math.max(200, Math.floor(w - pad * 2));
+      for (const extra of [0, 1, 2, 3, 4]) {
+        for (const hasNativeMsg of [false, true]) {
+          for (const fontScale of [1.0, 1.2]) {
+            const mine = resolveMineTopBarLayout({
+              winWidthVp: w,
+              pagePadVp: pad,
+              extraBtnCount: extra,
+              hasNativeMsg,
+              fontScale
+            });
+            if (!mine.barScrollable) {
+              const titleW = estimateTwoCharTitlePillWidthVp(mine.titleFontSizeVp, mine.titleHPadVp, fontScale);
+              const xiaoxingW = estimateFloatingTextPillWidthVp(3, true, mine.xiaoxingHPadVp, fontScale);
+              const totalBtns = extra + (hasNativeMsg ? 1 : 0) + 1;
+              const used = titleW + xiaoxingW + totalBtns * mine.btnSizeVp + (1 + totalBtns) * mine.gapVp;
+              assert.ok(used <= avail, `mineTopBar overflow: used=${used} > avail=${avail} (w=${w}, extra=${extra}, msg=${hasNativeMsg}, scale=${fontScale})`);
+            }
+          }
+        }
+
+        for (const audioActive of [false, true]) {
+          for (const preset of ['fill', 'standard', 'compact', 'mini']) {
+            const listen = resolveListenTopBarLayout({
+              winWidthVp: w,
+              pagePadVp: pad,
+              topBarWidth: preset,
+              audioActive,
+              extraBtnCount: extra,
+              mdBreakpointVp: 840
+            });
+            assert.equal(listen.barScrollable && listen.scrollable, false, 'listenTopBar must never nest horizontal scrolls');
+            if (!listen.barScrollable) {
+              const rightBtns = 1 + (audioActive ? 1 : 0) + extra;
+              const used = listen.capsuleWidthVp + rightBtns * (listen.btnSizeVp + listen.gapVp);
+              assert.ok(used <= avail, `listenTopBar overflow: used=${used} > avail=${avail} (w=${w}, extra=${extra}, audio=${audioActive}, preset=${preset})`);
+            }
+          }
+        }
+      }
+    }
+
+    const mine391 = resolveMineTopBarLayout({
+      winWidthVp: 391,
+      pagePadVp: 14,
+      extraBtnCount: 3,
+      hasNativeMsg: true,
+      fontScale: 1.0
+    });
+    assert.equal(mine391.barScrollable, false);
+
+    const listen391 = resolveListenTopBarLayout({
+      winWidthVp: 391,
+      pagePadVp: 14,
+      topBarWidth: 'standard',
+      audioActive: true,
+      extraBtnCount: 2,
+      mdBreakpointVp: 840
+    });
+    assert.equal(listen391.barScrollable, false);
+    assert.ok(listen391.capsuleWidthVp + 4 * (listen391.btnSizeVp + listen391.gapVp) <= 363);
+  });
+
+  it('verifies ShellTopBar/Chrome wiring, stable test IDs, zero double-Blank spacing, and zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = read('entry/src/main/ets/feature/shell/ShellTopBarLayoutPolicy.ets');
+    const topBarSrc = read('entry/src/main/ets/feature/shell/ShellTopBar.ets');
+    const chromeSrc = read('entry/src/main/ets/common/Chrome.ets');
+
+    assert.equal(topBarSrc.includes('resolveDynamicTopBarLayout('), true);
+    assert.equal(topBarSrc.includes('resolveMineTopBarLayout('), true);
+    assert.equal(topBarSrc.includes('resolveListenTopBarLayout('), true);
+    assert.equal(topBarSrc.includes('StorageKeys.EFFECTIVE_FONT_SCALE'), true);
+    assert.equal(topBarSrc.includes(".id('shell_dyn_title_pill')"), true);
+    assert.equal(topBarSrc.includes(".id('shell_dyn_filter_capsule')"), true);
+    assert.equal(topBarSrc.includes(".id('shell_dyn_top_scroll')"), true);
+    assert.equal(topBarSrc.includes(".id('shell_mine_top_scroll')"), true);
+    assert.equal(topBarSrc.includes(".id('shell_listen_top_scroll')"), true);
+    assert.equal(topBarSrc.includes(".id('shell_mine_xiaoxing_btn')"), true);
+    assert.equal(topBarSrc.includes(".id('shell_mine_msg_btn')"), true);
+    assert.equal(topBarSrc.includes(".id('shell_mine_settings_btn')"), true);
+    assert.equal(topBarSrc.includes('Row({ space: this.dynTopGap() }) {\n      // 左侧悬浮标题胶囊'), false);
+
+    assert.equal(chromeSrc.includes('@Prop hPadVp: number = 15;'), true);
+    assert.equal(chromeSrc.includes('@Prop titleFontSizeVp: number = 16;'), true);
+    assert.equal(chromeSrc.includes('@Prop pillHeightVp: number = 0;'), true);
+    assert.equal(chromeSrc.includes('@Prop hPadVp: number = 14;'), true);
+
+    const segSrc = read('entry/src/main/ets/common/SlidingSegment.ets');
+    const segNorm = segSrc.replace(/\r\n/g, '\n');
+    assert.equal(segNorm.includes("SymbolGlyph($r('sys.symbol.chevron_right'))\n                .fontSize(10)\n                .fontColor([this.pal.accent])\n                .opacity(0.85)\n                .hitTestBehavior(HitTestMode.None)"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['ShellTopBarLayoutPolicy.ets', policySrc],
+      ['ShellTopBar.ets', topBarSrc],
+      ['Chrome.ets', chromeSrc],
+      ['SlidingSegment.ets', segSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 401: Home Cover Aspect Ratio Policy, Multi-Layout Geometry & Full Settings Loop (#795)
+// ============================================================================
+describe('Suite 401: Home Cover Aspect Ratio Policy, Multi-Layout Geometry & Full Settings Loop (#795)', () => {
+  it('normalizes aspect ratio modes, handles legacy/fullwidth tokens & keeps default behavior intact (#795)', () => {
+    assert.equal(HOME_COVER_ASPECT_OPTIONS.length, 4);
+    assert.equal(normalizeHomeCoverAspectRatio(undefined), HOME_COVER_ASPECT_DEFAULT);
+    assert.equal(normalizeHomeCoverAspectRatio(null), HOME_COVER_ASPECT_DEFAULT);
+    assert.equal(normalizeHomeCoverAspectRatio(''), HOME_COVER_ASPECT_DEFAULT);
+    assert.equal(normalizeHomeCoverAspectRatio('invalid'), HOME_COVER_ASPECT_DEFAULT);
+    assert.equal(normalizeHomeCoverAspectRatio('default'), HOME_COVER_ASPECT_DEFAULT);
+    assert.equal(normalizeHomeCoverAspectRatio('16:9'), HOME_COVER_ASPECT_16_9);
+    assert.equal(normalizeHomeCoverAspectRatio('16_9'), HOME_COVER_ASPECT_16_9);
+    assert.equal(normalizeHomeCoverAspectRatio('16：9'), HOME_COVER_ASPECT_16_9);
+    assert.equal(normalizeHomeCoverAspectRatio('16:10'), HOME_COVER_ASPECT_16_10);
+    assert.equal(normalizeHomeCoverAspectRatio('16_10'), HOME_COVER_ASPECT_16_10);
+    assert.equal(normalizeHomeCoverAspectRatio('4:3'), HOME_COVER_ASPECT_4_3);
+    assert.equal(normalizeHomeCoverAspectRatio('4_3'), HOME_COVER_ASPECT_4_3);
+    assert.equal(normalizeHomeCoverAspectRatio('4：3'), HOME_COVER_ASPECT_4_3);
+
+    assert.equal(isCustomHomeCoverAspectRatio('default'), false);
+    assert.equal(isCustomHomeCoverAspectRatio('16:9'), true);
+    assert.equal(isCustomHomeCoverAspectRatio('16:10'), true);
+    assert.equal(isCustomHomeCoverAspectRatio('4:3'), true);
+
+    assert.equal(homeCoverAspectDomId('default'), 'default');
+    assert.equal(homeCoverAspectDomId('16:9'), '16_9');
+    assert.equal(homeCoverAspectDomId('16:10'), '16_10');
+    assert.equal(homeCoverAspectDomId('4:3'), '4_3');
+
+    assert.equal(homeCoverAspectShortLabel('default'), '默认');
+    assert.equal(homeCoverAspectShortLabel('16:9'), '16:9');
+    assert.equal(homeCoverAspectShortLabel('16:10'), '16:10');
+    assert.equal(homeCoverAspectShortLabel('4:3'), '4:3');
+
+    assert.ok(homeCoverAspectFullLabel('16:9').includes('16:9'));
+    assert.ok(homeCoverAspectFullLabel('4:3').includes('4:3'));
+    assert.ok(homeCoverAspectPreviewHint('16:9').includes('16:9'));
+    assert.ok(homeCoverAspectPreviewHint('4:3').includes('4:3'));
+    assert.ok(homeCoverAspectToastText('16:9').includes('16:9'));
+    assert.ok(homeCoverAspectToastText('4:3').includes('4:3'));
+    assert.ok(homeCoverAspectToastText('default').includes('默认'));
+
+    assert.equal(resolveHomeCoverAspectNumber('default', 'grid2'), 1.72);
+    assert.equal(resolveHomeCoverAspectNumber('default', 'grid3'), 1.55);
+    assert.equal(resolveHomeCoverAspectNumber('default', 'large'), 1.77);
+    assert.ok(Math.abs(resolveHomeCoverAspectNumber('16:9', 'grid2') - 16 / 9) < 1e-6);
+    assert.ok(Math.abs(resolveHomeCoverAspectNumber('16:9', 'grid3') - 16 / 9) < 1e-6);
+    assert.ok(Math.abs(resolveHomeCoverAspectNumber('16:10', 'grid2') - 1.6) < 1e-6);
+    assert.ok(Math.abs(resolveHomeCoverAspectNumber('4:3', 'grid2') - 4 / 3) < 1e-6);
+    assert.ok(Math.abs(resolveHomeCoverAspectNumber('4:3', 'large') - 4 / 3) < 1e-6);
+
+    assert.equal(resolveHomeListCoverWidth(362), 148);
+    assert.equal(resolveHomeListCoverWidth(320), 124);
+    assert.equal(resolveHomeListCoverTopOffset(92, 83), 5);
+    assert.equal(resolveHomeListCoverTopOffset(111, 111), 0);
+  });
+
+  it('computes exact HomeLayoutCalc geometry across grid2/grid3/large/list, phone/tablet & divider/anchor invariants (#795)', () => {
+    const g2Def = HomeLayoutCalc.rectOf(0, 'grid2', 362, 390, 1.0, 0, 'card', 'default');
+    assert.equal(g2Def.w, 176);
+    assert.equal(g2Def.coverH, Math.round(176 / 1.72));
+    assert.equal(g2Def.h, g2Def.coverH + 78);
+
+    const g3Def = HomeLayoutCalc.rectOf(0, 'grid3', 362, 390, 1.0, 0, 'card', 'default');
+    assert.equal(g3Def.coverH, Math.round(g3Def.w / 1.55));
+
+    const lgDef = HomeLayoutCalc.rectOf(0, 'large', 362, 390, 1.0, 0, 'card', 'default');
+    assert.equal(lgDef.coverH, Math.round(lgDef.w / 1.77));
+
+    const lsDef = HomeLayoutCalc.rectOf(0, 'list', 362, 390, 1.0, 0, 'card', 'default');
+    assert.equal(lsDef.coverH, 92);
+    assert.equal(lsDef.infoH, 92);
+    assert.equal(lsDef.h, 112);
+
+    const g2_16_9 = HomeLayoutCalc.rectOf(0, 'grid2', 362, 390, 1.0, 0, 'card', '16:9');
+    const g2_16_10 = HomeLayoutCalc.rectOf(0, 'grid2', 362, 390, 1.0, 0, 'card', '16:10');
+    const g2_4_3 = HomeLayoutCalc.rectOf(0, 'grid2', 362, 390, 1.0, 0, 'card', '4:3');
+    assert.equal(g2_16_9.coverH, Math.round(176 / (16 / 9)));
+    assert.equal(g2_16_10.coverH, Math.round(176 / 1.6));
+    assert.equal(g2_4_3.coverH, Math.round(176 / (4 / 3)));
+    assert.ok(g2_16_9.coverH < g2Def.coverH && g2Def.coverH < g2_16_10.coverH && g2_16_10.coverH < g2_4_3.coverH);
+
+    const g3_16_9 = HomeLayoutCalc.rectOf(0, 'grid3', 362, 390, 1.0, 0, 'card', '16:9');
+    const g3_4_3 = HomeLayoutCalc.rectOf(0, 'grid3', 362, 390, 1.0, 0, 'card', '4:3');
+    assert.equal(g3_16_9.coverH, Math.round(g3_16_9.w / (16 / 9)));
+    assert.equal(g3_4_3.coverH, Math.round(g3_4_3.w / (4 / 3)));
+    assert.ok(g3_16_9.coverH >= 48 && g3_16_9.coverH < g3Def.coverH && g3_4_3.coverH > g3Def.coverH);
+
+    const ls_16_9 = HomeLayoutCalc.rectOf(0, 'list', 362, 390, 1.0, 0, 'card', '16:9');
+    const ls_4_3 = HomeLayoutCalc.rectOf(0, 'list', 362, 390, 1.0, 0, 'card', '4:3');
+    assert.equal(ls_16_9.coverH, Math.round(148 / (16 / 9)));
+    assert.equal(ls_16_9.infoH, 92);
+    assert.equal(ls_4_3.coverH, Math.round(148 / (4 / 3)));
+    assert.equal(ls_4_3.infoH, 111);
+    assert.equal(ls_4_3.h, 131);
+
+    const divDef = HomeLayoutCalc.dividerY(4, 'grid2', 378, 390, 1.0, 'continuous', 'default');
+    const div43 = HomeLayoutCalc.dividerY(4, 'grid2', 378, 390, 1.0, 'continuous', '4:3');
+    assert.ok(div43 > divDef, '4:3 taller cards must shift refresh divider downward consistently');
+
+    const tot169 = HomeLayoutCalc.totalHeight(20, 'grid2', 996, 1024, 1.0, 0, 'card', '16:9');
+    const tot43 = HomeLayoutCalc.totalHeight(20, 'grid2', 996, 1024, 1.0, 0, 'card', '4:3');
+    assert.ok(tot43 > tot169, '4:3 total feed height on tablet must exceed 16:9 total height');
+
+    const r10_43 = HomeLayoutCalc.rectOf(10, 'grid2', 362, 390, 1.0, 4, 'card', '4:3');
+    const anchor = HomeLayoutCalc.anchorIndexAt(r10_43.y + 4, 20, 'grid2', 362, 390, 1.0, 4, 'card', '4:3');
+    assert.equal(anchor, 10);
+    assert.equal(resolveHomeCoverHeight(176, 'grid2', '4:3'), 132);
+  });
+
+  it('closes full PrefsStore, PrefsDomains, Backup, Reset, Telemetry, SettingsRegistry & Home UI wiring with zero Emoji (#795)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.homeCoverAspectRatio, 'default');
+    assert.equal(classifyPrefsFieldDomain('homeCoverAspectRatio'), 'general');
+
+    const custom = defaultAppSettings();
+    custom.homeCoverAspectRatio = '4:3';
+    const dom = computeChangedPrefsDomains(def, custom);
+    assert.equal(dom.general, true);
+    assert.equal(dom.appearance, false);
+    assert.equal(dom.playback, false);
+
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('homeCoverAspectRatio'), true);
+    const defSafe = extractSafePrefsMap(def, def);
+    const customSafe = extractSafePrefsMap(custom, def);
+    assert.equal(customSafe['homeCoverAspectRatio'], '4:3');
+    assert.equal(computeDiffSafePrefKeys(customSafe, defSafe).includes('homeCoverAspectRatio'), true);
+    assert.equal(collectNewlyTouchedPrefKeys(def, custom, [], def).includes('homeCoverAspectRatio'), true);
+
+    const reset = buildResetAppSettings(custom, def, defaultPrefsResetOptions());
+    assert.equal(reset.homeCoverAspectRatio, 'default');
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_home_cover_aspect_ratio');
+    assert.ok(regItem !== undefined, 'sr_home_cover_aspect_ratio must exist in SETTINGS_SEARCH_INDEX');
+    assert.equal(regItem!.route, 'settings_home_feed');
+    for (const q of ['首页封面比例', '16:9', '4:3', '封面拉长', '不裁切']) {
+      assert.ok(matchSettingsSearchRank(regItem!, q, false, false) > 0, 'search must match query: ' + q);
+    }
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = read('entry/src/main/ets/feature/home/HomeCoverAspectPolicy.ets');
+    const sheetSrc = read('entry/src/main/ets/feature/settings/HomeCoverAspectSheet.ets');
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const layoutSrc = read('entry/src/main/ets/feature/home/VideoCardLayoutHelper.ets');
+    const morphSrc = read('entry/src/main/ets/feature/home/MorphVideoCard.ets');
+    const canvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    const homeSetSrc = read('entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets');
+    const appSetSrc = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+
+    assert.equal(keysSrc.includes("HOME_COVER_ASPECT_RATIO: string = 'homeCoverAspectRatio'"), true);
+    assert.equal(prefsSrc.includes('homeCoverAspectRatio: HomeCoverAspectRatio;'), true);
+    assert.equal(prefsSrc.includes('homeCoverAspectRatio: HOME_COVER_ASPECT_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("normalizeHomeCoverAspectRatio(mergeStr('homeCoverAspectRatio', def.homeCoverAspectRatio))"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.HOME_COVER_ASPECT_RATIO, normalizeHomeCoverAspectRatio(cfg.homeCoverAspectRatio))'), true);
+    assert.equal(backupSrc.includes("'homeCoverAspectRatio'"), true);
+
+    assert.equal(layoutSrc.includes("resolveHomeCoverHeight(cardW, 'list', coverAspectRatio)"), true);
+    assert.equal(layoutSrc.includes("resolveHomeCoverHeight(cardW, 'large', coverAspectRatio)"), true);
+    assert.equal(layoutSrc.includes("resolveHomeCoverHeight(cardW, isGrid3 ? 'grid3' : 'grid2', coverAspectRatio)"), true);
+    assert.equal(morphSrc.includes('@StorageLink(StorageKeys.HOME_COVER_ASPECT_RATIO) homeCoverAspectRatio: string = HOME_COVER_ASPECT_DEFAULT;'), true);
+    assert.equal(morphSrc.includes('.height(this.currentRect().coverH)'), true);
+    assert.equal(canvasSrc.includes("@StorageLink(StorageKeys.HOME_COVER_ASPECT_RATIO) @Watch('onCoverAspectRatioChange') homeCoverAspectRatio: string ="), true);
+    assert.equal(canvasSrc.includes('pendingCoverAspectSync'), true);
+    assert.equal(homeSetSrc.includes(".id('settings_home_cover_aspect_ratio_row')"), true);
+    assert.equal(appSetSrc.includes(".id('settings_appearance_cover_aspect_ratio_row')"), true);
+    assert.equal(sheetSrc.includes(".id('settings_home_cover_aspect_sheet')"), true);
+    assert.equal(sheetSrc.includes(".id('settings_home_cover_aspect_opt_' + opt.domId)"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['HomeCoverAspectPolicy.ets', policySrc],
+      ['HomeCoverAspectSheet.ets', sheetSrc],
+      ['VideoCardLayoutHelper.ets', layoutSrc],
+      ['MorphVideoCard.ets', morphSrc],
+      ['HomeFeedCanvas.ets', canvasSrc],
+      ['SettingsHomeSearchPages.ets', homeSetSrc],
+      ['SettingsAppearancePages.ets', appSetSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 402: Cross-Issue Synthesis & Baseline Reconciliation Regression (#781 / #784 / #790 / #795)
+// ============================================================================
+describe('Suite 402: Cross-Issue Synthesis & Baseline Reconciliation Regression (#781 / #784 / #790 / #795)', () => {
+  it('reconciles #790 ListenTopBar layout solver with #764 5-tab LISTEN_SUB_TABS without overflow, nested scroll, or losing semantic IDs', () => {
+    const pagePadOf = (w: number): number => (w >= 840 ? 24 : (w >= 600 ? 18 : 14));
+    for (const w of [320, 360, 390, 391, 412, 600, 840]) {
+      const pad = pagePadOf(w);
+      const avail = Math.max(200, Math.floor(w - pad * 2));
+      for (const extra of [0, 1, 2, 3, 4]) {
+        for (const audioActive of [false, true]) {
+          for (const preset of ['fill', 'standard', 'compact', 'mini']) {
+            const spec5 = resolveListenTopBarLayout({
+              winWidthVp: w,
+              pagePadVp: pad,
+              topBarWidth: preset,
+              audioActive,
+              extraBtnCount: extra,
+              mdBreakpointVp: 840,
+              tabCount: 5
+            });
+            assert.equal(spec5.barScrollable && spec5.scrollable, false, '5-tab listenTopBar must never nest horizontal scrolls');
+            if (!spec5.barScrollable) {
+              const rightBtns = 1 + (audioActive ? 1 : 0) + extra;
+              const used = spec5.capsuleWidthVp + rightBtns * (spec5.btnSizeVp + spec5.gapVp);
+              assert.ok(used <= avail, `5-tab listenTopBar overflow: used=${used} > avail=${avail} (w=${w}, extra=${extra}, audio=${audioActive}, preset=${preset})`);
+            }
+          }
+        }
+      }
+    }
+
+    // Wide phone (412vp, no extra buttons, audioActive) gives all 5 tabs comfortable 286vp equal-width layout
+    const phone5 = resolveListenTopBarLayout({
+      winWidthVp: 412,
+      pagePadVp: 14,
+      topBarWidth: 'standard',
+      audioActive: true,
+      extraBtnCount: 0,
+      mdBreakpointVp: 840,
+      tabCount: 5
+    });
+    assert.equal(phone5.capsuleWidthVp, 286);
+    assert.equal(phone5.scrollable, false);
+    assert.equal(phone5.equalWidth, true);
+    assert.equal(phone5.barScrollable, false);
+
+    // Extreme narrow window (320vp + 4 extra buttons + audioActive) triggers single-layer barScrollable fallback
+    const extreme5 = resolveListenTopBarLayout({
+      winWidthVp: 320,
+      pagePadVp: 14,
+      topBarWidth: 'standard',
+      audioActive: true,
+      extraBtnCount: 4,
+      mdBreakpointVp: 840,
+      tabCount: 5
+    });
+    assert.equal(extreme5.barScrollable, true);
+    assert.equal(extreme5.scrollable, false);
+
+    const shellTopSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellTopBar.ets'), 'utf8');
+    assert.equal(shellTopSrc.includes(".id('listen_top_tabs_capsule')"), true, 'must retain #764 listen_top_tabs_capsule semantic ID');
+    assert.equal(shellTopSrc.includes('tabCount: LISTEN_SUB_TABS.length'), true);
+
+    // #790 x #780: Chrome.ets retains smooth floating glass invert mode arguments alongside compact props
+    const chromeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Chrome.ets'), 'utf8');
+    assert.equal((chromeSrc.match(/this\.floatingGlassInvertMode/g) || []).length >= 7, true);
+  });
+
+  it('unifies #784 resolveRestoredTopInsetVp with #761 resolveSafeTopInsets across portrait cutout guard and multi-window floating mode', () => {
+    const portraitCutoutRestore = resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 0,
+      cutoutTopVp: 36,
+      prevTopInset: 48,
+      prevSysStatusBarVp: 44,
+      isMultiWindow: false
+    });
+    assert.deepEqual(portraitCutoutRestore, {
+      topInsetVp: 48,
+      sysStatusBarVp: 44,
+      hasValidSysTop: false
+    });
+
+    const multiWinCutout = resolveSafeTopInsets({
+      statusBarHidden: false,
+      sysTopVp: 0,
+      cutoutTopVp: 36,
+      prevTopInset: 48,
+      prevSysStatusBarVp: 44,
+      isMultiWindow: true
+    });
+    assert.deepEqual(multiWinCutout, {
+      topInsetVp: 36,
+      sysStatusBarVp: 44,
+      hasValidSysTop: false
+    });
+  });
+
+  it('verifies #781 x #784 Story pure-mode completion pause + progress bar retention and #781 x #795 combined storage/cold-start closed loop', () => {
+    // In Story pure immersive mode with portraitFsNoAutoNextRelated=true, completion pauses cleanly on current slide
+    // while bottom progress bar stays mounted, frame shiftUp stays 0vp-jump invariant, and no toast block pops
+    assert.equal(storyDecideOnCompleted(2, 10, 'follow', 'list', true, false, true), 'pause');
+    assert.equal(storyShouldShowPureProgressBar({
+      isCurrentSlide: true,
+      pureImmersiveMode: true,
+      screenLocked: false,
+      hidePlayerProgressBar: false,
+      hiddenBottomProgress: true,
+      heroPopFrozen: false,
+      durationMs: 95000
+    }), true);
+    assert.equal(storyResolvePureModeToggleToast(true, 'pure_toggle', true), '');
+
+    // Simultaneous #781 + #795 settings mutation maps to distinct domains (playback + general) and round-trips cleanly
+    const def = defaultAppSettings();
+    const both = defaultAppSettings();
+    both.portraitFsNoAutoNextRelated = true;
+    both.homeCoverAspectRatio = '16:9';
+    const dom = computeChangedPrefsDomains(def, both);
+    assert.equal(dom.playback, true);
+    assert.equal(dom.general, true);
+    assert.equal(dom.appearance, false);
+    assert.equal(dom.danmaku, false);
+    assert.equal(dom.filter, false);
+
+    const diffKeys = computeDiffSafePrefKeys(extractSafePrefsMap(both, def), extractSafePrefsMap(def, def)).sort();
+    assert.deepEqual(diffKeys, ['homeCoverAspectRatio', 'portraitFsNoAutoNextRelated']);
+
+    const bundleJson = buildCloudBackupBundleJson(both, false, [], [], null);
+    const inspected = inspectCloudBackupJson(bundleJson, Object.keys(def));
+    assert.equal(inspected.valid, true);
+    assert.equal(inspected.unknownSettingCount, 0);
+
+    const resetAll = buildResetAppSettings(both, def, defaultPrefsResetOptions());
+    assert.equal(resetAll.portraitFsNoAutoNextRelated, false);
+    assert.equal(resetAll.homeCoverAspectRatio, 'default');
+
+    // #795 x #822: 4:3 taller cards yield larger rowStep than 16:9 cards, cleanly driving cold-start Frame-0 window sizing
+    const rect169 = HomeLayoutCalc.rectOf(0, 'grid2', 362, 390, 1.0, 0, 'card', '16:9');
+    const rect43 = HomeLayoutCalc.rectOf(0, 'grid2', 362, 390, 1.0, 0, 'card', '4:3');
+    const win169 = resolveInitialColdStartWindowEnd('grid2', rect169.cols, 822, rect169.h + rect169.gapY, 24);
+    const win43 = resolveInitialColdStartWindowEnd('grid2', rect43.cols, 822, rect43.h + rect43.gapY, 24);
+    assert.ok(win43 <= win169 && win43 >= 6, `expected 4:3 cold-start window (${win43}) <= 16:9 (${win169})`);
   });
 });
 

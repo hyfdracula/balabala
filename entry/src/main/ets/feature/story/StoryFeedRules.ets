@@ -203,17 +203,35 @@ export function normalizeStoryCompleteMode(raw: string | undefined | null): Stor
 }
 
 /**
+ * 切换「竖屏全屏播完不自动连播推荐」开关时对 Story 播完模式的联动收敛：
+ * - 开启本开关时，若 Story 此前被单独设为强制 `'next'`（自动连播下一条），则收敛回 `'follow'` 使其立即在 Story 生效停播；
+ * - 其余模式（`'follow'` / `'single'` / `'pause'`）及关闭本开关时原样保留，不误伤单集循环或显式播完暂停。
+ */
+export function storyResolveModeForPortraitFsNoAutoNextToggle(
+  currentMode: string | undefined | null,
+  noAutoNextEnabled: boolean
+): StoryCompleteMode {
+  const norm: StoryCompleteMode = normalizeStoryCompleteMode(currentMode);
+  if (noAutoNextEnabled && norm === STORY_COMPLETE_MODE_NEXT) {
+    return STORY_COMPLETE_MODE_FOLLOW;
+  }
+  return norm;
+}
+
+/**
  * 解析 Story 当前实际生效的播完策略（与 PlayerPage / InAppPip 的 playLoopMode + autoPlayNext 契约保持一致）：
  * - 显式设为 next / single / pause 时优先按 Story 独立模式执行；
  * - 默认 follow（跟随播放设置）：
  *   - playLoopMode === 'single' -> 单集循环（'single'）；
  *   - playLoopMode === 'pause' -> 播完暂停（'pause'）；
+ *   - portraitFsNoAutoNextRelated === true -> 播完暂停（'pause'，不自动播放其他推荐视频）；
  *   - 其余模式（list / list_loop / reverse / random）下受 autoPlayNext 开关控制：关闭时播完暂停，开启时自动连播下一条。
  */
 export function storyResolveEffectiveCompleteAction(
   storyCompleteMode: string | undefined | null,
   playLoopMode: string | undefined | null,
-  autoPlayNext: boolean | undefined | null
+  autoPlayNext: boolean | undefined | null,
+  portraitFsNoAutoNextRelated: boolean = false
 ): StoryEffectiveCompleteAction {
   const mode: StoryCompleteMode = normalizeStoryCompleteMode(storyCompleteMode);
   if (mode === STORY_COMPLETE_MODE_NEXT) {
@@ -229,6 +247,9 @@ export function storyResolveEffectiveCompleteAction(
     return 'single';
   }
   if (playLoopMode === 'pause') {
+    return 'pause';
+  }
+  if (portraitFsNoAutoNextRelated) {
     return 'pause';
   }
   return autoPlayNext === false ? 'pause' : 'next';
@@ -261,10 +282,16 @@ export function storyEffectiveCompleteActionLabel(action: StoryEffectiveComplete
 export function storyCompleteModeSummary(
   storyCompleteMode: string | undefined | null,
   playLoopMode: string | undefined | null,
-  autoPlayNext: boolean | undefined | null
+  autoPlayNext: boolean | undefined | null,
+  portraitFsNoAutoNextRelated: boolean = false
 ): string {
   const norm: StoryCompleteMode = normalizeStoryCompleteMode(storyCompleteMode);
-  const eff: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(norm, playLoopMode, autoPlayNext);
+  const eff: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(
+    norm,
+    playLoopMode,
+    autoPlayNext,
+    portraitFsNoAutoNextRelated
+  );
   if (norm === STORY_COMPLETE_MODE_FOLLOW) {
     const shortEff: string = eff === 'single' ? '循环' : (eff === 'pause' ? '暂停' : '连播');
     return '跟随 · ' + shortEff;
@@ -286,12 +313,14 @@ export function storyDecideOnCompleted(
   storyCompleteMode: string = STORY_COMPLETE_MODE_FOLLOW,
   playLoopMode: string = 'list',
   autoPlayNext: boolean = true,
-  commentReadingBlocked: boolean = false
+  commentReadingBlocked: boolean = false,
+  portraitFsNoAutoNextRelated: boolean = false
 ): StoryOnCompletedDecision {
   const eff: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(
     storyCompleteMode,
     playLoopMode,
-    autoPlayNext
+    autoPlayNext,
+    portraitFsNoAutoNextRelated
   );
   if (eff === 'single') {
     return 'replay';

@@ -50,6 +50,7 @@ import {
 import {
   STORY_COMPLETE_MODES,
   STORY_COMPLETE_MODE_DEFAULT,
+  STORY_COMPLETE_MODE_NEXT,
   StoryCompleteMode,
   normalizeStoryCompleteMode,
   storyCompleteModeLabel,
@@ -175,6 +176,7 @@ export struct StoryMoreSheetView {
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink(StorageKeys.PLAYBACK_REV) playbackRev: number = 0;
   @StorageLink(StorageKeys.STORY_COMPLETE_MODE) storyCompleteMode: string = STORY_COMPLETE_MODE_DEFAULT;
+  @StorageLink(StorageKeys.PORTRAIT_FS_NO_AUTO_NEXT_RELATED) portraitFsNoAutoNextRelated: boolean = false;
   @StorageLink(StorageKeys.STORY_TAP_MODE) storyTapMode: string = STORY_TAP_MODE_DEFAULT;
   @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = false;
   @StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev: number = 0;
@@ -206,7 +208,12 @@ export struct StoryMoreSheetView {
       return '';
     }
     const cfg: AppSettings = PrefsStore.settings();
-    return storyCompleteModeSummary(this.storyCompleteMode, cfg.playLoopMode, cfg.autoPlayNext);
+    return storyCompleteModeSummary(
+      this.storyCompleteMode,
+      cfg.playLoopMode,
+      cfg.autoPlayNext,
+      this.portraitFsNoAutoNextRelated
+    );
   }
 
   private sideGestureHintText(): string {
@@ -956,7 +963,12 @@ export struct StoryMoreSheetView {
                     Haptics.tick();
                     PrefsStore.setStoryCompleteMode(mode);
                     const nextCfg: AppSettings = PrefsStore.settings();
-                    Toast.playerInfo('Story 播完行为：' + storyCompleteModeSummary(mode, nextCfg.playLoopMode, nextCfg.autoPlayNext));
+                    Toast.playerInfo('Story 播完行为：' + storyCompleteModeSummary(
+                      mode,
+                      nextCfg.playLoopMode,
+                      nextCfg.autoPlayNext,
+                      nextCfg.portraitFsNoAutoNextRelated
+                    ));
                   })
               }, (mode: StoryCompleteMode) => mode)
             }
@@ -968,6 +980,49 @@ export struct StoryMoreSheetView {
           .borderRadius(Tokens.rMd)
           .backgroundColor(Tokens.surface2)
           .alignItems(HorizontalAlign.Start)
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.pause_fill'))
+              .fontSize(17)
+              .fontColor([this.portraitFsNoAutoNextRelated ? Tokens.accent : Tokens.dim])
+            Column({ space: 1 }) {
+              Text('竖屏全屏播完不自动连播推荐')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(this.portraitFsNoAutoNextRelated
+                ? (normalizeStoryCompleteMode(this.storyCompleteMode) === STORY_COMPLETE_MODE_NEXT
+                  ? 'Story 当前已单独设为自动连播，上方改回「跟随设置」即生效'
+                  : '已开启：竖屏全屏与 Story 播完停在当前视频，不自动跳其他推荐')
+                : '开启后竖屏全屏与 Story 播完停在当前视频，不自动播放其他推荐')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.portraitFsNoAutoNextRelated ? '已开启' : '已关闭')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.portraitFsNoAutoNextRelated ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.portraitFsNoAutoNextRelated ? Tokens.accent : Tokens.surface)
+          }
+          .id('story_more_portrait_fs_no_auto_next_toggle')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            const nextOn: boolean = !this.portraitFsNoAutoNextRelated;
+            Haptics.toggle(nextOn);
+            PrefsStore.setPortraitFsNoAutoNextRelated(nextOn);
+            Toast.ok(nextOn
+              ? '已开启：竖屏全屏播完不自动播放其他推荐视频'
+              : '已关闭：竖屏全屏播完恢复默认连播设置');
+          })
 
           Row({ space: 10 }) {
             SymbolGlyph($r('sys.symbol.info_circle'))

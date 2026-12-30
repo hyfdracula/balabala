@@ -633,6 +633,7 @@ export struct SlidingSegment {
                 .fontSize(10)
                 .fontColor([this.pal.accent])
                 .opacity(0.85)
+                .hitTestBehavior(HitTestMode.None)
             }
             .width(26)
             .height(this.viewportH)

@@ -169,6 +169,7 @@ export class StorageKeys {
   static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
   static readonly SHOW_COVER_VIEW_COUNT: string = 'showCoverViewCount';
   static readonly SHOW_COVER_PUB_TIME: string = 'showCoverPubTime';
+  static readonly HOME_COVER_ASPECT_RATIO: string = 'homeCoverAspectRatio';
   static readonly MINE_SHORTCUTS_KEY: string = 'mineShortcutsKey';
   static readonly SEARCH_LANDING_ORDER_KEY: string = 'searchLandingOrderKey';
   static readonly BRIGHTNESS_HAPTICS: string = 'brightnessHaptics';
@@ -224,6 +225,7 @@ export class StorageKeys {
   static readonly PIP_HIDE_DANMAKU: string = 'pipHideDanmaku';
   static readonly STORY_COMPLETE_MODE: string = 'storyCompleteMode';
   static readonly AUTO_PLAY_NEXT: string = 'autoPlayNext';
+  static readonly PORTRAIT_FS_NO_AUTO_NEXT_RELATED: string = 'portraitFsNoAutoNextRelated';
   static readonly PAUSE_AUTO_NEXT_ON_COMMENTS: string = 'pauseAutoNextOnComments';
   static readonly STORY_SIDE_VERT_GESTURE: string = 'storySideVerticalGesture';
   static readonly STORY_TAP_MODE: string = 'storyTapMode';

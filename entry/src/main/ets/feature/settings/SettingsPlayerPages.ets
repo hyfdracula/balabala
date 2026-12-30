@@ -152,7 +152,8 @@ import {
 import { PlayerInfoBoxStyleSheet } from './PlayerInfoBoxStyleSheet';
 import {
   normalizeStoryCompleteMode,
-  storyCompleteModeSummary
+  storyCompleteModeSummary,
+  storyResolveModeForPortraitFsNoAutoNextToggle
 } from '../story/StoryFeedRules';
 import {
   storyCardHeroStatusSubtitle,
@@ -489,8 +490,8 @@ const PLAYER_SUB_ROUTE_PLAY_OPTS: PickOption[] = playerSubRoutePlayModeOptionMet
 }));
 
 const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
-  { id: 'always', label: '常显底部细条（默认）', desc: '隐藏播放控件时底边保留极细进度线，唤出控制栏时显示完整进度条' },
-  { id: 'controls_only', label: '仅唤出控条显示', desc: '观看画面隐藏控件时不显示底部进度线，轻点唤出控制栏后可查看与拖动进度条' },
+  { id: 'always', label: '常显底部细条（默认）', desc: '隐藏播放控件与 Story 纯净模式时底边保留进度条，唤出控制栏时显示完整进度条' },
+  { id: 'controls_only', label: '仅唤出控条显示', desc: '观看画面隐藏控件与 Story 纯净模式时不显示底部进度条，轻点唤出控制栏后可查看与拖动' },
   { id: 'hidden', label: '完全隐藏播放进度条', desc: '观看与唤出控制栏时均隐藏播放进度条与进度时间（全屏画面更纯净，仍支持横滑调进度）' }
 ];
 
@@ -639,6 +640,7 @@ export struct SettingsPlayerPage {
   private storyQuickSwipeRowY: number = -1;
   private storyCompleteModeRowY: number = -1;
   private sleepTimerRowY: number = -1;
+  private portraitFsNoAutoNextRowY: number = -1;
   private pauseAutoNextCommentsRowY: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
@@ -868,6 +870,8 @@ export struct SettingsPlayerPage {
       rowY = this.storyCompleteModeRowY;
     } else if (this.anchorId === 'sleep_timer' && this.sleepTimerRowY >= 0) {
       rowY = this.sleepTimerRowY;
+    } else if (this.anchorId === 'portrait_fs_no_auto_next_related' && this.portraitFsNoAutoNextRowY >= 0) {
+      rowY = this.portraitFsNoAutoNextRowY;
     } else if (this.anchorId === 'pause_auto_next_comments' && this.pauseAutoNextCommentsRowY >= 0) {
       rowY = this.pauseAutoNextCommentsRowY;
     }
@@ -3604,7 +3608,12 @@ export struct SettingsPlayerPage {
                 icon: $r('sys.symbol.repeat'),
                 title: 'Story 播完行为',
                 subtitle: '控制 Story 竖屏视频播完后自动连播、单集循环或暂停；默认跟随下方播完循环与自动连播设置',
-                valueText: storyCompleteModeSummary(this.cfg.storyCompleteMode, this.cfg.playLoopMode, this.cfg.autoPlayNext),
+                valueText: storyCompleteModeSummary(
+                  this.cfg.storyCompleteMode,
+                  this.cfg.playLoopMode,
+                  this.cfg.autoPlayNext,
+                  this.cfg.portraitFsNoAutoNextRelated
+                ),
                 showArrow: false,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3676,6 +3685,30 @@ export struct SettingsPlayerPage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
               })
                 .id('settings_auto_play_next_toggle')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                title: '竖屏全屏播完不自动连播推荐',
+                subtitle: '在 Story 竖屏连刷与播放页竖屏全屏中，播完停在当前视频，不自动跳转播放其他推荐视频（分 P / 合集与单集循环不受影响）',
+                isOn: this.cfg.portraitFsNoAutoNextRelated,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => {
+                    c.portraitFsNoAutoNextRelated = v;
+                    c.storyCompleteMode = storyResolveModeForPortraitFsNoAutoNextToggle(c.storyCompleteMode, v);
+                  });
+                }
+              })
+                .id('settings_portrait_fs_no_auto_next_related_toggle')
+                .backgroundColor(this.highlightAnchor === 'portrait_fs_no_auto_next_related' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.portraitFsNoAutoNextRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.message_fill'),
@@ -4096,6 +4129,7 @@ export struct SettingsPlayerPage {
                 this.highlightAnchor === 'story_card_hero' ||
                 this.highlightAnchor === 'story_quick_swipe' ||
                 this.highlightAnchor === 'story_complete_mode' ||
+                this.highlightAnchor === 'portrait_fs_no_auto_next_related' ||
                 this.highlightAnchor === 'pause_auto_next_comments' ||
                 (this.simpleSettingsMode && (this.highlightAnchor === 'panel_tabs' ||
                   this.highlightAnchor === 'action_bar' ||

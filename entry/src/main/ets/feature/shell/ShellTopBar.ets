@@ -36,9 +36,17 @@ import {
   SubPageTopBarScrollTracker
 } from '../../common/SubPageTopBarPolicy';
 import { currentThemePalette } from '../../common/ThemeAppearance';
-import { ThemePalette, Tokens } from '../../common/Tokens';
+import { ThemePalette } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
 import { DynamicUnreadCoordinator } from '../dynamic/DynamicUnreadCoordinator';
+import {
+  DynamicTopBarLayout,
+  ListenTopBarLayout,
+  MineTopBarLayout,
+  resolveDynamicTopBarLayout,
+  resolveListenTopBarLayout,
+  resolveMineTopBarLayout
+} from './ShellTopBarLayoutPolicy';
 import {
   DEFAULT_HOME_TABS_KEY,
   HOME_TAB_ZONE,
@@ -64,7 +72,6 @@ import {
   parseHomeZonePinnedKey,
   zoneTidSupportsLayoutSwitch
 } from '../home/HomeZonePinConfig';
-import { ListenTopCapsuleLayout, resolveListenTopCapsuleLayout } from '../listen/ListenUpSourceRules';
 
 function subSpecsToSegments(specs: HomeSubSpec[]): SegmentOption[] {
   const out: SegmentOption[] = [];
@@ -181,6 +188,7 @@ export struct ShellTopBar {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink(StorageKeys.EFFECTIVE_FONT_SCALE) effectiveFontScale: number = 1.0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -248,6 +256,9 @@ export struct ShellTopBar {
   private sweepTimer: number = -1;
   private deferredPushTimer: number = -1;
   private readonly topSearchNodeId: string = HeroTransition.allocId('top_search');
+  private readonly dynTopScroller: Scroller = new Scroller();
+  private readonly mineTopScroller: Scroller = new Scroller();
+  private readonly listenTopScroller: Scroller = new Scroller();
 
   private markTopBarVisited(tab: number): void {
     if (tab === 0) {
@@ -388,6 +399,9 @@ export struct ShellTopBar {
     if (tabTag === 2) {
       return this.mineTopBtnSize();
     }
+    if (tabTag === 3) {
+      return this.listenTopBtnSize();
+    }
     return this.homeTopBtnSize();
   }
 
@@ -397,6 +411,9 @@ export struct ShellTopBar {
     }
     if (tabTag === 2) {
       return this.mineTopIconSize();
+    }
+    if (tabTag === 3) {
+      return this.listenTopIconSize();
     }
     return this.homeTopIconSize();
   }
@@ -647,91 +664,166 @@ export struct ShellTopBar {
     return this.homeTopCapsuleLayout().sizePreset;
   }
 
-  private listenTopCapsuleLayout(): ListenTopCapsuleLayout {
-    return resolveListenTopCapsuleLayout({
+  private listenLayoutSpec(): ListenTopBarLayout {
+    return resolveListenTopBarLayout({
       winWidthVp: this.winWidthVp,
       pagePadVp: resolvePagePad(this.winWidthVp),
       topBarWidth: this.normalizedTopBarWidth(),
-      btnSizeVp: this.homeTopBtnSize(),
-      extraBtnCount: this.topBarCustomItemsForTab(3).length,
       audioActive: this.audioActive,
-      tabCount: LISTEN_SUB_TABS.length,
-      mdBreakpointVp: BREAKPOINT_MD_END
+      extraBtnCount: this.topBarCustomItemsForTab(3).length,
+      mdBreakpointVp: BREAKPOINT_MD_END,
+      tabCount: LISTEN_SUB_TABS.length
     });
   }
 
   private listenTopCapsuleWidth(): number {
-    return this.listenTopCapsuleLayout().capsuleWidthVp;
+    return this.listenLayoutSpec().capsuleWidthVp;
+  }
+
+  private listenTopCapsuleScrollable(): boolean {
+    return this.listenLayoutSpec().scrollable;
+  }
+
+  private listenTopCapsuleEqualWidth(): boolean {
+    return this.listenLayoutSpec().equalWidth;
+  }
+
+  private listenTopSizePreset(): string {
+    return this.listenLayoutSpec().sizePreset;
+  }
+
+  private listenTopBtnSize(): number {
+    return this.listenLayoutSpec().btnSizeVp;
+  }
+
+  private listenTopIconSize(): number {
+    return this.listenLayoutSpec().iconSizeVp;
+  }
+
+  private listenTopGap(): number {
+    return this.listenLayoutSpec().gapVp;
+  }
+
+  private listenBarScrollable(): boolean {
+    return this.listenLayoutSpec().barScrollable;
+  }
+
+  private dynLayoutSpec(): DynamicTopBarLayout {
+    return resolveDynamicTopBarLayout({
+      winWidthVp: this.winWidthVp,
+      pagePadVp: resolvePagePad(this.winWidthVp),
+      topBarWidth: this.normalizedTopBarWidth(),
+      loggedIn: this.dynLoggedIn,
+      selectedUp: this.dynSelectedMid > 0,
+      extraBtnCount: this.topBarCustomItemsForTab(1).length,
+      fontScale: this.effectiveFontScale
+    });
   }
 
   private dynTopBtnSize(): number {
-    const extraBtns: number = this.topBarCustomItemsForTab(1).length;
-    if (extraBtns >= 3 && this.winWidthVp < 420) {
-      return 34;
-    }
-    if (this.winWidthVp < 390 && extraBtns > 0 && this.dynLoggedIn && this.dynSelectedMid === 0) {
-      return 34;
-    }
-    if (this.winWidthVp < 360) {
-      return 36;
-    }
-    const mode: string = this.normalizedTopBarWidth();
-    if (mode === 'mini') {
-      return 36;
-    }
-    if (mode === 'compact') {
-      return 38;
-    }
-    return 40;
+    return this.dynLayoutSpec().btnSizeVp;
   }
 
   private dynTopIconSize(): number {
-    const sz: number = this.dynTopBtnSize();
-    if (sz <= 34) {
-      return 15;
-    }
-    if (sz <= 36) {
-      return 16;
-    }
-    if (sz <= 38) {
-      return 17;
-    }
-    return 18;
+    return this.dynLayoutSpec().iconSizeVp;
   }
 
   private dynTopGap(): number {
-    const extraBtns: number = this.topBarCustomItemsForTab(1).length;
-    if (extraBtns >= 2 && this.winWidthVp < 420) {
-      return 5;
-    }
-    if (extraBtns > 0 && this.winWidthVp < 400) {
-      return 5;
-    }
-    return this.winWidthVp < 360 ? 5 : (this.winWidthVp < 400 ? 6 : 8);
+    return this.dynLayoutSpec().gapVp;
   }
 
   private dynTitleMaxWidth(): number {
-    const extraBtns: number = this.topBarCustomItemsForTab(1).length;
-    const extraW: number = extraBtns * (this.dynTopBtnSize() + this.dynTopGap());
-    if (this.dynSelectedMid > 0) {
-      return Math.max(76, Math.min(210, this.winWidthVp - Tokens.pagePad * 2 - 172 - extraW));
-    }
-    if (extraBtns > 0 && this.dynLoggedIn && this.winWidthVp < 420) {
-      return extraBtns >= 2 ? 66 : 74;
-    }
-    return this.winWidthVp < 360 ? 86 : 120;
+    return this.dynLayoutSpec().titleMaxWidthVp;
+  }
+
+  private dynTitleHPad(): number {
+    return this.dynLayoutSpec().titleHPadVp;
+  }
+
+  private dynTitleFontSize(): number {
+    return this.dynLayoutSpec().titleFontSizeVp;
+  }
+
+  private dynTitleHeight(): number {
+    return this.dynLayoutSpec().titleHeightVp;
+  }
+
+  private dynSegmentSizePreset(): string {
+    return this.dynLayoutSpec().segmentSizePreset;
+  }
+
+  private dynSegmentMaxWidth(): number {
+    return this.dynLayoutSpec().segmentMaxWidthVp;
+  }
+
+  private dynSegmentScrollable(): boolean {
+    return this.dynLayoutSpec().segmentScrollable;
+  }
+
+  private dynTextPillHPad(): number {
+    return this.dynLayoutSpec().textPillHPadVp;
+  }
+
+  private dynTextPillHeight(): number {
+    return this.dynLayoutSpec().textPillHeightVp;
+  }
+
+  private dynBarScrollable(): boolean {
+    return this.dynLayoutSpec().barScrollable;
+  }
+
+  private mineNativeMsgVisible(): boolean {
+    return !this.hideMessageEntry && (!this.simpleSettingsMode || this.simpleMineShowMessage);
+  }
+
+  private mineLayoutSpec(): MineTopBarLayout {
+    return resolveMineTopBarLayout({
+      winWidthVp: this.winWidthVp,
+      pagePadVp: resolvePagePad(this.winWidthVp),
+      extraBtnCount: this.topBarCustomItemsForTab(2).length,
+      hasNativeMsg: this.mineNativeMsgVisible(),
+      fontScale: this.effectiveFontScale
+    });
   }
 
   private mineTopBtnSize(): number {
-    const extraBtns: number = this.topBarCustomItemsForTab(2).length;
-    if (extraBtns >= 2 && this.winWidthVp < 400) {
-      return 36;
-    }
-    return 40;
+    return this.mineLayoutSpec().btnSizeVp;
   }
 
   private mineTopIconSize(): number {
-    return this.mineTopBtnSize() <= 36 ? 17 : 19;
+    return this.mineLayoutSpec().iconSizeVp;
+  }
+
+  private mineTopGap(): number {
+    return this.mineLayoutSpec().gapVp;
+  }
+
+  private mineTitleMaxWidth(): number {
+    return this.mineLayoutSpec().titleMaxWidthVp;
+  }
+
+  private mineTitleHPad(): number {
+    return this.mineLayoutSpec().titleHPadVp;
+  }
+
+  private mineTitleFontSize(): number {
+    return this.mineLayoutSpec().titleFontSizeVp;
+  }
+
+  private mineTitleHeight(): number {
+    return this.mineLayoutSpec().titleHeightVp;
+  }
+
+  private mineXiaoxingHPad(): number {
+    return this.mineLayoutSpec().xiaoxingHPadVp;
+  }
+
+  private mineXiaoxingHeight(): number {
+    return this.mineLayoutSpec().xiaoxingHeightVp;
+  }
+
+  private mineBarScrollable(): boolean {
+    return this.mineLayoutSpec().barScrollable;
   }
 
   private triggerDynLayoutCycle(): void {
@@ -924,8 +1016,8 @@ export struct ShellTopBar {
   }
 
   @Builder
-  dynamicTopBar() {
-    Row({ space: this.dynTopGap() }) {
+  dynamicTopBarRow() {
+    Row() {
       // 左侧悬浮标题胶囊（选中特定 UP 主时显示名称并支持一键回到全部关注）
       Row() {
         FloatingTitlePill({
@@ -933,6 +1025,9 @@ export struct ShellTopBar {
           subtitle: this.dynSelectedMid > 0 ? '返回全部' : '',
           dotColor: this.dynLoggedIn ? this.pal.accent : this.pal.dim2,
           maxWidthVp: this.dynTitleMaxWidth(),
+          hPadVp: this.dynTitleHPad(),
+          titleFontSizeVp: this.dynTitleFontSize(),
+          pillHeightVp: this.dynTitleHeight(),
           clickable: this.dynSelectedMid > 0,
           onTap: () => {
             if (this.dynSelectedMid > 0) {
@@ -942,26 +1037,36 @@ export struct ShellTopBar {
           }
         })
       }
+      .id('shell_dyn_title_pill')
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
       .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode, this.animationSpeed) : null)
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
       .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode, this.animationSpeed) : null)
 
-      Blank()
-        .hitTestBehavior(HitTestMode.None)
+      if (!this.dynBarScrollable()) {
+        Blank(0)
+          .hitTestBehavior(HitTestMode.None)
+      }
 
       if (this.dynSelectedMid === 0 && this.dynLoggedIn) {
         Row({ space: this.dynTopGap() }) {
-          SlidingSegment({
-            options: DYN_FILTER_TABS,
-            selected: this.dynFilterType,
-            compact: true,
-            floatingGlass: true,
-            sizePreset: this.subBarSizePreset(),
-            onSelect: (id: string) => {
-              this.dynFilterType = id;
-            }
-          })
+          Row() {
+            SlidingSegment({
+              options: DYN_FILTER_TABS,
+              selected: this.dynFilterType,
+              compact: true,
+              floatingGlass: true,
+              scrollable: this.dynSegmentScrollable(),
+              capsuleWidth: this.dynSegmentScrollable() ? this.dynSegmentMaxWidth() : 0,
+              sizePreset: this.dynSegmentSizePreset(),
+              onSelect: (id: string) => {
+                this.dynFilterType = id;
+              }
+            })
+          }
+          .id('shell_dyn_filter_capsule')
+          .constraintSize(this.dynSegmentMaxWidth() > 0 ? { maxWidth: this.dynSegmentMaxWidth() } : {})
+
           GlassSymbolButton({
             symbol: $r('sys.symbol.plus'),
             label: '发动态',
@@ -986,6 +1091,7 @@ export struct ShellTopBar {
             this.customTopBarActions(1)
           }
         }
+        .margin({ left: this.dynTopGap() })
         .alignItems(VerticalAlign.Center)
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
         .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode, this.animationSpeed) : null)
@@ -997,6 +1103,8 @@ export struct ShellTopBar {
             label: '全部动态',
             leadingSymbol: $r('sys.symbol.chevron_left'),
             accentText: true,
+            hPadVp: this.dynTextPillHPad(),
+            pillHeightVp: this.dynTextPillHeight(),
             onTap: () => {
               const prevTick: number = AppStorage.get<number>('dynResetUpTick') ?? 0;
               AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
@@ -1017,29 +1125,56 @@ export struct ShellTopBar {
             this.customTopBarActions(1)
           }
         }
+        .margin({ left: this.dynTopGap() })
         .alignItems(VerticalAlign.Center)
       } else if (this.topBarCustomItemsForTab(1).length > 0) {
         Row({ space: this.dynTopGap() }) {
           this.customTopBarActions(1)
         }
+        .margin({ left: this.dynTopGap() })
         .alignItems(VerticalAlign.Center)
       }
     }
-    .width('100%')
+    .width(this.dynBarScrollable() ? undefined : '100%')
+    .constraintSize(this.dynBarScrollable() ? { minWidth: '100%' } : {})
+    .padding(this.dynBarScrollable() ? { right: 2 } : {})
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
   }
 
   @Builder
-  mineTopBar() {
-    Row({ space: 10 }) {
+  dynamicTopBar() {
+    if (this.dynBarScrollable()) {
+      Scroll(this.dynTopScroller) {
+        this.dynamicTopBarRow()
+      }
+      .id('shell_dyn_top_scroll')
+      .align(Alignment.Start)
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+      .padding({ top: 6, bottom: 6 })
+      .margin({ top: -6, bottom: -6 })
+      .hitTestBehavior(HitTestMode.Transparent)
+    } else {
+      this.dynamicTopBarRow()
+    }
+  }
+
+  @Builder
+  mineTopBarRow() {
+    Row() {
       // 左侧悬浮标题胶囊（带登录/等级状态圆点）
       Row() {
         FloatingTitlePill({
           title: '我的',
           subtitle: '',
           dotColor: this.mineLoggedIn ? '#10B981' : this.pal.dim2,
-          maxWidthVp: 112,
+          maxWidthVp: this.mineTitleMaxWidth(),
+          hPadVp: this.mineTitleHPad(),
+          titleFontSizeVp: this.mineTitleFontSize(),
+          pillHeightVp: this.mineTitleHeight(),
           clickable: true,
           onTap: () => {
             AppStorage.setOrCreate('mineProfileTapTick', Date.now());
@@ -1051,91 +1186,122 @@ export struct ShellTopBar {
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
       .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode, this.animationSpeed) : null)
 
-      Blank()
-        .hitTestBehavior(HitTestMode.None)
-
-      if (this.topBarCustomItemsForTab(2).length > 0) {
-        Row({ space: this.topBarCustomItemsForTab(2).length >= 2 ? 6 : 8 }) {
-          this.customTopBarActions(2)
-        }
-        .alignItems(VerticalAlign.Center)
-        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
-        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
+      if (!this.mineBarScrollable()) {
+        Blank(0)
+          .hitTestBehavior(HitTestMode.None)
       }
 
-      Row() {
-        FloatingTextPill({
-          label: '问小行',
-          leadingSymbol: $r('sys.symbol.AI_message'),
-          accentText: true,
-          onTap: () => {
-            this.stack.pushPathByName('xiaoxing_assistant', null);
+      Row({ space: this.mineTopGap() }) {
+        if (this.topBarCustomItemsForTab(2).length > 0) {
+          Row({ space: this.mineTopGap() }) {
+            this.customTopBarActions(2)
           }
-        })
-      }
-      .id('shell_mine_xiaoxing_btn')
-      .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
-      .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
-      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
+          .alignItems(VerticalAlign.Center)
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
+        }
 
-      if (!this.hideMessageEntry && (!this.simpleSettingsMode || this.simpleMineShowMessage)) {
         Row() {
-          GlassSymbolButton({
-            symbol: $r('sys.symbol.bell'),
-            label: '消息中心',
-            btnSize: this.mineTopBtnSize(),
-            iconSize: this.mineTopIconSize(),
-            badgeCount: this.mineUnreadMsg,
+          FloatingTextPill({
+            label: '问小行',
+            leadingSymbol: $r('sys.symbol.AI_message'),
+            accentText: true,
+            hPadVp: this.mineXiaoxingHPad(),
+            pillHeightVp: this.mineXiaoxingHeight(),
             onTap: () => {
-              this.stack.pushPathByName('messages', null);
+              this.stack.pushPathByName('xiaoxing_assistant', null);
             }
           })
         }
-        .id('shell_mine_msg_btn')
+        .id('shell_mine_xiaoxing_btn')
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
         .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
         .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
-      }
 
-      Row() {
-        GlassSymbolButton({
-          symbol: $r('sys.symbol.gearshape'),
-          label: '设置',
-          btnSize: this.mineTopBtnSize(),
-          iconSize: this.mineTopIconSize(),
-          onTap: () => {
-            this.stack.pushPathByName('settings', null);
+        if (this.mineNativeMsgVisible()) {
+          Row() {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.bell'),
+              label: '消息中心',
+              btnSize: this.mineTopBtnSize(),
+              iconSize: this.mineTopIconSize(),
+              badgeCount: this.mineUnreadMsg,
+              onTap: () => {
+                this.stack.pushPathByName('messages', null);
+              }
+            })
           }
-        })
+          .id('shell_mine_msg_btn')
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
+        }
+
+        Row() {
+          GlassSymbolButton({
+            symbol: $r('sys.symbol.gearshape'),
+            label: '设置',
+            btnSize: this.mineTopBtnSize(),
+            iconSize: this.mineTopIconSize(),
+            onTap: () => {
+              this.stack.pushPathByName('settings', null);
+            }
+          })
+        }
+        .id('shell_mine_settings_btn')
+        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode, this.animationSpeed) : null)
+        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode, this.animationSpeed) : null)
       }
-      .id('shell_mine_settings_btn')
-      .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode, this.animationSpeed) : null)
-      .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
-      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode, this.animationSpeed) : null)
+      .margin({ left: this.mineTopGap() })
+      .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
     }
-    .width('100%')
+    .width(this.mineBarScrollable() ? undefined : '100%')
+    .constraintSize(this.mineBarScrollable() ? { minWidth: '100%' } : {})
+    .padding(this.mineBarScrollable() ? { right: 2 } : {})
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
   }
 
   @Builder
-  listenTopBar() {
-    Row({ space: 10 }) {
+  mineTopBar() {
+    if (this.mineBarScrollable()) {
+      Scroll(this.mineTopScroller) {
+        this.mineTopBarRow()
+      }
+      .id('shell_mine_top_scroll')
+      .align(Alignment.Start)
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+      .padding({ top: 6, bottom: 6 })
+      .margin({ top: -6, bottom: -6 })
+      .hitTestBehavior(HitTestMode.Transparent)
+    } else {
+      this.mineTopBarRow()
+    }
+  }
+
+  @Builder
+  listenTopBarRow() {
+    Row() {
       Row() {
         SlidingSegment({
           options: LISTEN_SUB_TABS,
           selected: this.listenActiveSub,
           compact: true,
           floatingGlass: true,
-          scrollable: this.listenTopCapsuleLayout().scrollable,
+          scrollable: this.listenTopCapsuleScrollable(),
           capsuleWidth: this.listenTopCapsuleWidth(),
-          equalWidth: this.listenTopCapsuleLayout().equalWidth,
-          sizePreset: this.listenTopCapsuleLayout().sizePreset,
+          equalWidth: this.listenTopCapsuleEqualWidth(),
+          sizePreset: this.listenTopSizePreset(),
           onSelect: (id: string) => {
             this.listenActiveSub = id;
           }
@@ -1144,16 +1310,18 @@ export struct ShellTopBar {
       .id('listen_top_tabs_capsule')
       .constraintSize({ maxWidth: this.listenTopCapsuleWidth() })
 
-      Blank(0)
-        .hitTestBehavior(HitTestMode.None)
+      if (!this.listenBarScrollable()) {
+        Blank(0)
+          .hitTestBehavior(HitTestMode.None)
+      }
 
-      Row({ space: this.topBarCustomItemsForTab(3).length >= 2 ? 6 : 8 }) {
+      Row({ space: this.listenTopGap() }) {
         if (this.audioActive) {
           GlassSymbolButton({
             symbol: this.audioPlaying ? $r('sys.symbol.music_fill') : $r('sys.symbol.headphones'),
             label: '打开全屏音乐台',
-            btnSize: this.homeTopBtnSize(),
-            iconSize: this.homeTopIconSize(),
+            btnSize: this.listenTopBtnSize(),
+            iconSize: this.listenTopIconSize(),
             onTap: () => {
               AppStorage.setOrCreate('audioPlayerSheetOpen', true);
             }
@@ -1162,8 +1330,8 @@ export struct ShellTopBar {
         GlassSymbolButton({
           symbol: $r('sys.symbol.magnifyingglass'),
           label: '搜歌与播客',
-          btnSize: this.homeTopBtnSize(),
-          iconSize: this.homeTopIconSize(),
+          btnSize: this.listenTopBtnSize(),
+          iconSize: this.listenTopIconSize(),
           onTap: () => {
             AppStorage.setOrCreate('listenSearchFocusTick', Date.now());
           }
@@ -1172,11 +1340,34 @@ export struct ShellTopBar {
           this.customTopBarActions(3)
         }
       }
+      .margin({ left: this.listenTopGap() })
       .alignItems(VerticalAlign.Center)
     }
-    .width('100%')
+    .width(this.listenBarScrollable() ? undefined : '100%')
+    .constraintSize(this.listenBarScrollable() ? { minWidth: '100%' } : {})
+    .padding(this.listenBarScrollable() ? { right: 2 } : {})
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  listenTopBar() {
+    if (this.listenBarScrollable()) {
+      Scroll(this.listenTopScroller) {
+        this.listenTopBarRow()
+      }
+      .id('shell_listen_top_scroll')
+      .align(Alignment.Start)
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+      .padding({ top: 6, bottom: 6 })
+      .margin({ top: -6, bottom: -6 })
+      .hitTestBehavior(HitTestMode.Transparent)
+    } else {
+      this.listenTopBarRow()
+    }
   }
 
   private hasActiveSubRow(): boolean {

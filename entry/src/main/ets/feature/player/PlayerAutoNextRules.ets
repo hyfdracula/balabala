@@ -165,11 +165,33 @@ export interface PlayerCompleteAutoNextInput {
   playLoopMode: string;
   autoPlayNext: boolean;
   pauseAutoNextOnComments: boolean;
+  isPortraitFullscreen?: boolean;
+  portraitFsNoAutoNextRelated?: boolean;
   inBackgroundOrPip: boolean;
   isReadingComments: boolean;
   hasCandidate: boolean;
   candidateKind: PlayerAutoNextTargetKind | '';
   isRandomRelated: boolean;
+}
+
+/**
+ * 判定当前点播场景是否允许自动连播非合集相关推荐视频：
+ * - 全局关闭 autoPlayNext 时直接禁止；
+ * - 处于竖屏全屏且开启「竖屏全屏播完不自动连播推荐」时仅阻断 related 推荐视频，
+ *   不影响横屏全屏/半屏推荐连播，也不影响分 P / 合集 / 番剧 / 播放队列与单集循环。
+ */
+export function resolvePlayerAllowRelatedAutoNext(
+  autoPlayNext: boolean,
+  isPortraitFullscreen: boolean,
+  portraitFsNoAutoNextRelated: boolean
+): boolean {
+  if (!autoPlayNext) {
+    return false;
+  }
+  if (isPortraitFullscreen && portraitFsNoAutoNextRelated) {
+    return false;
+  }
+  return true;
 }
 
 export interface PlayerCompleteAutoNextDecision {
@@ -240,7 +262,11 @@ export function resolvePlayerCompleteAutoNext(
   if (!input.hasCandidate || input.candidateKind === '') {
     return { action: 'none', countdownSec: 0, toastText: '' };
   }
-  if (input.candidateKind === 'related' && !input.autoPlayNext) {
+  if (input.candidateKind === 'related' && !resolvePlayerAllowRelatedAutoNext(
+    input.autoPlayNext,
+    input.isPortraitFullscreen === true,
+    input.portraitFsNoAutoNextRelated === true
+  )) {
     return { action: 'none', countdownSec: 0, toastText: '' };
   }
   if (!input.inBackgroundOrPip && input.pauseAutoNextOnComments && input.isReadingComments) {
@@ -587,6 +613,8 @@ export interface AutoNextCountdownTickInput {
   targetKind: PlayerAutoNextTargetKind | '';
   autoPlayNext: boolean;
   pauseAutoNextOnComments: boolean;
+  isPortraitFullscreen?: boolean;
+  portraitFsNoAutoNextRelated?: boolean;
   isReadingComments: boolean;
   hasBlockingOverlay: boolean;
   remainSec: number;
@@ -601,7 +629,11 @@ export function resolveAutoNextCountdownTick(input: AutoNextCountdownTickInput):
     return 'clear';
   }
   if (input.playLoopMode === 'pause' || input.playLoopMode === 'single' ||
-    (input.targetKind === 'related' && !input.autoPlayNext)) {
+    (input.targetKind === 'related' && !resolvePlayerAllowRelatedAutoNext(
+      input.autoPlayNext,
+      input.isPortraitFullscreen === true,
+      input.portraitFsNoAutoNextRelated === true
+    ))) {
     return 'clear';
   }
   if (input.pauseAutoNextOnComments && input.isReadingComments) {

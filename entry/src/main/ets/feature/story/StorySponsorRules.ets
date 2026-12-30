@@ -39,6 +39,7 @@ export interface StorySponsorPillPlacementInput {
   actionRailWidthVp: number;
   actionRailLeftSide: boolean;
   landscapeFsBtnTopY: number;
+  pureProgressBarReserveVp?: number;
 }
 
 export interface StorySponsorPillPlacement {
@@ -232,7 +233,11 @@ export function storyComputeSponsorPillPlacement(
   const maxBottom: number = Math.max(20, Math.floor(stageH - topSafe - STORY_SPONSOR_PILL_EST_HEIGHT_VP - 8));
 
   if (input.pureImmersiveMode) {
-    const immBottom: number = Math.round(Math.max(20, bottomInset + 24));
+    const pureBarFloor: number = (input.pureProgressBarReserveVp !== undefined &&
+      Number.isFinite(input.pureProgressBarReserveVp) && input.pureProgressBarReserveVp > 0)
+      ? Math.round(input.pureProgressBarReserveVp + 8)
+      : 0;
+    const immBottom: number = Math.round(Math.max(20, bottomInset + 24, pureBarFloor));
     return {
       bottomVp: Math.min(maxBottom, immBottom),
       leftPadVp: leftPadVp,

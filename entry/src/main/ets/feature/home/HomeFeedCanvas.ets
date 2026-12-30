@@ -144,6 +144,7 @@ import {
   ZoneEntryAction
 } from './HomeZonePinConfig';
 import { HomeZoneDirectoryView } from './HomeZoneDirectoryView';
+import { HOME_COVER_ASPECT_DEFAULT } from './HomeCoverAspectPolicy';
 import {
   applyVideoNotInterested,
   CardRect,
@@ -287,6 +288,8 @@ export struct HomeFeedCanvas {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
     PrefsStore.settings().playerInfoBoxStyle;
+  @StorageLink(StorageKeys.HOME_COVER_ASPECT_RATIO) @Watch('onCoverAspectRatioChange') homeCoverAspectRatio: string =
+    HOME_COVER_ASPECT_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
@@ -368,6 +371,7 @@ export struct HomeFeedCanvas {
   private pendingResizeAnchorIdx: number = 0;
   private pendingResizeDeltaInside: number = 0;
   private pendingViewportSync: boolean = false;
+  private pendingCoverAspectSync: boolean = false;
   private pendingDislikedPrune: boolean = false;
   private lastReportedScrolled: boolean = false;
   private lastScrollActiveFlag: boolean = false;
@@ -376,6 +380,7 @@ export struct HomeFeedCanvas {
   private cachedProbeWinW: number = -1;
   private cachedProbeFs: number = -1;
   private cachedProbeBoxStyle: string = '';
+  private cachedProbeCoverAspect: string = '';
   private cachedProbeRowStep: number = 195;
   private cachedProbeCardH: number = 184;
   private cachedProbeGapY: number = 11;
@@ -444,6 +449,14 @@ export struct HomeFeedCanvas {
       setShellTabScrolled('0:' + this.scrollKeyTab(), isSc);
       if (this.pendingViewportSync || this.feedWinWidthVp !== this.upstreamWinWidthVp || this.feedWidthVp !== this.upstreamFeedWidthVp) {
         this.syncViewportFromUpstream();
+      }
+      if (this.pendingCoverAspectSync) {
+        this.pendingCoverAspectSync = false;
+        this.cachedProbeLayout = '';
+        this.cachedProbeCoverAspect = '';
+        if (!this.morphActive && !this.isBangumiStyle()) {
+          this.syncViewportWindow(this.lastScrollY, true);
+        }
       }
       if (this.pendingDislikedPrune) {
         this.pendingDislikedPrune = false;
@@ -568,6 +581,14 @@ export struct HomeFeedCanvas {
     this.bridge.bindEnsureLoaded((triggerBloom: boolean) => {
       if (this.pendingViewportSync || this.feedWinWidthVp !== this.upstreamWinWidthVp || this.feedWidthVp !== this.upstreamFeedWidthVp) {
         this.syncViewportFromUpstream();
+      }
+      if (this.pendingCoverAspectSync) {
+        this.pendingCoverAspectSync = false;
+        this.cachedProbeLayout = '';
+        this.cachedProbeCoverAspect = '';
+        if (!this.morphActive && !this.isBangumiStyle()) {
+          this.syncViewportWindow(this.lastScrollY, true);
+        }
       }
       this.ensureLoaded(triggerBloom);
     });
@@ -919,6 +940,19 @@ export struct HomeFeedCanvas {
     }
   }
 
+  private onCoverAspectRatioChange(): void {
+    this.cachedProbeLayout = '';
+    this.cachedProbeCoverAspect = '';
+    if (!this.isActive) {
+      this.pendingCoverAspectSync = true;
+      return;
+    }
+    this.pendingCoverAspectSync = false;
+    if (!this.morphActive && !this.isBangumiStyle()) {
+      this.syncViewportWindow(this.lastScrollY, true);
+    }
+  }
+
   private bangumiItemWidthPercent(): string {
     const cols: number = resolveBangumiColumns(this.feedWinWidthVp);
     return (100 / cols).toFixed(4) + '%';
@@ -1001,7 +1035,8 @@ export struct HomeFeedCanvas {
         prevWinW,
         this.effectiveFontScale,
         this.dividerAfterIdx,
-        this.playerInfoBoxStyle
+        this.playerInfoBoxStyle,
+        this.homeCoverAspectRatio
       );
       const oldRect: CardRect = HomeLayoutCalc.rectOf(
         this.pendingResizeAnchorIdx,
@@ -1010,7 +1045,8 @@ export struct HomeFeedCanvas {
         prevWinW,
         this.effectiveFontScale,
         this.dividerAfterIdx,
-        this.playerInfoBoxStyle
+        this.playerInfoBoxStyle,
+        this.homeCoverAspectRatio
       );
       this.pendingResizeDeltaInside = gridVisibleY - oldRect.y;
       this.pendingResizeHasAnchor = true;
@@ -1038,7 +1074,8 @@ export struct HomeFeedCanvas {
         this.feedWinWidthVp,
         this.effectiveFontScale,
         this.dividerAfterIdx,
-        this.playerInfoBoxStyle
+        this.playerInfoBoxStyle,
+        this.homeCoverAspectRatio
       );
       const targetY: number = Math.max(0, newRect.y + deltaInsideCard + curHeroOff + 10);
       this.syncViewportWindow(targetY, true, this.layoutMode);
@@ -1064,7 +1101,8 @@ export struct HomeFeedCanvas {
       this.cachedProbeFeedW === feedWKey &&
       this.cachedProbeWinW === winWKey &&
       this.cachedProbeFs === fsKey &&
-      this.cachedProbeBoxStyle === this.playerInfoBoxStyle
+      this.cachedProbeBoxStyle === this.playerInfoBoxStyle &&
+      this.cachedProbeCoverAspect === this.homeCoverAspectRatio
     ) {
       return;
     }
@@ -1075,13 +1113,15 @@ export struct HomeFeedCanvas {
       this.feedWinWidthVp,
       this.effectiveFontScale,
       0,
-      this.playerInfoBoxStyle
+      this.playerInfoBoxStyle,
+      this.homeCoverAspectRatio
     );
     this.cachedProbeLayout = layout;
     this.cachedProbeFeedW = feedWKey;
     this.cachedProbeWinW = winWKey;
     this.cachedProbeFs = fsKey;
     this.cachedProbeBoxStyle = this.playerInfoBoxStyle;
+    this.cachedProbeCoverAspect = this.homeCoverAspectRatio;
     this.cachedProbeRowStep = Math.max(60, probe.h + probe.gapY);
     this.cachedProbeCardH = Math.max(40, probe.h);
     this.cachedProbeGapY = Math.max(0, probe.gapY);
@@ -1207,7 +1247,8 @@ export struct HomeFeedCanvas {
       this.feedWinWidthVp,
       this.effectiveFontScale,
       this.dividerAfterIdx,
-      this.playerInfoBoxStyle
+      this.playerInfoBoxStyle,
+      this.homeCoverAspectRatio
     );
     let targetScrollY: number = 0;
     if (scrollY > heroOff + 24 && gridCount > 0) {
@@ -1218,7 +1259,8 @@ export struct HomeFeedCanvas {
         this.feedWinWidthVp,
         this.effectiveFontScale,
         this.dividerAfterIdx,
-        this.playerInfoBoxStyle
+        this.playerInfoBoxStyle,
+        this.homeCoverAspectRatio
       );
       const nextPad: number = this.homeFeedBox(nextLayout).outerPadH;
       const nextFeedW: number = Math.max(240, this.feedWinWidthVp - nextPad * 2);
@@ -1229,7 +1271,8 @@ export struct HomeFeedCanvas {
         this.feedWinWidthVp,
         this.effectiveFontScale,
         this.dividerAfterIdx,
-        this.playerInfoBoxStyle
+        this.playerInfoBoxStyle,
+        this.homeCoverAspectRatio
       );
       const deltaInsideCard: number = gridVisibleY - oldRect.y;
       targetScrollY = Math.max(0, newRect.y + deltaInsideCard + heroOff + 10);
@@ -2746,7 +2789,8 @@ export struct HomeFeedCanvas {
         this.feedWidthVp,
         this.feedWinWidthVp,
         this.effectiveFontScale,
-        this.playerInfoBoxStyle
+        this.playerInfoBoxStyle,
+        this.homeCoverAspectRatio
       )
     })
     .width('100%')
@@ -3276,7 +3320,8 @@ export struct HomeFeedCanvas {
                   this.feedWinWidthVp,
                   this.effectiveFontScale,
                   this.dividerAfterIdx,
-                  this.playerInfoBoxStyle
+                  this.playerInfoBoxStyle,
+                  this.homeCoverAspectRatio
                 ))
                 .animation(this.morphActive ? Motion.baseElastic(0, this.animationSpeed) : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => {

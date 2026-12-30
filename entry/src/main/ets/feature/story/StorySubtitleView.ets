@@ -815,6 +815,7 @@ export struct StorySubtitleOverlay {
   @Prop actionRailHeightVp: number = 264;
   @Prop actionRailWidthVp: number = 58;
   @Prop actionRailLeftSide: boolean = false;
+  @Prop pureProgressBarReserveVp: number = 0;
   @Prop overlayOpacity: number = 1.0;
 
   @StorageLink('playbackRev') @Watch('onSettingsRev') playbackRev: number = 0;
@@ -848,7 +849,8 @@ export struct StorySubtitleOverlay {
       actionRailWidthVp: this.actionRailWidthVp,
       actionRailLeftSide: this.actionRailLeftSide,
       subtitleBottomOffset: this.cfg.subtitleBottomOffset,
-      subtitleBottomOffsetFs: this.cfg.subtitleBottomOffsetFs
+      subtitleBottomOffsetFs: this.cfg.subtitleBottomOffsetFs,
+      pureProgressBarReserveVp: this.pureProgressBarReserveVp
     });
   }
 

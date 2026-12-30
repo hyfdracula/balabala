@@ -983,6 +983,9 @@ export struct FloatingTitlePill {
   @Prop dotColor: string = '';
   @Prop trailingSymbol: Resource | undefined = undefined;
   @Prop maxWidthVp: number = 228;
+  @Prop hPadVp: number = 15;
+  @Prop titleFontSizeVp: number = 16;
+  @Prop pillHeightVp: number = 0;
   @Prop clickable: boolean = false;
   @Prop inMaterialScope: boolean = true;
   onTap: () => void = () => {};
@@ -999,18 +1002,45 @@ export struct FloatingTitlePill {
     return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn);
   }
 
+  private resolvedHPad(): number {
+    return Number.isFinite(this.hPadVp) && this.hPadVp >= 6 ? this.hPadVp : 15;
+  }
+
+  private resolvedTitleFontSize(): number {
+    const base: number = Number.isFinite(this.titleFontSizeVp) && this.titleFontSizeVp >= 12 ? this.titleFontSizeVp : 16;
+    return this.subtitle !== '' ? Math.min(14.5, base) : base;
+  }
+
+  private resolvedPillHeight(): number {
+    if (Number.isFinite(this.pillHeightVp) && this.pillHeightVp >= 32) {
+      return this.subtitle !== '' ? Math.max(40, this.pillHeightVp) : this.pillHeightVp;
+    }
+    return this.subtitle !== '' ? 42 : 40;
+  }
+
+  private resolvedTitleTextMaxW(): number {
+    const padDeduction: number = Math.max(16, this.resolvedHPad() * 2 - 2);
+    const trailDeduction: number = this.trailingSymbol !== undefined ? 12 : 0;
+    return Math.max(24, this.maxWidthVp - padDeduction - trailDeduction);
+  }
+
+  private resolvedSubTextMaxW(): number {
+    const padDeduction: number = Math.max(16, this.resolvedHPad() * 2 + 4);
+    return Math.max(24, this.maxWidthVp - padDeduction);
+  }
+
   build() {
     Row({ space: 6 }) {
       Column({ space: this.subtitle !== '' ? 1 : 0 }) {
         Row({ space: 4 }) {
           Text(this.title)
-            .fontSize(this.subtitle !== '' ? 14.5 : 16)
+            .fontSize(this.resolvedTitleFontSize())
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Bold)
             .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: this.maxWidthVp - (this.trailingSymbol !== undefined ? 40 : 28) })
+            .constraintSize({ maxWidth: this.resolvedTitleTextMaxW() })
 
           if (this.trailingSymbol !== undefined) {
             SymbolGlyph(this.trailingSymbol)
@@ -1037,15 +1067,15 @@ export struct FloatingTitlePill {
               .fontColor(Mat.floatingSubFg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: this.maxWidthVp - 34 })
+              .constraintSize({ maxWidth: this.resolvedSubTextMaxW() })
           }
           .alignItems(VerticalAlign.Center)
         }
       }
       .alignItems(HorizontalAlign.Start)
     }
-    .height(this.subtitle !== '' ? 42 : 40)
-    .padding({ left: 15, right: 15 })
+    .height(this.resolvedPillHeight())
+    .padding({ left: this.resolvedHPad(), right: this.resolvedHPad() })
     .constraintSize({ maxWidth: this.maxWidthVp })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.floatingBg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality))
@@ -1073,6 +1103,8 @@ export struct FloatingTextPill {
   @Prop leadingSymbol: Resource | undefined = undefined;
   @Prop accentText: boolean = true;
   @Prop inMaterialScope: boolean = true;
+  @Prop hPadVp: number = 14;
+  @Prop pillHeightVp: number = 40;
   onTap: () => void = () => {};
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -1086,6 +1118,14 @@ export struct FloatingTextPill {
 
   private isTopBarGlassOn(): boolean {
     return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn);
+  }
+
+  private resolvedHPad(): number {
+    return Number.isFinite(this.hPadVp) && this.hPadVp >= 6 ? this.hPadVp : 14;
+  }
+
+  private resolvedHeight(): number {
+    return Number.isFinite(this.pillHeightVp) && this.pillHeightVp >= 32 ? this.pillHeightVp : 40;
   }
 
   build() {
@@ -1107,8 +1147,8 @@ export struct FloatingTextPill {
           : Mat.floatingFg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
         .maxLines(1)
     }
-    .height(40)
-    .padding({ left: 14, right: 14 })
+    .height(this.resolvedHeight())
+    .padding({ left: this.resolvedHPad(), right: this.resolvedHPad() })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.floatingBg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality))
     .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength))

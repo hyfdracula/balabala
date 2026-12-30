@@ -238,6 +238,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop fullscreenStatusSide: string = 'top_right';
   @Prop playLoopMode: string = 'list';
   @Prop autoPlayNext: boolean = true;
+  @Prop portraitFsNoAutoNextRelated: boolean = false;
   @Prop pauseAutoNextOnComments: boolean = true;
   @Prop sleepRemainSec: number = 0;
   @Prop sleepModeMin: number = 0;
@@ -339,6 +340,7 @@ export struct PlayerMoreOptionsSheetView {
   onSetFullscreenStatusSide: (side: 'top_right' | 'top_left') => void = () => {};
   onSetLoopMode: (lm: string) => void = () => {};
   onToggleAutoPlayNext: (enabled: boolean) => void = () => {};
+  onTogglePortraitFsNoAutoNextRelated: (enabled: boolean) => void = () => {};
   onTogglePauseAutoNextOnComments: (enabled: boolean) => void = () => {};
   onSelectSleepPreset: (sm: number) => void = () => {};
   onToggleSleepCustomEditor: () => void = () => {};
@@ -2688,6 +2690,26 @@ export struct PlayerMoreOptionsSheetView {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             this.onToggleAutoPlayNext(!this.autoPlayNext);
+          })
+
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.rectangle_portrait_on_rectangle_portrait'))
+              .fontSize(12)
+              .fontColor([this.portraitFsNoAutoNextRelated ? Tokens.accentInk : Tokens.dim])
+            Text(this.portraitFsNoAutoNextRelated ? '竖屏全屏不播推荐：开' : '竖屏全屏不播推荐：关')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.portraitFsNoAutoNextRelated ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.portraitFsNoAutoNextRelated ? Tokens.accentInk : Tokens.fg)
+          }
+          .id('more_portrait_fs_no_auto_next_toggle')
+          .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+          .margin({ right: 8, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.portraitFsNoAutoNextRelated ? Tokens.accent : Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.onTogglePortraitFsNoAutoNextRelated(!this.portraitFsNoAutoNextRelated);
           })
 
           Row({ space: 5 }) {

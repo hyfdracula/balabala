@@ -88,6 +88,13 @@ import {
 } from '../player/PlayerInfoBoxStylePolicy';
 import { PlayerInfoBoxStyleSheet } from './PlayerInfoBoxStyleSheet';
 import {
+  HomeCoverAspectRatio,
+  homeCoverAspectShortLabel,
+  homeCoverAspectToastText,
+  normalizeHomeCoverAspectRatio
+} from '../home/HomeCoverAspectPolicy';
+import { HomeCoverAspectSheet } from './HomeCoverAspectSheet';
+import {
   HOME_TAB_RCMD,
   HomeTabId,
   homeTabLabel,
@@ -1962,6 +1969,15 @@ export struct SettingsAppearancePage {
           Toast.ok(playerInfoBoxStyleToastText(normalized));
         }
       })
+    } else if (this.activeSheet === 'coverAspect') {
+      HomeCoverAspectSheet({
+        selectedRatio: normalizeHomeCoverAspectRatio(this.cfg.homeCoverAspectRatio),
+        onSelect: (ratio: HomeCoverAspectRatio) => {
+          const normalized: HomeCoverAspectRatio = normalizeHomeCoverAspectRatio(ratio);
+          this.save((c: AppSettings) => { c.homeCoverAspectRatio = normalized; });
+          Toast.ok(homeCoverAspectToastText(normalized));
+        }
+      })
     } else if (this.activeSheet === 'homeSwipe') {
       OptionSheetContent({
         title: '首页横滑切频道防误触阈值',
@@ -2238,6 +2254,18 @@ export struct SettingsAppearancePage {
                   onTap: () => { this.openSheet('infoBoxStyle'); }
                 })
                   .id('settings_appearance_info_box_style_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.aspectratio'),
+                  title: '首页封面比例',
+                  subtitle: '默认自适应列数，支持固定 16:9 宽屏不裁切、16:10 经典或 4:3 官方高画幅',
+                  valueText: homeCoverAspectShortLabel(this.cfg.homeCoverAspectRatio),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_ui', 380),
+                  onTap: () => { this.openSheet('coverAspect'); }
+                })
+                  .id('settings_appearance_cover_aspect_ratio_row')
                 if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsLinkRow({

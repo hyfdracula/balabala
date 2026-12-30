@@ -49,7 +49,9 @@ export function storyResolveHeroEntryMatchKey(bvid: string, aid: number, roomId:
 /**
  * 竖屏 Story 画面纵向视觉上移量纯计算（StoryPage 布局与一镜到底落位共用单一真源）：
  * - 非满高画面上移至顶部返回栏与底部信息/弹幕/进度栏之间的视觉安全区中点；
- * - 严格不侵入 topInset 且不超过舞台高度 11%；fill / stretch / 纯净沉浸 / VR 模式下归零。
+ * - 开关纯净沉浸模式保持与常规态一致的画面纵向位置（不因进退纯净归零导致 34~48vp 上下跳动），
+ *   同时为纯净模式底部进度条自然留出画面下沿黑边空间；
+ * - 严格不侵入 topInset 且不超过舞台高度 11%；fill / stretch / VR 模式下归零。
  */
 export function storyComputeSlideShiftUp(
   stageH: number,
@@ -57,13 +59,12 @@ export function storyComputeSlideShiftUp(
   topInset: number,
   bottomInset: number,
   aspectMode: string,
-  pureImmersiveMode: boolean,
+  _pureImmersiveMode: boolean,
   vrActive: boolean
 ): number {
   if (
     aspectMode === 'fill' ||
     aspectMode === 'stretch' ||
-    pureImmersiveMode ||
     vrActive ||
     !Number.isFinite(stageH) ||
     stageH <= 100

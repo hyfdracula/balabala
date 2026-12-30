@@ -41,6 +41,14 @@ import {
 } from '../player/PlayerInfoBoxStylePolicy';
 import { PlayerInfoBoxStyleSheet } from './PlayerInfoBoxStyleSheet';
 import {
+  HomeCoverAspectRatio,
+  homeCoverAspectShortLabel,
+  homeCoverAspectToastText,
+  isCustomHomeCoverAspectRatio,
+  normalizeHomeCoverAspectRatio
+} from '../home/HomeCoverAspectPolicy';
+import { HomeCoverAspectSheet } from './HomeCoverAspectSheet';
+import {
   isDefaultSearchLandingOrder,
   summarizeSearchLandingOrder
 } from '../search/SearchLandingConfig';
@@ -91,6 +99,9 @@ export function summarizeHomeFeed(cfg: AppSettings): string {
   }
   if (isContinuousPlayerInfoBox(cfg.playerInfoBoxStyle)) {
     parts.push('官方接续');
+  }
+  if (isCustomHomeCoverAspectRatio(cfg.homeCoverAspectRatio)) {
+    parts.push('封面' + homeCoverAspectShortLabel(cfg.homeCoverAspectRatio));
   }
   if (!cfg.showCoverViewCount) {
     parts.push('隐藏播放量');
@@ -169,6 +180,7 @@ export struct SettingsHomeFeedPage {
   @State private rcmdSheetOpen: boolean = false;
   @State private refreshRowsSheetOpen: boolean = false;
   @State private infoBoxStyleSheetOpen: boolean = false;
+  @State private coverAspectSheetOpen: boolean = false;
   @State private homeTabsSheetOpen: boolean = false;
   @State private homeZonePinnedSheetOpen: boolean = false;
   @State private listenPlaylistOrderSheetOpen: boolean = false;
@@ -339,6 +351,18 @@ export struct SettingsHomeFeedPage {
   }
 
   @Builder
+  coverAspectSheet() {
+    HomeCoverAspectSheet({
+      selectedRatio: normalizeHomeCoverAspectRatio(this.cfg.homeCoverAspectRatio),
+      onSelect: (ratio: HomeCoverAspectRatio) => {
+        const normalized: HomeCoverAspectRatio = normalizeHomeCoverAspectRatio(ratio);
+        this.save((c: AppSettings) => { c.homeCoverAspectRatio = normalized; });
+        Toast.ok(homeCoverAspectToastText(normalized));
+      }
+    })
+  }
+
+  @Builder
   homeTabsSheet() {
     HomeTabsCustomSheet({
       bottomInset: this.bottomInset,
@@ -462,6 +486,18 @@ export struct SettingsHomeFeedPage {
                   onTap: () => { this.infoBoxStyleSheetOpen = true; }
                 })
                   .id('settings_home_info_box_style_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.aspectratio'),
+                  title: '首页封面比例',
+                  subtitle: '默认自适应列数，支持固定 16:9 宽屏不裁切、16:10 经典或 4:3 官方高画幅',
+                  valueText: homeCoverAspectShortLabel(this.cfg.homeCoverAspectRatio),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_rcmd', 40),
+                  onTap: () => { this.coverAspectSheetOpen = true; }
+                })
+                  .id('settings_home_cover_aspect_ratio_row')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.star_fill'),
@@ -995,6 +1031,13 @@ export struct SettingsHomeFeedPage {
           .height(0)
           .bindSheet($$this.infoBoxStyleSheetOpen, this.infoBoxStyleSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.infoBoxStyleSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.coverAspectSheetOpen, this.coverAspectSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.coverAspectSheetOpen = false;
           }))
 
         Row()

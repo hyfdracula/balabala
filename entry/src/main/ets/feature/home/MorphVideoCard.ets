@@ -46,6 +46,11 @@ import {
   resolveHomeFeedCardBoxLayout
 } from '../player/PlayerInfoBoxStylePolicy';
 import { VideoDetailPreview } from './VideoDetailPreviewHost';
+import {
+  HOME_COVER_ASPECT_DEFAULT,
+  resolveHomeListCoverTopOffset,
+  resolveHomeListCoverWidth
+} from './HomeCoverAspectPolicy';
 import { VideoNotInterestedReason, applyVideoNotInterested, isPortraitVideoCard, COVER_MEMORY_READY, markCoverDecodedReady, CardRect, HomeLayoutCalc } from './VideoCardLayoutHelper';
 
 /**
@@ -94,6 +99,7 @@ export struct MorphVideoCard {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+  @StorageLink(StorageKeys.HOME_COVER_ASPECT_RATIO) homeCoverAspectRatio: string = HOME_COVER_ASPECT_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
@@ -141,6 +147,7 @@ export struct MorphVideoCard {
   private cachedRectFs: number = -1;
   private cachedRectDivider: number = -1;
   private cachedRectBoxStyle: string = '';
+  private cachedRectCoverAspect: string = '';
   private cachedRect: CardRect | null = null;
   private cachedBoxStyle: string = '';
   private cachedBoxLayout: string = '';
@@ -669,7 +676,8 @@ export struct MorphVideoCard {
       this.cachedRectWinW === ww &&
       this.cachedRectFs === fs &&
       this.cachedRectDivider === this.dividerAfterIdx &&
-      this.cachedRectBoxStyle === this.playerInfoBoxStyle) {
+      this.cachedRectBoxStyle === this.playerInfoBoxStyle &&
+      this.cachedRectCoverAspect === this.homeCoverAspectRatio) {
       return this.cachedRect;
     }
     const rect: CardRect = HomeLayoutCalc.rectOf(
@@ -679,7 +687,8 @@ export struct MorphVideoCard {
       this.feedWinWidthVp,
       this.effectiveFontScale,
       this.dividerAfterIdx,
-      this.playerInfoBoxStyle
+      this.playerInfoBoxStyle,
+      this.homeCoverAspectRatio
     );
     this.cachedRectIdx = idx;
     this.cachedRectLayout = this.layoutMode;
@@ -688,12 +697,13 @@ export struct MorphVideoCard {
     this.cachedRectFs = fs;
     this.cachedRectDivider = this.dividerAfterIdx;
     this.cachedRectBoxStyle = this.playerInfoBoxStyle;
+    this.cachedRectCoverAspect = this.homeCoverAspectRatio;
     this.cachedRect = rect;
     return rect;
   }
 
   private listCoverW(): number {
-    return this.currentRect().w < 340 ? 124 : 148;
+    return resolveHomeListCoverWidth(this.currentRect().w);
   }
 
   private coverWidthVp(): number {
@@ -1301,10 +1311,12 @@ export struct MorphVideoCard {
         .opacity(this.heroCoverHidden ? 0 : 1)
         .position({
           x: this.layoutMode === 'list' ? this.homeCardBox().listPadH : 0,
-          y: this.layoutMode === 'list' ? this.homeCardBox().listPadV : 0
+          y: this.layoutMode === 'list'
+            ? (this.homeCardBox().listPadV + resolveHomeListCoverTopOffset(this.currentRect().infoH, this.currentRect().coverH))
+            : 0
         })
         .width(this.layoutMode === 'list' ? this.listCoverW() : this.currentRect().w)
-        .height(this.layoutMode === 'list' ? 92 : this.currentRect().coverH)
+        .height(this.currentRect().coverH)
         .borderRadius({
           topLeft: this.homeCardBox().coverTopRadius,
           topRight: this.homeCardBox().coverTopRadius,

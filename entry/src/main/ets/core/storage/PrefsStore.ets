@@ -297,6 +297,11 @@ import {
   normalizeHomeRefreshRows
 } from '../../common/HomeRefreshPolicy';
 import {
+  HOME_COVER_ASPECT_DEFAULT,
+  HomeCoverAspectRatio,
+  normalizeHomeCoverAspectRatio
+} from '../../feature/home/HomeCoverAspectPolicy';
+import {
   PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT,
   PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT,
   normalizeLongPressHideControls,
@@ -379,7 +384,8 @@ import {
 import {
   STORY_COMPLETE_MODE_DEFAULT,
   normalizeStoryCompleteMode,
-  storyNormalizeVideoKey
+  storyNormalizeVideoKey,
+  storyResolveModeForPortraitFsNoAutoNextToggle
 } from '../../feature/story/StoryFeedRules';
 import { STORY_SIDE_VERT_GESTURE_DEFAULT } from '../../feature/story/StoryGestureRules';
 import {
@@ -756,6 +762,7 @@ export interface AppSettings extends DockCustomSnapshot {
   keepOldRcmdOnRefresh: boolean; // 下拉刷新保留上次首页推荐
   homeRefreshRows: number; // 首页单次下拉刷新加载行数：0 保持默认每次 20 条 | 2..10 按当前列数换算
   homeRefreshDivider: boolean; // 保留旧推荐时在新旧内容之间显示「刚刚看到这里，点击刷新」隔断（默认关闭）
+  homeCoverAspectRatio: HomeCoverAspectRatio; // 首页视频封面比例：'default'（默认自适应列数）| '16:9' | '16:10' | '4:3'
   tapCurrentTabRefresh: boolean; // 重复点击当前底栏回顶并刷新
   darkCoverDim: boolean; // 深色模式封面压暗护眼
   topBarMaskStyle: TopBarMaskStyle; // 顶部栏遮罩样式（none / gradient / solid_safe / dense_fog / compact_glass / feathered / sticky_frosted）
@@ -853,6 +860,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerNonFsFillAdaptive: boolean; // 非全屏填充模式自适应视窗且仅对横屏内容生效（竖屏/方形非全屏防裁切不拉伸，默认开启）
   playerLandscapeFsFillKeepFit: boolean; // 横屏/方形视频设为填充时，进入全屏默认保持原比例不裁切（仍可在全屏工具箱手动切填充，默认开启）
   autoPlayNext: boolean;
+  portraitFsNoAutoNextRelated: boolean; // 竖屏全屏（含 Story 竖屏连刷与播放页竖屏全屏）播完后不自动播放其他推荐视频（默认关闭保持原有连播习惯）
   pauseAutoNextOnComments: boolean; // 在播放页 / Story 阅读或操作评论区时暂缓播完自动连播（默认开启）
   notInterestedAutoNext: boolean; // 在播放页 / Story / 直播间标记「不感兴趣」后立即切换下一条（直播间立即退出），默认开启
   autoPip: boolean;
@@ -1219,6 +1227,7 @@ export function defaultAppSettings(): AppSettings {
     keepOldRcmdOnRefresh: true,
     homeRefreshRows: HOME_REFRESH_ROWS_DEFAULT,
     homeRefreshDivider: true,
+    homeCoverAspectRatio: HOME_COVER_ASPECT_DEFAULT,
     tapCurrentTabRefresh: true,
     darkCoverDim: true,
     topBarMaskStyle: TOP_BAR_MASK_DEFAULT,
@@ -1315,6 +1324,7 @@ export function defaultAppSettings(): AppSettings {
     playerNonFsFillAdaptive: true,
     playerLandscapeFsFillKeepFit: true,
     autoPlayNext: false,
+    portraitFsNoAutoNextRelated: false,
     pauseAutoNextOnComments: true,
     notInterestedAutoNext: true,
     autoPip: false,
@@ -2192,6 +2202,7 @@ export class PrefsStore {
         out.keepOldRcmdOnRefresh = mergeBool('keepOldRcmdOnRefresh', def.keepOldRcmdOnRefresh);
         out.homeRefreshRows = normalizeHomeRefreshRows(mergeNum('homeRefreshRows', def.homeRefreshRows));
         out.homeRefreshDivider = mergeBool('homeRefreshDivider', def.homeRefreshDivider);
+        out.homeCoverAspectRatio = normalizeHomeCoverAspectRatio(mergeStr('homeCoverAspectRatio', def.homeCoverAspectRatio));
         out.tapCurrentTabRefresh = mergeBool('tapCurrentTabRefresh', def.tapCurrentTabRefresh);
         out.darkCoverDim = mergeBool('darkCoverDim', def.darkCoverDim);
         out.topBarGlassMask = mergeBool('topBarGlassMask', def.topBarGlassMask);
@@ -2356,6 +2367,7 @@ export class PrefsStore {
         out.playerNonFsFillAdaptive = mergeBool('playerNonFsFillAdaptive', def.playerNonFsFillAdaptive);
         out.playerLandscapeFsFillKeepFit = mergeBool('playerLandscapeFsFillKeepFit', def.playerLandscapeFsFillKeepFit);
         out.autoPlayNext = mergeBool('autoPlayNext', def.autoPlayNext);
+        out.portraitFsNoAutoNextRelated = mergeBool('portraitFsNoAutoNextRelated', def.portraitFsNoAutoNextRelated);
         out.pauseAutoNextOnComments = mergeBool('pauseAutoNextOnComments', def.pauseAutoNextOnComments);
         out.notInterestedAutoNext = mergeBool('notInterestedAutoNext', def.notInterestedAutoNext);
         out.autoPip = mergeBool('autoPip', def.autoPip);
@@ -3334,6 +3346,7 @@ export class PrefsStore {
     if (!next.keepOldRcmdOnRefresh && next.homeRefreshDivider) {
       next.homeRefreshDivider = false;
     }
+    next.homeCoverAspectRatio = normalizeHomeCoverAspectRatio(next.homeCoverAspectRatio);
     const saveCacheQn: number = Number.isFinite(next.defaultCacheQuality) ? Math.floor(next.defaultCacheQuality) : 0;
     next.defaultCacheQuality = (saveCacheQn === 127 || saveCacheQn === 126 || saveCacheQn === 125 ||
       saveCacheQn === 120 || saveCacheQn === 116 || saveCacheQn === 112 || saveCacheQn === 80 ||
@@ -3571,6 +3584,20 @@ export class PrefsStore {
       return;
     }
     s.autoPlayNext = safe;
+    PrefsStore.saveSettings(s);
+  }
+
+  static setPortraitFsNoAutoNextRelated(enabled: boolean): void {
+    const safe: boolean = enabled === true;
+    const s: AppSettings = PrefsStore.settings();
+    const nextStoryMode: string = storyResolveModeForPortraitFsNoAutoNextToggle(s.storyCompleteMode, safe);
+    if (s.portraitFsNoAutoNextRelated === safe && s.storyCompleteMode === nextStoryMode) {
+      AppStorage.setOrCreate(StorageKeys.PORTRAIT_FS_NO_AUTO_NEXT_RELATED, safe);
+      AppStorage.setOrCreate(StorageKeys.STORY_COMPLETE_MODE, nextStoryMode);
+      return;
+    }
+    s.portraitFsNoAutoNextRelated = safe;
+    s.storyCompleteMode = nextStoryMode;
     PrefsStore.saveSettings(s);
   }
 
@@ -3873,6 +3900,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.STORY_SUBTITLE_ON, cfg.storySubtitleOn);
     AppStorage.setOrCreate(StorageKeys.STORY_COMPLETE_MODE, normalizeStoryCompleteMode(cfg.storyCompleteMode));
     AppStorage.setOrCreate(StorageKeys.AUTO_PLAY_NEXT, cfg.autoPlayNext);
+    AppStorage.setOrCreate(StorageKeys.PORTRAIT_FS_NO_AUTO_NEXT_RELATED, cfg.portraitFsNoAutoNextRelated);
     AppStorage.setOrCreate(StorageKeys.PAUSE_AUTO_NEXT_ON_COMMENTS, cfg.pauseAutoNextOnComments);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('searchResultImmersive', cfg.searchResultImmersive);
@@ -3904,6 +3932,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO, cfg.inAppPipShowTimeInfo);
     AppStorage.setOrCreate(StorageKeys.HOME_REFRESH_ROWS, normalizeHomeRefreshRows(cfg.homeRefreshRows));
     AppStorage.setOrCreate(StorageKeys.HOME_REFRESH_DIVIDER, cfg.keepOldRcmdOnRefresh && cfg.homeRefreshDivider);
+    AppStorage.setOrCreate(StorageKeys.HOME_COVER_ASPECT_RATIO, normalizeHomeCoverAspectRatio(cfg.homeCoverAspectRatio));
     const resolvedSpeedHint: string =
       (cfg.speedLockHintMode === 'pill_keep' || cfg.speedLockHintMode === 'pill_auto_hide' || cfg.speedLockHintMode === 'toast_only')
         ? cfg.speedLockHintMode

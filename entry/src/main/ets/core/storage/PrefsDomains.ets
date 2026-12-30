@@ -226,6 +226,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'playerNonFsFillAdaptive',
   'playerLandscapeFsFillKeepFit',
   'autoPlayNext',
+  'portraitFsNoAutoNextRelated',
   'pauseAutoNextOnComments',
   'notInterestedAutoNext',
   'autoPip',

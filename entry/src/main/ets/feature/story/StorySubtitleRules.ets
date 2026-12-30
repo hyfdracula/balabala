@@ -35,6 +35,7 @@ export interface StorySubtitlePlacementInput {
   actionRailLeftSide: boolean;
   subtitleBottomOffset: number;
   subtitleBottomOffsetFs: number;
+  pureProgressBarReserveVp?: number;
 }
 
 export interface StorySubtitlePlacement {
@@ -87,9 +88,14 @@ export function storyComputeSubtitlePlacement(input: StorySubtitlePlacementInput
 
   if (input.pureImmersiveMode) {
     const hasLetterboxBottom: boolean = !fullHeightMode && renderH > 60 && videoBottomGap > 2;
+    const pureBarFloor: number = (input.pureProgressBarReserveVp !== undefined &&
+      Number.isFinite(input.pureProgressBarReserveVp) && input.pureProgressBarReserveVp > 0)
+      ? Math.round(input.pureProgressBarReserveVp + 8)
+      : 0;
+    const baseFloor: number = Math.max(Math.round(bottomInset + 16), pureBarFloor);
     const immFloor: number = hasLetterboxBottom
-      ? Math.max(bottomInset + 16, Math.round(videoBottomGap + 6))
-      : Math.round(bottomInset + 16);
+      ? Math.max(baseFloor, Math.round(videoBottomGap + 6))
+      : baseFloor;
     const refH: number = hasLetterboxBottom ? renderH : stageH;
     const base: number = hasLetterboxBottom ? videoBottomGap : 0;
     const rawBottom: number = Math.round(base + refH * pct / 100);

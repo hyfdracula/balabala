@@ -573,6 +573,7 @@ export struct StorySponsorPillOverlay {
   @Prop actionRailWidthVp: number = 58;
   @Prop actionRailLeftSide: boolean = false;
   @Prop landscapeFsBtnTopY: number = -1;
+  @Prop pureProgressBarReserveVp: number = 0;
   @Prop overlayOpacity: number = 1.0;
   @Prop suppressed: boolean = false;
 
@@ -597,7 +598,8 @@ export struct StorySponsorPillOverlay {
       vrActive: this.vrActive,
       actionRailWidthVp: this.actionRailWidthVp,
       actionRailLeftSide: this.actionRailLeftSide,
-      landscapeFsBtnTopY: this.landscapeFsBtnTopY
+      landscapeFsBtnTopY: this.landscapeFsBtnTopY,
+      pureProgressBarReserveVp: this.pureProgressBarReserveVp
     });
   }
 

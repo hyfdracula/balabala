@@ -40,6 +40,7 @@ import { extractDisplayColorSpaceLabels } from '../core/player/VideoColorRules';
 import {
   SafeTopInsetResult,
   SystemBarVisibilityState,
+  resolveRestoredTopInsetVp,
   resolveSafeTopInsets,
   resolveSystemBarVisibility
 } from '../feature/player/PlayerStatusBarPolicy';
@@ -1461,15 +1462,26 @@ export class SafeArea {
     const prevTop: number | undefined = AppStorage.get<number>('topInset');
     const prevSysBar: number | undefined = AppStorage.get<number>('sysStatusBarVp');
     const statusHiddenNow: boolean = SafeArea.shouldHideStatusBar();
+    const isMultiWin: boolean = SafeArea.isMultiWindowMode(win);
+    const sysTopVp: number = SafeArea.toVp(win, sysTop);
+    const cutTopVp: number = SafeArea.toVp(win, cutTop);
     const topRes: SafeTopInsetResult = resolveSafeTopInsets({
       statusBarHidden: statusHiddenNow,
-      sysTopVp: SafeArea.toVp(win, sysTop),
-      cutoutTopVp: SafeArea.toVp(win, cutTop),
+      sysTopVp: sysTopVp,
+      cutoutTopVp: cutTopVp,
       prevTopInset: prevTop,
-      prevSysStatusBarVp: prevSysBar
+      prevSysStatusBarVp: prevSysBar,
+      isMultiWindow: isMultiWin
     });
     SafeArea.lastRefreshHadValidSysTop = topRes.hasValidSysTop;
-    const topVp: number = topRes.topInsetVp;
+    const topVp: number = resolveRestoredTopInsetVp(
+      statusHiddenNow,
+      sysTop,
+      cutTop,
+      Math.max(sysTopVp, cutTopVp),
+      topRes.topInsetVp,
+      isMultiWin
+    );
     const sysBarVp: number = topRes.sysStatusBarVp;
 
     const sysBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);

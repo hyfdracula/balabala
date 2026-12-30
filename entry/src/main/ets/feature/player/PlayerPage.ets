@@ -932,6 +932,7 @@ import {
   resolveAutoNextCountdownTick,
   resolveListBoundaryStopToast,
   resolveManualPartOrSeasonStep,
+  resolvePlayerAllowRelatedAutoNext,
   resolvePlayerAutoNextCandidate,
   resolvePlayerCompleteAutoNext,
   shouldCancelAutoNextCountdownOnTabSwitch,
@@ -2707,6 +2708,7 @@ export struct PlayerPage {
         }
         const inBgOrPipComp: boolean = !this.pageActive || this.appBackgrounded || AvPlayerController.isAppInBackground() ||
           this.enteringPip || this.isSystemPipInFlight();
+        const wasPortraitFsOnComplete: boolean = this.isFullscreen && this.isPortraitFullscreen();
         if (!inBgOrPipComp && resolvePlayerCompleteExitFullscreenAction({
           isFullscreen: this.isFullscreen, exitFullscreenOnComplete: cfgComp.exitFullscreenOnComplete,
           inBackgroundOrPip: false, willAutoAdvance: false
@@ -2715,11 +2717,18 @@ export struct PlayerPage {
         }
         let didAutoAdvance: boolean = false;
         let advancedViaEpisode: boolean = false;
-        const nextCand: PlayerAutoNextCandidate | null = this.resolveAutoNextCandidate(this.playLoopMode, cfgComp.autoPlayNext);
+        const allowRelatedOnComplete: boolean = resolvePlayerAllowRelatedAutoNext(
+          cfgComp.autoPlayNext,
+          wasPortraitFsOnComplete,
+          cfgComp.portraitFsNoAutoNextRelated
+        );
+        const nextCand: PlayerAutoNextCandidate | null = this.resolveAutoNextCandidate(this.playLoopMode, allowRelatedOnComplete);
         const autoDec: PlayerCompleteAutoNextDecision = resolvePlayerCompleteAutoNext({
           playLoopMode: this.playLoopMode,
           autoPlayNext: cfgComp.autoPlayNext,
           pauseAutoNextOnComments: cfgComp.pauseAutoNextOnComments,
+          isPortraitFullscreen: wasPortraitFsOnComplete,
+          portraitFsNoAutoNextRelated: cfgComp.portraitFsNoAutoNextRelated,
           inBackgroundOrPip: inBgOrPipComp,
           isReadingComments: this.isActivelyReadingCommentsNow(),
           hasCandidate: nextCand !== null,
@@ -11775,6 +11784,8 @@ export struct PlayerPage {
       pageActive: this.pageActive, pageDisposed: this.pageDisposed, appBackgrounded: this.appBackgrounded,
       isPlaying: this.isPlaying, bannerMode: cur.mode, playLoopMode: this.playLoopMode, targetKind: cand.kind,
       autoPlayNext: cfg.autoPlayNext, pauseAutoNextOnComments: cfg.pauseAutoNextOnComments,
+      isPortraitFullscreen: this.isFullscreen && this.isPortraitFullscreen(),
+      portraitFsNoAutoNextRelated: cfg.portraitFsNoAutoNextRelated,
       isReadingComments: this.isActivelyReadingCommentsNow(),
       hasBlockingOverlay: this.hasAnySheetOpen() || this.bigImg !== '', remainSec: cur.remainSec
     });
@@ -23843,6 +23854,7 @@ export struct PlayerPage {
       fullscreenStatusSide: resolveFsStatusQuickSide(this.playerLayout()),
       playLoopMode: this.playLoopMode,
       autoPlayNext: this.playbackRev >= 0 ? PrefsStore.settings().autoPlayNext : true,
+      portraitFsNoAutoNextRelated: this.playbackRev >= 0 ? PrefsStore.settings().portraitFsNoAutoNextRelated : false,
       pauseAutoNextOnComments: this.playbackRev >= 0 ? PrefsStore.settings().pauseAutoNextOnComments : true,
       sleepRemainSec: this.sleepRemainSec,
       sleepModeMin: this.sleepModeMin,
@@ -24137,6 +24149,15 @@ export struct PlayerPage {
           this.clearAutoNextBanner();
         }
         Toast.playerInfo(enabled ? '已开启播完自动连播推荐' : '已关闭播完自动连播推荐');
+      },
+      onTogglePortraitFsNoAutoNextRelated: (enabled: boolean) => {
+        Haptics.toggle(enabled);
+        PrefsStore.setPortraitFsNoAutoNextRelated(enabled);
+        if (enabled && this.isFullscreen && this.isPortraitFullscreen() &&
+          this.autoNextBanner !== null && this.autoNextBanner.targetKind === 'related') {
+          this.clearAutoNextBanner();
+        }
+        Toast.playerInfo(enabled ? '已开启：竖屏全屏播完不自动连播推荐' : '已关闭：竖屏全屏播完恢复默认连播设置');
       },
       onTogglePauseAutoNextOnComments: (enabled: boolean) => {
         Haptics.toggle(enabled);

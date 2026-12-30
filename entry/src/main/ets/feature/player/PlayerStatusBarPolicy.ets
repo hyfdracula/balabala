@@ -23,6 +23,7 @@ export interface SafeTopInsetInput {
   cutoutTopVp: number;
   prevTopInset?: number;
   prevSysStatusBarVp?: number;
+  isMultiWindow?: boolean;
 }
 
 export interface SafeTopInsetResult {
@@ -64,6 +65,35 @@ export function resolveSystemBarVisibility(
     hideNavigationIndicator: hideNavigationIndicator,
     anyBarHidden: hideStatusBar || hideNavigationIndicator
   };
+}
+
+/**
+ * 解析窗口系统栏恢复瞬间的顶部安全区高度（vp）：
+ * - 当顶部状态栏仍处于隐藏态或原始读数无效时沿用 `safePrevTopVp`；
+ * - 退出全屏/纯净沉浸/播放页隐藏状态栏瞬间，系统 `TYPE_SYSTEM` 状态栏避让高度可能短暂仍为 0，
+ *   而挖孔 `TYPE_CUTOUT` 上沿高度（如 36vp）低于真实状态栏高度（如 44~48vp）；
+ *   非多窗下若 `sysTopPx <= 0 && cutTopPx > 0`，保留 `Math.max(safePrevTopVp, clampedRaw)`，
+ *   彻底消除退纯净/恢复状态栏瞬间 `topInset` 先缩后弹导致的顶栏与画面上下抖动。
+ */
+export function resolveRestoredTopInsetVp(
+  statusHiddenNow: boolean,
+  sysTopPx: number,
+  cutTopPx: number,
+  rawTopVp: number,
+  safePrevTopVp: number,
+  isMultiWindow: boolean
+): number {
+  const safePrev: number = Number.isFinite(safePrevTopVp) && safePrevTopVp >= 20 && safePrevTopVp <= 76
+    ? Math.ceil(safePrevTopVp)
+    : 40;
+  if (statusHiddenNow || !Number.isFinite(rawTopVp) || rawTopVp <= 0) {
+    return safePrev;
+  }
+  const clampedRaw: number = Math.min(76, Math.max(20, Math.ceil(rawTopVp)));
+  if (!isMultiWindow && (!Number.isFinite(sysTopPx) || sysTopPx <= 0) && Number.isFinite(cutTopPx) && cutTopPx > 0) {
+    return Math.max(safePrev, clampedRaw);
+  }
+  return clampedRaw;
 }
 
 /**
@@ -116,9 +146,14 @@ export function resolveSafeTopInsets(input: SafeTopInsetInput): SafeTopInsetResu
     };
   }
 
-  const guardedTop: number = safeCutTop > safePrevTop
-    ? Math.min(76, Math.max(20, safeCutTop))
-    : safePrevTop;
+  const guardedTop: number = resolveRestoredTopInsetVp(
+    false,
+    safeSysTop,
+    safeCutTop,
+    Math.max(safeSysTop, safeCutTop),
+    safePrevTop,
+    input.isMultiWindow === true
+  );
   return {
     topInsetVp: guardedTop,
     sysStatusBarVp: safePrevSysBar,

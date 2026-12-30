@@ -111,19 +111,23 @@ export function storyShouldBlockBottomDanmaku(
 
 /**
  * 计算 Story 弹幕层底部安全避让距离（vp）：
- * - 纯净沉浸模式下贴合底部手势条安全区；若同时启用了 CC / AI 字幕与「底部弹幕自动避让字幕」，
- *   自动为字幕留出安全高度，杜绝底部弹幕与字幕叠字。
+ * - 纯净沉浸模式下贴合底部手势条安全区；若同时保留了纯净模式底部进度条，额外抬升至进度条上方防遮挡；
+ * - 若同时启用了 CC / AI 字幕与「底部弹幕自动避让字幕」，自动为字幕留出安全高度，杜绝底部弹幕与字幕叠字。
  */
 export function storyComputeDanmakuBottomAvoidVp(
   pureImmersiveMode: boolean,
   bottomInset: number,
   subtitleTrackActive: boolean,
-  bottomAvoidSub: boolean
+  bottomAvoidSub: boolean,
+  pureProgressBarReserveVp: number = 0
 ): number {
   const safeBottom: number = Number.isFinite(bottomInset) && bottomInset > 0 ? bottomInset : 0;
   if (!pureImmersiveMode) {
     return 10;
   }
   const subPad: number = (subtitleTrackActive && bottomAvoidSub) ? 64 : 16;
-  return Math.max(10, Math.min(140, Math.round(safeBottom + subPad)));
+  const barFloor: number = (Number.isFinite(pureProgressBarReserveVp) && pureProgressBarReserveVp > 0)
+    ? (pureProgressBarReserveVp + 6)
+    : 0;
+  return Math.max(10, Math.min(140, Math.round(Math.max(safeBottom + subPad, barFloor))));
 }

@@ -209,7 +209,6 @@ import {
   StorySingleTapTimerAction,
   StoryStageTapAction,
   normalizeStoryTapMode,
-  storyPureModeEnterToast,
   storyResolveSingleTapTimerAction,
   storyResolveStageTapAction,
   storyShouldShowCenterPlayOrb,
@@ -218,6 +217,13 @@ import {
   storyShouldSuppressSpeedLockedPill,
   storyTapDoubleWindowMs
 } from './StoryTapModePolicy';
+import {
+  storyComputePureProgressReserveVp,
+  storyComputeTimeSyncMinGapMs,
+  storyResolvePureModeToggleToast,
+  storyShouldShowPureProgressBar
+} from './StoryPureModeRules';
+import { StoryPureProgressBar } from './StoryPureProgressBar';
 import { StoryMediaControlController, StoryMediaQuickModel } from './StoryMediaControlController';
 import { PlayerVolumePanelHost, PlayerVolumePanelModel } from '../player/PlayerVolumePanelHost';
 import {
@@ -409,6 +415,10 @@ export struct StoryPage {
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
+  @StorageLink('hiddenBottomProgress') hiddenBottomProgress: boolean = PrefsStore.settings().hiddenBottomProgress;
+  @StorageLink('portraitFsProgressPos') portraitFsProgressPos: string = PrefsStore.settings().portraitFsProgressPos;
+  @StorageLink('screenCornerBL') screenCornerBL: number = 0;
+  @StorageLink('screenCornerBR') screenCornerBR: number = 0;
   @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = PrefsStore.settings().storyTwoFingerImmersive;
   @StorageLink('storyHideImmersiveBtn') storyHideImmersiveBtn: boolean = PrefsStore.settings().storyHideImmersiveBtn;
   @StorageLink(StorageKeys.STORY_TAP_MODE) storyTapMode: string = PrefsStore.settings().storyTapMode;
@@ -1337,7 +1347,8 @@ export struct StoryPage {
     const effComplete: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(
       cfg.storyCompleteMode,
       cfg.playLoopMode,
-      cfg.autoPlayNext
+      cfg.autoPlayNext,
+      cfg.portraitFsNoAutoNextRelated
     );
     if (effComplete !== 'next') {
       this.pendingAutoAdvanceOnAppend = false;
@@ -2235,7 +2246,11 @@ export struct StoryPage {
           }
           if (!this.isSeeking && !this.isPanSeeking) {
             const nowTs: number = Date.now();
-            const minGapMs: number = this.pureImmersiveMode ? 500 : (this.gestureHud.longPressBoosting ? 500 : 0);
+            const minGapMs: number = storyComputeTimeSyncMinGapMs(
+              this.pureImmersiveMode,
+              this.isPureProgressBarVisibleNow(),
+              this.gestureHud.longPressBoosting
+            );
             if (minGapMs <= 0 || (nowTs - this.lastUiTimeSyncTs) >= minGapMs) {
               this.lastUiTimeSyncTs = nowTs;
               this.currentMs = ms;
@@ -2293,7 +2308,8 @@ export struct StoryPage {
         const effWithoutComments: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(
           cfg.storyCompleteMode,
           cfg.playLoopMode,
-          cfg.autoPlayNext
+          cfg.autoPlayNext,
+          cfg.portraitFsNoAutoNextRelated
         );
         const action: StoryOnCompletedDecision = storyDecideOnCompleted(
           this.currentIndex,
@@ -2301,7 +2317,8 @@ export struct StoryPage {
           cfg.storyCompleteMode,
           cfg.playLoopMode,
           cfg.autoPlayNext,
-          commentReadingBlocked
+          commentReadingBlocked,
+          cfg.portraitFsNoAutoNextRelated
         );
         if (action === 'pause') {
           this.pendingAutoAdvanceOnAppend = false;
@@ -3059,6 +3076,55 @@ export struct StoryPage {
    * - 严格限制上移后画面顶部不侵入状态栏安全区（topInset），并受舞台高度 11% 上限约束，兼顾平板、折叠屏与分屏小窗；
    * - 双指捏合切入全屏铺满模式（storyFillMode）或视频本身已占满舞台高度时自动归零，零裁切零拉伸。
    */
+  private isPureProgressBarVisibleNow(): boolean {
+    return storyShouldShowPureProgressBar({
+      isCurrentSlide: true,
+      pureImmersiveMode: this.pureImmersiveMode,
+      screenLocked: this.screenLocked,
+      hidePlayerProgressBar: this.hidePlayerProgressBar,
+      hiddenBottomProgress: this.hiddenBottomProgress,
+      heroPopFrozen: this.heroPopFrozen,
+      durationMs: this.durationMs
+    });
+  }
+
+  private currentPureProgressReserveVp(): number {
+    return storyComputePureProgressReserveVp(this.isPureProgressBarVisibleNow(), {
+      stageW: this.stageW,
+      stageH: this.stageH,
+      bottomInset: this.bottomInset,
+      screenCornerBL: this.screenCornerBL,
+      screenCornerBR: this.screenCornerBR,
+      isMultiWindow: SafeArea.isCurrentMultiWindow(),
+      portraitFsProgressPos: this.portraitFsProgressPos,
+      compactViewport: this.isCompactStoryViewport(),
+      ultraShortViewport: this.isUltraShortStoryViewport()
+    });
+  }
+
+  private handleStoryProgressSliderChange(val: number, mode: SliderChangeMode): void {
+    if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+      if (mode === SliderChangeMode.Begin || !this.isSeeking) {
+        this.seekHaptics.begin(val, this.durationMs, this.durationMs);
+      } else {
+        const seekCfg: AppSettings = PrefsStore.settings();
+        if (this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
+          Haptics.tick();
+        }
+      }
+      this.isSeeking = true;
+      this.seekPreviewMs = val;
+    } else {
+      const wasSeeking: boolean = this.isSeeking;
+      this.isSeeking = false;
+      this.seekHaptics.reset();
+      if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasSeeking)) {
+        return;
+      }
+      this.seekActiveStoryWithSponsorCheck(val, true);
+    }
+  }
+
   private setPureImmersiveMode(on: boolean, fromGesture: boolean = false): void {
     this.clearSingleTapTimer();
     if (this.pureImmersiveMode === on) {
@@ -3070,6 +3136,11 @@ export struct StoryPage {
       Haptics.tick();
     }
     this.pureImmersiveMode = on;
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    if (active !== null && !this.isSeeking && !this.isPanSeeking && active.currentMs >= 0 && active.currentMs !== this.currentMs) {
+      this.lastUiTimeSyncTs = Date.now();
+      this.currentMs = active.currentMs;
+    }
     if (on) {
       this.closeStoryCommentSheet();
       this.favSheetOpen = false;
@@ -3080,10 +3151,12 @@ export struct StoryPage {
       this.moreSheetOpen = false;
       this.subtitleSheetOpen = false;
       SafeArea.enterImmersiveBars(this.immersiveBarToken);
-      Toast.playerInfo(storyPureModeEnterToast(this.storyTapMode, this.storyTwoFingerImmersive));
     } else {
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-      Toast.playerInfo('已退出纯净沉浸模式');
+    }
+    const toastMsg: string = storyResolvePureModeToggleToast(on, this.storyTapMode, this.storyTwoFingerImmersive);
+    if (toastMsg !== '') {
+      Toast.playerInfo(toastMsg);
     }
   }
 
@@ -8415,7 +8488,8 @@ export struct StoryPage {
                       this.pureImmersiveMode,
                       this.bottomInset,
                       this.subModel.subtitleOn && this.subModel.activeSubIdx >= 0 && this.subModel.tracks.length > 0,
-                      this.dmPrefs.bottomAvoidSub
+                      this.dmPrefs.bottomAvoidSub,
+                      this.currentPureProgressReserveVp()
                     ),
                     densityMode: this.dmPrefs.density,
                     minWeight: this.dmPrefs.minWeight,
@@ -8469,6 +8543,7 @@ export struct StoryPage {
                     actionRailHeightVp: this.storyRailEstimatedHeight(),
                     actionRailWidthVp: this.storyOrbSize() + 18,
                     actionRailLeftSide: SmartGrip.isLeft(this.smartGripOn, this.smartGripSide),
+                    pureProgressBarReserveVp: this.currentPureProgressReserveVp(),
                     overlayOpacity: this.commentChromeOpacity
                   })
                 }
@@ -9291,26 +9366,7 @@ export struct StoryPage {
                           .selectedColor(Tokens.accent)
                           .blockColor('#FFFFFF')
                           .onChange((val: number, mode: SliderChangeMode) => {
-                            if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
-                              if (mode === SliderChangeMode.Begin || !this.isSeeking) {
-                                this.seekHaptics.begin(val, this.durationMs, this.durationMs);
-                              } else {
-                                const seekCfg: AppSettings = PrefsStore.settings();
-                                if (this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
-                                  Haptics.tick();
-                                }
-                              }
-                              this.isSeeking = true;
-                              this.seekPreviewMs = val;
-                            } else {
-                              const wasSeeking: boolean = this.isSeeking;
-                              this.isSeeking = false;
-                              this.seekHaptics.reset();
-                              if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasSeeking)) {
-                                return;
-                              }
-                              this.seekActiveStoryWithSponsorCheck(val, true);
-                            }
+                            this.handleStoryProgressSliderChange(val, mode);
                           })
                         StorySponsorTrackOverlay({
                           sponsorModel: this.sponsorModel,
@@ -9385,6 +9441,39 @@ export struct StoryPage {
                 )
                 .opacity(this.commentChromeOpacity)
                 .hitTestBehavior(HitTestMode.Default)
+                }
+
+                // 纯净沉浸态底部极简可拖动进度条（参考 B 站原生竖屏模式，受「播放进度条显示」与防误触锁屏控制）
+                if (storyShouldShowPureProgressBar({
+                  isCurrentSlide: idx === this.currentIndex,
+                  pureImmersiveMode: this.pureImmersiveMode,
+                  screenLocked: this.screenLocked,
+                  hidePlayerProgressBar: this.hidePlayerProgressBar,
+                  hiddenBottomProgress: this.hiddenBottomProgress,
+                  heroPopFrozen: this.heroPopFrozen,
+                  durationMs: this.durationMs
+                })) {
+                  StoryPureProgressBar({
+                    currentMs: (this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs,
+                    durationMs: this.durationMs,
+                    isSeeking: this.isSeeking || this.isPanSeeking,
+                    sponsorModel: this.sponsorModel,
+                    stageW: this.stageW,
+                    stageH: this.stageH,
+                    bottomInset: this.bottomInset,
+                    screenCornerBL: this.screenCornerBL,
+                    screenCornerBR: this.screenCornerBR,
+                    portraitFsProgressPos: this.portraitFsProgressPos,
+                    compactViewport: this.isCompactStoryViewport(),
+                    ultraShortViewport: this.isUltraShortStoryViewport(),
+                    overlayOpacity: this.commentChromeOpacity,
+                    onTouchActive: (active: boolean) => {
+                      this.actionRailTouchActive = active;
+                    },
+                    onSliderChange: (val: number, mode: SliderChangeMode) => {
+                      this.handleStoryProgressSliderChange(val, mode);
+                    }
+                  })
                 }
               }
               .width('100%')
@@ -9545,6 +9634,7 @@ export struct StoryPage {
           actionRailWidthVp: this.storyOrbSize() + 18,
           actionRailLeftSide: SmartGrip.isLeft(this.smartGripOn, this.smartGripSide),
           landscapeFsBtnTopY: this.currentSlideLandscapeFsBtnTopY(),
+          pureProgressBarReserveVp: this.currentPureProgressReserveVp(),
           overlayOpacity: this.commentChromeOpacity,
           suppressed: this.screenLocked || this.commentSheetOpen || this.heroActive || this.heroPopFrozen || this.playError !== '',
           onSkipActive: () => { this.sponsorCtrl.skipActiveSegmentNow((ms: number) => { this.seekActiveStoryDirect(ms, false); }); },
