@@ -48,6 +48,7 @@ import {
   FavFoldersResult,
   FavSeasonDetailPageResult,
   HistoryPageResult,
+  HistorySearchPageResult,
   WatchLaterPageResult
 } from './BiliFavoriteApi';
 import { BiliVideoActionApi, SeasonSubscribeResult } from './BiliVideoActionApi';
@@ -99,6 +100,7 @@ export {
   FavFoldersResult,
   FavSeasonDetailPageResult,
   HistoryPageResult,
+  HistorySearchPageResult,
   WatchLaterPageResult
 } from './BiliFavoriteApi';
 export { SeasonSubscribeResult } from './BiliVideoActionApi';
@@ -703,6 +705,14 @@ export class BiliUserApi {
     business: string = ''
   ): Promise<HistoryPageResult> {
     return await BiliFavoriteApi.fetchHistory(max, viewAt, ps, historyType, business);
+  }
+
+  static async searchHistory(
+    keyword: string,
+    page: number = 1,
+    business: string = 'all'
+  ): Promise<HistorySearchPageResult> {
+    return await BiliFavoriteApi.searchHistory(keyword, page, business);
   }
 
   static async fetchWatchLaterWithCount(page: number = 1, ps: number = 24): Promise<WatchLaterPageResult> {

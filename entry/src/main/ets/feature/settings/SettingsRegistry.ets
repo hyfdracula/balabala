@@ -719,6 +719,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_lock_non_player_portrait',
+    title: '非播放页与竖屏播放锁定竖屏（禁用自动旋转）',
+    simpleTitle: '非播放页与竖屏播放锁定竖屏',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏（外观设置同步）',
+    keywords: '锁定竖屏 竖屏锁定 关闭自动旋转 禁用自动旋转 不自动旋转 停止旋转 自动旋转 屏幕旋转 方向锁定 非播放页 首页旋转 动态旋转 竖屏视频 竖屏播放页 Story旋转 竖屏连刷旋转 禁止横屏 躺着看 防误转',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'lock_non_player_portrait',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_screen_panel',
     title: '全屏旋转、锁屏按钮、控制栏布局与画面比例',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
@@ -1647,6 +1659,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '评论详情显示楼主原评论（顶部直接展开楼主完整评论，可按需关闭）',
     subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
     keywords: '评论详情 楼主 楼主评论 楼主原评论 楼主原消息 顶部显示 展开全文 楼中楼 回复详情 原评论 展开 隐藏 开关 赞楼主 视频评论 竖屏评论 动态评论 专栏评论',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'comment_ui',
+    basic: true,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_main_comment_input_mode',
+    title: '主评论发评入口样式（底部常驻发评栏 / 悬浮圆形按钮）',
+    subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
+    keywords: '评论区 发评 发评论 写评论 悬浮按钮 编辑按钮 遮挡 挡字 压字 底部输入栏 底部常驻 底部发评栏 右下角按钮 悬浮圆钮 经典悬浮 评论遮挡 视频评论 动态评论 专栏评论',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'comment_ui',

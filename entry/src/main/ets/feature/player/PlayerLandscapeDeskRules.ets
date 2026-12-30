@@ -31,6 +31,7 @@ export interface PlayerLandscapePageExitInput {
   isMultiWindow: boolean;
   isSystemRotationLocked: boolean;
   autoRotatePlayer: boolean;
+  lockNonPlayerPortrait?: boolean;
 }
 
 export interface PlayerLandscapeFsBackInput {
@@ -109,6 +110,9 @@ export function playerShouldEnterLandscapeFsOnAppear(input: PlayerLandscapeAppea
 export function playerShouldPreserveLandscapeOnPageExit(input: PlayerLandscapePageExitInput): boolean {
   if (input.isLargeScreen || input.isMultiWindow) {
     return true;
+  }
+  if (input.lockNonPlayerPortrait === true) {
+    return false;
   }
   const isNowLandscape: boolean = Number.isFinite(input.winW) && Number.isFinite(input.winH) &&
     input.winW > 0 && input.winH > 0 && input.winW > input.winH;

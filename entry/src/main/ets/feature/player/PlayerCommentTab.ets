@@ -3,6 +3,7 @@ import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
+import { CommentBottomTriggerBar } from '../../common/CommentBottomTriggerBar';
 import { CommentImageStrip } from '../../common/CommentPicHelper';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
@@ -16,6 +17,11 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import {
+  MAIN_COMMENT_INPUT_DEFAULT,
+  resolvePlayerCommentFooterHeightVp,
+  shouldShowPlayerCommentBottomBar
+} from '../../core/comment/MainCommentInputPolicy';
 import {
   PlayerCommentSpacingMetrics,
   resolvePlayerCommentSpacing
@@ -870,6 +876,9 @@ export struct PlayerCommentTabView {
   @Prop @Watch('syncCommentsSource') aiCommentThreshold: number = 0;
   @Prop @Watch('syncCommentsSource') ownerMid: number = 0;
   @Prop @Watch('syncCommentsSource') videoDurationSec: number = 0;
+  @Prop commentDraft: string = '';
+  @Prop commentPicCount: number = 0;
+  @Prop bottomBarTranslateY: number = 0;
 
   panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   scroller: Scroller = new Scroller();
@@ -879,6 +888,8 @@ export struct PlayerCommentTabView {
   onSelectSort: (mode: number) => void = () => {};
   onOpenNoteSheet: () => void = () => {};
   onOpenCommentCompose: () => void = () => {};
+  onOpenCommentEmote: () => void = () => {};
+  onOpenCommentPic: () => void = () => {};
   onToggleVideoCollapse: () => void = () => {};
   onReloadComments: () => void = () => {};
   onLoadMoreComments: () => void = () => {};
@@ -910,6 +921,7 @@ export struct PlayerCommentTabView {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.MAIN_COMMENT_INPUT_MODE) mainCommentInputMode: string = MAIN_COMMENT_INPUT_DEFAULT;
   @State private lastJumpedRpid: string = '';
   @State private lastJumpedSec: number = -1;
   private commentSource: ArrayDataSource<PlayerCommentRow> = new ArrayDataSource<PlayerCommentRow>();
@@ -1538,9 +1550,12 @@ export struct PlayerCommentTabView {
               }
             }
             .width('100%')
-            .height(this.isCompactHeight
-              ? Math.max(16, this.bottomInset + 12)
-              : (this.isShortPanel ? (this.bottomInset + 64) : (this.bottomInset + 86)))
+            .height(resolvePlayerCommentFooterHeightVp(
+              this.mainCommentInputMode,
+              this.isCompactHeight,
+              this.isShortPanel,
+              this.bottomInset
+            ))
             .padding({ top: 10 })
             .alignItems(HorizontalAlign.Center)
           }
@@ -1614,6 +1629,35 @@ export struct PlayerCommentTabView {
         .onReachEnd(() => {
           this.onLoadMoreComments();
         })
+      }
+
+      if (shouldShowPlayerCommentBottomBar(
+        this.mainCommentInputMode,
+        this.isLive,
+        this.commentClosed,
+        this.isCompactHeight
+      )) {
+        CommentBottomTriggerBar({
+          barId: 'player_comment_bottom_bar_btn',
+          emoteBtnId: 'player_comment_bottom_emote_btn',
+          picBtnId: 'player_comment_bottom_pic_btn',
+          draftText: this.commentDraft,
+          picCount: this.commentPicCount,
+          bottomInset: this.bottomInset,
+          compact: this.isShortPanel,
+          compactSplit: this.isCompactSplit,
+          onOpenCompose: () => {
+            this.onOpenCommentCompose();
+          },
+          onOpenEmote: () => {
+            this.onOpenCommentEmote();
+          },
+          onOpenPic: () => {
+            this.onOpenCommentPic();
+          }
+        })
+          .translate({ y: this.bottomBarTranslateY })
+          .zIndex(2)
       }
     }
     .width('100%')

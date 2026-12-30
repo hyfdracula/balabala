@@ -670,12 +670,9 @@ export struct InAppPipOverlay {
       isBuffering: this.isBuffering
     });
     if (wantOn) {
-      SafeArea.enterKeepScreenOn(this.keepScreenOnToken);
-      if (force) {
-        void SafeArea.syncKeepScreenOnAsync(true);
-      }
+      SafeArea.enterKeepScreenOn(this.keepScreenOnToken, force);
     } else {
-      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken, force);
     }
   }
 
@@ -1768,6 +1765,7 @@ export struct InAppPipOverlay {
           Toast.playerInfo(dec.toastText);
         }
         this.isPlaying = false;
+        this.isBuffering = false;
         this.pipDmCtrl.setPlaying(false);
         this.controlsShown = true;
         this.syncAutoSystemPiP();

@@ -7,10 +7,11 @@
  *   后续继续按住与松开右方向键均保持锁定态不回退、不误触发 +5 秒快进；
  * - 零 HarmonyOS SDK 依赖，全部边界由 Node 回归单测覆盖，定时器统一由宿主 PlayerSessionScope 托管。
  */
+import { LONG_PRESS_BOOST_DEFAULT_SPEED, normalizeLongPressBoostSpeed } from './LongPressBoostPolicy';
 
 export const KEYBOARD_RIGHT_HOLD_DELAY_MS: number = 500;
 export const KEYBOARD_RIGHT_SHORT_SEEK_MS: number = 5000;
-export const KEYBOARD_RIGHT_DEFAULT_BOOST_SPEED: number = 2.0;
+export const KEYBOARD_RIGHT_DEFAULT_BOOST_SPEED: number = LONG_PRESS_BOOST_DEFAULT_SPEED;
 export const KEY_DEDUP_NO_TS_WINDOW_MS: number = 28;
 
 export type KeyboardRightHoldPhase = 'idle' | 'holding' | 'boosting' | 'locked_held';
@@ -156,10 +157,7 @@ export function checkAndRecordKeyEventDedup(
 
 /** 归一化触屏长按倍速配置值（兜底 2.0x）。 */
 export function resolveKeyboardBoostSpeed(configuredLongPressSpeed: number): number {
-  if (Number.isFinite(configuredLongPressSpeed) && configuredLongPressSpeed > 0.5 && configuredLongPressSpeed <= 8.0) {
-    return configuredLongPressSpeed;
-  }
-  return KEYBOARD_RIGHT_DEFAULT_BOOST_SPEED;
+  return normalizeLongPressBoostSpeed(configuredLongPressSpeed);
 }
 
 /**

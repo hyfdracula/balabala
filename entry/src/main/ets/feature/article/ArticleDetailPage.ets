@@ -22,6 +22,7 @@ import {
   resolveCommentMentionSoftColor
 } from '../../common/CommentMentionHelper';
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
+import { CommentBottomTriggerBar } from '../../common/CommentBottomTriggerBar';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import {
   COMMENT_SEND_IMMERSIVE_DEFAULT,
@@ -130,6 +131,12 @@ import {
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
+import {
+  MAIN_COMMENT_INPUT_DEFAULT,
+  resolveDetailCommentFooterBlankVp,
+  shouldShowDetailCommentBottomBar,
+  shouldShowDetailCommentFab
+} from '../../core/comment/MainCommentInputPolicy';
 import {
   hasSubReplyPendingDraft,
   isSubReplyFabMode,
@@ -844,6 +851,7 @@ export struct ArticleDetailPage {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.MAIN_COMMENT_INPUT_MODE) mainCommentInputMode: string = MAIN_COMMENT_INPUT_DEFAULT;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
   @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
   @StorageLink(StorageKeys.SMART_GRIP_ON) smartGripOn: boolean = false;
@@ -1277,7 +1285,7 @@ export struct ArticleDetailPage {
           padTop: 10,
           padBottom: 10,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
-          autoFocus: true,
+          autoFocus: !this.emoteOpen,
           enableMentionHighlight: true,
           mentionNames: this.commentMentionNames,
           inputController: this.commentInputCtrl,
@@ -3408,6 +3416,7 @@ export struct ArticleDetailPage {
           .width('100%')
         } else {
           Stack({ alignContent: Alignment.Top }) {
+            Column() {
             List({ space: 0, scroller: this.pageScroller }) {
               ListItem() {
                 Column({ space: 14 }) {
@@ -3752,7 +3761,12 @@ export struct ArticleDetailPage {
                       onManualLoadMore: () => { void this.loadMoreArticleComments(true); }
                     })
                   }
-                  Blank().height((this.commentOid !== '' && !this.commentClosed) ? (this.bottomInset + 86) : (this.bottomInset + 20))
+                  Blank().height(resolveDetailCommentFooterBlankVp(
+                    this.mainCommentInputMode,
+                    this.commentOid !== '',
+                    this.commentClosed,
+                    this.bottomInset
+                  ))
                 }
                 .width('100%')
                 .padding({
@@ -3765,7 +3779,7 @@ export struct ArticleDetailPage {
             }
             .id('article_detail_list')
             .width('100%')
-            .height('100%')
+            .layoutWeight(1)
             .alignListItem(ListItemAlign.Center)
             .cachedCount(8)
             .scrollBar(BarState.Off)
@@ -3787,8 +3801,37 @@ export struct ArticleDetailPage {
               this.checkArticleCommentsReachEnd();
             })
 
+            if (shouldShowDetailCommentBottomBar(this.mainCommentInputMode, this.commentOid !== '', this.commentClosed)) {
+              CommentBottomTriggerBar({
+                barId: 'article_comment_bottom_bar_btn',
+                emoteBtnId: 'article_comment_bottom_emote_btn',
+                picBtnId: 'article_comment_bottom_pic_btn',
+                draftText: this.commentDraft,
+                picCount: this.commentPics.length,
+                bottomInset: this.bottomInset,
+                compact: isCompactHeight(this.winHeightVp),
+                maxContentWidth: resolveReadingMaxWidth(this.winWidthVp),
+                onOpenCompose: () => {
+                  this.emoteOpen = false;
+                  this.commentComposeOpen = true;
+                },
+                onOpenEmote: () => {
+                  this.emoteOpen = true;
+                  this.commentComposeOpen = true;
+                },
+                onOpenPic: () => {
+                  this.emoteOpen = false;
+                  this.commentComposeOpen = true;
+                  void this.pickArticleCommentPics();
+                }
+              })
+            }
+            }
+            .width('100%')
+            .height('100%')
+
           // 统一对齐动态详情页：悬浮液态玻璃圆形发评论键（横向 Tabs BarPosition.End 激活 API 26 原生 ImmersiveMaterial，随智感握姿左右切换）
-          if (this.commentOid !== '' && !this.commentClosed) {
+          if (shouldShowDetailCommentFab(this.mainCommentInputMode, this.commentOid !== '', this.commentClosed)) {
             if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
               Stack() {
                 Tabs({ barPosition: BarPosition.End, barModifier: this.commentFabBarModifier }) {

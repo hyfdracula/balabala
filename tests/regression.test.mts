@@ -155,6 +155,24 @@ import {
   resolveSubReplyFabGlassSpec
 } from '../entry/src/main/ets/common/CommentSendGlassPolicy.ets';
 import {
+  LOCK_NON_PLAYER_PORTRAIT_DEFAULT,
+  formatLockNonPlayerPortraitStatusLabel,
+  formatLockNonPlayerPortraitSubtitle,
+  formatLockNonPlayerPortraitTitle,
+  formatLockNonPlayerPortraitToast,
+  isVideoDimsPlaceholder,
+  normalizeLockNonPlayerPortrait,
+  resolveNonPlayerOrientationKind,
+  shouldAllowAutoRotateOnExitToNonPlayer,
+  shouldAllowAutoRotateOnReturnToStory,
+  shouldHoldPortraitForPlayerRotationPolicy,
+  shouldReconcileNonPlayerOrientation
+} from '../entry/src/main/ets/common/AppOrientationPolicy.ets';
+import {
+  LONG_PRESS_BOOST_DEFAULT_SPEED,
+  normalizeLongPressBoostSpeed
+} from '../entry/src/main/ets/feature/player/LongPressBoostPolicy.ets';
+import {
   CAR_AUTO_LARGE_SCREEN_DEFAULT,
   CAR_WIDE_SPLIT_MIN_ASPECT_RATIO,
   CAR_WIDE_SPLIT_MIN_WIDTH_VP,
@@ -1711,6 +1729,27 @@ import {
   shouldEnableWholeCommentLongPress
 } from '../entry/src/main/ets/core/comment/CommentCopyPolicy.ets';
 import {
+  hasMainCommentPendingDraft,
+  isMainCommentFabMode,
+  MAIN_COMMENT_INPUT_BAR,
+  MAIN_COMMENT_INPUT_DEFAULT,
+  MAIN_COMMENT_INPUT_FAB,
+  MAIN_COMMENT_INPUT_OPTIONS,
+  mainCommentInputModeLabel,
+  mainCommentInputModeShortLabel,
+  mainCommentInputModeSubtitle,
+  mainCommentInputModeToastFeedback,
+  normalizeMainCommentInputMode,
+  resolveDetailCommentFooterBlankVp,
+  resolveMainCommentTriggerText,
+  resolvePlayerCommentBarTranslateY,
+  resolvePlayerCommentFooterHeightVp,
+  shouldShowDetailCommentBottomBar,
+  shouldShowDetailCommentFab,
+  shouldShowPlayerCommentBottomBar,
+  shouldShowPlayerCommentComposeFab
+} from '../entry/src/main/ets/core/comment/MainCommentInputPolicy.ets';
+import {
   hasSubReplyPendingDraft,
   isSubReplyFabMode,
   normalizeSubReplyInputMode,
@@ -3042,6 +3081,7 @@ import {
   storyPanSeekSpanMs,
   storyPanSeekTargetMs,
   storyResolveBrightnessRestoreAction,
+  storyResolveLongPressBoostSpeed,
   storyShouldChildPanAccept,
   storyShouldKeepScreenOn,
   storyShouldSwiperYieldToSideGesture,
@@ -3126,10 +3166,17 @@ import {
   historyEffectiveWatchTs,
   historyItemKey,
   historyRowStableKey,
+  filterHistoryItemsByQuery,
+  matchesHistorySearchQuery,
+  mergeCloudHistorySearchFirstPage,
   mergeCloudHistoryWithRecentLocal,
+  normalizeHistorySearchQuery,
   resolveHistoryEmptyGuide,
   resolveHistoryMutationPlan,
   resolveHistoryReturnSyncPlan,
+  resolveHistorySearchBusiness,
+  resolveHistorySearchHasMore,
+  resolveHistorySearchStrategy,
   resolveHistoryVisibleTickAction,
   sameHistoryCardRenderFields,
   selectLocalHistoryForTab,
@@ -5183,6 +5230,7 @@ describe('11. PlayerWatchRules @Watch-driven decision invariants', () => {
     assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: false }), false);
     assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: false, isFullscreen: true }), false,
       'fullscreen paused (manual or sleep timer) must release screen-on so the display can turn off');
+    assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: true, isFullscreen: true }), true);
     assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: false, isBuffering: true, isFullscreen: true }), true);
     assert.equal(playerShouldKeepScreenOn({ ...ks, audioOnlyMode: true }), false);
     assert.equal(playerShouldKeepScreenOn({ ...ks, playError: 'network' }), false);
@@ -21228,6 +21276,7 @@ describe('Suite 98: Keep-Screen-On Hardening, Coalescing Race Fix & Cross-Player
     assert.equal(liveShouldKeepScreenOn({ ...baseLive, appBackgrounded: true }), false);
     assert.equal(liveShouldKeepScreenOn({ ...baseLive, isPlaying: false, isFullscreen: true }), false);
     assert.equal(liveShouldKeepScreenOn({ ...baseLive, isPlaying: false, isBuffering: true, isFullscreen: true }), true);
+    assert.equal(liveShouldKeepScreenOn({ ...baseLive, playError: '直播已结束或连接中断', isFullscreen: true }), false);
 
     const baseStory = {
       keepScreenOnEnabled: true,
@@ -81444,6 +81493,941 @@ describe('Suite 429: Cross-Issue Synthesis & Sibling Reconciliation (#815 / #817
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {
       assert.equal(emojiRe.test(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 430: Fullscreen Pause & Sleep-Timer Keep-Screen-On Release (#824)
+// ============================================================================
+describe('Suite 430: Fullscreen Pause & Sleep-Timer Keep-Screen-On Release (#824)', () => {
+  it('releases keep-screen-on when paused, completed, or sleep-stopped in fullscreen for both VOD and Live', () => {
+    const vodFs = {
+      keepScreenOnEnabled: true,
+      pageDisposed: false,
+      pageActive: true,
+      appBackgrounded: false,
+      popCommitted: false,
+      enteringPip: false,
+      openingInAppPip: false,
+      audioOnlyMode: false,
+      playError: '',
+      dataSaverHold: false,
+      cellularConfirmHold: false,
+      isPlaying: true,
+      isBuffering: false,
+      isFullscreen: true
+    };
+    assert.equal(playerShouldKeepScreenOn(vodFs), true, 'fullscreen active playback keeps screen on');
+    assert.equal(playerShouldKeepScreenOn({ ...vodFs, isPlaying: false, isBuffering: true }), true, 'fullscreen buffering keeps screen on');
+    assert.equal(playerShouldKeepScreenOn({ ...vodFs, isPlaying: false, isBuffering: false }), false, 'fullscreen manual pause / sleep-timer stop / completed must release keep-screen-on');
+    assert.equal(playerShouldKeepScreenOn({ ...vodFs, keepScreenOnEnabled: false }), false, 'user opt-out releases keep-screen-on even during fullscreen playback');
+    assert.equal(playerShouldKeepScreenOn({ ...vodFs, playError: 'decode_fail' }), false, 'fullscreen error must release keep-screen-on');
+    assert.equal(playerShouldKeepScreenOn({ ...vodFs, audioOnlyMode: true }), false, 'audio-only mode must release keep-screen-on');
+    assert.equal(playerShouldKeepScreenOn({ ...vodFs, dataSaverHold: true }), false, 'data-saver hold must release keep-screen-on');
+
+    const liveFs = {
+      keepScreenOnEnabled: true,
+      pageDisposed: false,
+      pageActive: true,
+      appBackgrounded: false,
+      audioOnlyMode: false,
+      playError: '',
+      isPlaying: true,
+      isBuffering: false,
+      isFullscreen: true
+    };
+    assert.equal(liveShouldKeepScreenOn(liveFs), true, 'live fullscreen active playback keeps screen on');
+    assert.equal(liveShouldKeepScreenOn({ ...liveFs, isPlaying: false, isBuffering: true }), true, 'live fullscreen buffering keeps screen on');
+    assert.equal(liveShouldKeepScreenOn({ ...liveFs, isPlaying: false, isBuffering: false }), false, 'live fullscreen pause / sleep stop must release keep-screen-on');
+    assert.equal(liveShouldKeepScreenOn({ ...liveFs, playError: '直播已结束或连接中断' }), false, 'live fullscreen ended/error must release keep-screen-on');
+    assert.equal(liveShouldKeepScreenOn({ ...liveFs, audioOnlyMode: true }), false, 'live audio-only must release keep-screen-on');
+  });
+
+  it('transitions KeepScreenOnCoordinator cleanly across play -> fullscreen pause -> resume -> force release without duplicate IPC', async () => {
+    const coord = new KeepScreenOnCoordinator();
+    const calls: boolean[] = [];
+    const applyFn = async (wantOn: boolean): Promise<void> => {
+      calls.push(wantOn);
+    };
+
+    // Enter fullscreen playback
+    coord.enter('player_kso_1');
+    await coord.sync(applyFn, false);
+    assert.deepEqual(calls, [true]);
+    assert.equal(coord.isApplied(), true);
+
+    // Pause or sleep-timer stop in fullscreen -> releases token and flips window keepScreenOn to false
+    coord.leave('player_kso_1');
+    await coord.sync(applyFn, false);
+    assert.deepEqual(calls, [true, false]);
+    assert.equal(coord.wantOn(), false);
+    assert.equal(coord.isApplied(), false);
+
+    // Resume playback in fullscreen -> re-acquires keepScreenOn
+    coord.enter('player_kso_1');
+    await coord.sync(applyFn, false);
+    assert.deepEqual(calls, [true, false, true]);
+
+    // Force-sync release (e.g., user toggles keepScreenOn off or foreground return while paused)
+    coord.leave('player_kso_1');
+    await coord.sync(applyFn, true);
+    assert.deepEqual(calls, [true, false, true, false]);
+    assert.equal(coord.isApplied(), false);
+  });
+
+  it('wires buffering cleanup on PlayerPage sleep/complete, LivePlayerPage @Watch + playError, SafeArea force sync, and zero Emoji (#824)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const files = [
+      'entry/src/main/ets/common/SafeArea.ets',
+      'entry/src/main/ets/feature/player/PlayerWatchRules.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/common/InAppPip.ets'
+    ];
+    for (const rel of files) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+
+    const safeSrc = read('entry/src/main/ets/common/SafeArea.ets');
+    assert.equal(safeSrc.includes('static enterKeepScreenOn(token: string, force: boolean = false): void'), true);
+    assert.equal(safeSrc.includes('static leaveKeepScreenOn(token: string, force: boolean = false): void'), true);
+
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const sleepIdx = playerSrc.indexOf("SleepTimerManager.shared().registerStopHandler('player_'");
+    assert.ok(sleepIdx > 0, 'PlayerPage sleep stop handler must exist');
+    const sleepBlock = playerSrc.slice(sleepIdx, sleepIdx + 520);
+    assert.equal(sleepBlock.includes('this.isBuffering = false;'), true, 'PlayerPage sleep stop handler must clear isBuffering before syncing keepScreenOn');
+    assert.equal(playerSrc.includes('SafeArea.leaveKeepScreenOn(this.keepScreenOnToken, force);'), true);
+
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    assert.equal(liveSrc.includes("@Watch('onKeepScreenOnDepChange') private isPlaying"), true);
+    assert.equal(liveSrc.includes("@Watch('onKeepScreenOnDepChange') private isBuffering"), true);
+    assert.equal(liveSrc.includes("@Watch('onKeepScreenOnDepChange') private playError"), true);
+    assert.equal(liveSrc.includes("@Watch('onKeepScreenOnDepChange') private audioOnlyMode"), true);
+    assert.equal(liveSrc.includes('playError: this.playError,'), true);
+  });
+});
+
+
+describe('Suite 431: Main Comment Docked Bottom Bar vs Classic FAB Policy & Zero-Occlusion Wiring (#826)', () => {
+  it('defaults to non-overlapping docked bottom bar while preserving classic FAB option and labels (#826)', () => {
+    assert.equal(MAIN_COMMENT_INPUT_DEFAULT, MAIN_COMMENT_INPUT_BAR);
+    assert.equal(MAIN_COMMENT_INPUT_OPTIONS.length, 2);
+    assert.equal(normalizeMainCommentInputMode(undefined), MAIN_COMMENT_INPUT_BAR);
+    assert.equal(normalizeMainCommentInputMode(null), MAIN_COMMENT_INPUT_BAR);
+    assert.equal(normalizeMainCommentInputMode(''), MAIN_COMMENT_INPUT_BAR);
+    assert.equal(normalizeMainCommentInputMode('unknown'), MAIN_COMMENT_INPUT_BAR);
+    assert.equal(normalizeMainCommentInputMode('bar'), MAIN_COMMENT_INPUT_BAR);
+    assert.equal(normalizeMainCommentInputMode('fab'), MAIN_COMMENT_INPUT_FAB);
+
+    assert.equal(isMainCommentFabMode('bar'), false);
+    assert.equal(isMainCommentFabMode('fab'), true);
+    assert.equal(mainCommentInputModeShortLabel('bar'), '底部常驻');
+    assert.equal(mainCommentInputModeShortLabel('fab'), '悬浮按钮');
+    assert.equal(mainCommentInputModeLabel('bar').includes('底部常驻'), true);
+    assert.equal(mainCommentInputModeLabel('fab').includes('悬浮圆形按钮'), true);
+    assert.equal(mainCommentInputModeSubtitle('bar').includes('零遮挡'), true);
+    assert.equal(mainCommentInputModeSubtitle('fab').includes('悬浮圆形按钮'), true);
+    assert.equal(mainCommentInputModeToastFeedback('bar').includes('底部常驻发评栏'), true);
+    assert.equal(mainCommentInputModeToastFeedback('fab').includes('悬浮圆形写评论按钮'), true);
+  });
+
+  it('arbitrates PlayerPage bottom bar, FAB visibility, footer clearance & 120Hz GPU drag translateY (#826)', () => {
+    // Player bottom bar shown strictly in bar mode when comments are open, non-live, and non-compactHeight
+    assert.equal(shouldShowPlayerCommentBottomBar('bar', false, false, false), true);
+    assert.equal(shouldShowPlayerCommentBottomBar('bar', true, false, false), false);
+    assert.equal(shouldShowPlayerCommentBottomBar('bar', false, true, false), false);
+    assert.equal(shouldShowPlayerCommentBottomBar('bar', false, false, true), false);
+    assert.equal(shouldShowPlayerCommentBottomBar('fab', false, false, false), false);
+
+    // Player compose FAB shown strictly in fab mode when comments visible, non-live, non-closed, non-compact
+    assert.equal(shouldShowPlayerCommentComposeFab('fab', true, false, false, false), true);
+    assert.equal(shouldShowPlayerCommentComposeFab('bar', true, false, false, false), false);
+    assert.equal(shouldShowPlayerCommentComposeFab('fab', false, false, false, false), false);
+    assert.equal(shouldShowPlayerCommentComposeFab('fab', true, true, false, false), false);
+    assert.equal(shouldShowPlayerCommentComposeFab('fab', true, false, true, false), false);
+    assert.equal(shouldShowPlayerCommentComposeFab('fab', true, false, false, true), false);
+
+    // PlayerWatchRules.playerBottomFabKind respects explicit mainCommentInputMode & commentClosed without breaking quick FAB
+    const baseFab = {
+      bottomDualColumn: false,
+      dualRightTab: 'comments',
+      activeTab: 'comments',
+      isLive: false,
+      compactPanelHeight: false,
+      smartGripOn: false,
+      introScrolled: false
+    };
+    assert.equal(playerBottomFabKind({ ...baseFab, mainCommentInputMode: 'bar' }), 'none');
+    assert.equal(playerBottomFabKind({ ...baseFab, mainCommentInputMode: 'fab' }), 'compose');
+    assert.equal(playerBottomFabKind({ ...baseFab, mainCommentInputMode: 'fab', commentClosed: true }), 'none');
+    assert.equal(playerBottomFabKind({
+      ...baseFab,
+      activeTab: 'intro',
+      smartGripOn: true,
+      introScrolled: true,
+      mainCommentInputMode: 'bar'
+    }), 'quick');
+
+    // Footer height shrinks cleanly in bar mode (bottom bar absorbs bottomInset) and keeps FAB clearance in fab mode
+    assert.equal(resolvePlayerCommentFooterHeightVp('bar', false, false, 28), 40);
+    assert.equal(resolvePlayerCommentFooterHeightVp('bar', false, true, 28), 32);
+    assert.equal(resolvePlayerCommentFooterHeightVp('fab', false, false, 28), 114);
+    assert.equal(resolvePlayerCommentFooterHeightVp('fab', false, true, 28), 92);
+    assert.equal(resolvePlayerCommentFooterHeightVp('bar', true, false, 28), 40);
+
+    // GPU drag translateY cancels both panel shift and content shift cleanly
+    assert.equal(resolvePlayerCommentBarTranslateY(0, 0), 0);
+    assert.equal(resolvePlayerCommentBarTranslateY(-180, 0), -180);
+    assert.equal(resolvePlayerCommentBarTranslateY(-180, -16), -164);
+    assert.equal(resolvePlayerCommentBarTranslateY(Number.NaN, 0), 0);
+  });
+
+  it('governs sibling Dynamic/Article detail pages, draft summary text, filter domain & full #826 wiring with zero Emoji (#826)', () => {
+    // Sibling detail pages gating & footer blank
+    assert.equal(shouldShowDetailCommentBottomBar('bar', true, false), true);
+    assert.equal(shouldShowDetailCommentBottomBar('bar', false, false), false);
+    assert.equal(shouldShowDetailCommentBottomBar('bar', true, true), false);
+    assert.equal(shouldShowDetailCommentBottomBar('fab', true, false), false);
+    assert.equal(shouldShowDetailCommentFab('fab', true, false), true);
+    assert.equal(shouldShowDetailCommentFab('bar', true, false), false);
+    assert.equal(shouldShowDetailCommentFab('fab', true, true), false);
+    assert.equal(resolveDetailCommentFooterBlankVp('bar', true, false, 28), 16);
+    assert.equal(resolveDetailCommentFooterBlankVp('fab', true, false, 28), 114);
+    assert.equal(resolveDetailCommentFooterBlankVp('bar', true, true, 28), 48);
+
+    // Draft badge & trigger text formatting
+    assert.equal(hasMainCommentPendingDraft('', 0), false);
+    assert.equal(hasMainCommentPendingDraft('   ', 0), false);
+    assert.equal(hasMainCommentPendingDraft('写了一半', 0), true);
+    assert.equal(hasMainCommentPendingDraft('', 2), true);
+    assert.equal(resolveMainCommentTriggerText('', 0), '发一条友善的评论...');
+    assert.equal(resolveMainCommentTriggerText('  第一行\n第二行 ', 0), '[草稿] 第一行 第二行');
+    assert.equal(resolveMainCommentTriggerText('', 2), '已选 2 张配图，点击继续发表评论...');
+
+    // Domain classification & backup / reset compatibility
+    assert.equal(classifyPrefsFieldDomain('mainCommentInputMode'), 'filter');
+    const domainDiff = computeChangedPrefsDomains(
+      { mainCommentInputMode: 'bar' } as Record<string, Object>,
+      { mainCommentInputMode: 'fab' } as Record<string, Object>
+    );
+    assert.equal(domainDiff.filter, true);
+    assert.equal(domainDiff.appearance, false);
+    assert.equal(domainDiff.playback, false);
+
+    // End-to-end source wiring & zero literal Emoji gate
+    const files: Array<[string, string]> = [
+      ['MainCommentInputPolicy.ets', 'entry/src/main/ets/core/comment/MainCommentInputPolicy.ets'],
+      ['CommentBottomTriggerBar.ets', 'entry/src/main/ets/common/CommentBottomTriggerBar.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['PrefsTelemetryRules.ets', 'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['SettingsDynCommentPage.ets', 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'],
+      ['PlayerWatchRules.ets', 'entry/src/main/ets/feature/player/PlayerWatchRules.ets'],
+      ['PlayerCommentSheets.ets', 'entry/src/main/ets/feature/player/PlayerCommentSheets.ets'],
+      ['PlayerCommentTab.ets', 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['DynamicDetailPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'],
+      ['ArticleDetailPage.ets', 'entry/src/main/ets/feature/article/ArticleDetailPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const map = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      map.set(name, src);
+    }
+
+    assert.equal(map.get('StorageKeys.ets')!.includes("MAIN_COMMENT_INPUT_MODE: string = 'mainCommentInputMode'"), true);
+    assert.equal(map.get('PrefsStore.ets')!.includes('mainCommentInputMode: MAIN_COMMENT_INPUT_DEFAULT'), true);
+    assert.equal(map.get('SettingsRegistry.ets')!.includes("id: 'sr_main_comment_input_mode'"), true);
+    assert.equal(map.get('SettingsDynCommentPage.ets')!.includes(".id('settings_main_comment_input_mode_row')"), true);
+    assert.equal(map.get('PlayerCommentTab.ets')!.includes("barId: 'player_comment_bottom_bar_btn'"), true);
+    assert.equal(map.get('PlayerCommentTab.ets')!.includes('resolvePlayerCommentFooterHeightVp('), true);
+    assert.equal(map.get('PlayerPage.ets')!.includes('mainCommentInputMode: this.mainCommentInputMode'), true);
+    assert.equal(map.get('PlayerPage.ets')!.includes('resolvePlayerCommentBarTranslateY('), true);
+    assert.equal(map.get('DynamicDetailPage.ets')!.includes("barId: 'dyn_detail_comment_bottom_bar_btn'"), true);
+    assert.equal(map.get('ArticleDetailPage.ets')!.includes("barId: 'article_comment_bottom_bar_btn'"), true);
+  });
+});
+
+
+// ============================================================================
+// Suite #827: Story Long-Press Speed Setting Sync & Full Cloud History Search
+// ============================================================================
+describe('Suite 432: Story Long-Press Speed Setting Sync & Cloud History Search (#827)', () => {
+  const makeCard = (
+    bvid: string,
+    title: string,
+    ownerName: string,
+    pubdate: number,
+    extra: Partial<VideoCardItem> = {}
+  ): VideoCardItem => ({
+    id: 'his_' + bvid,
+    bvid,
+    aid: 1001,
+    cid: 2002,
+    title,
+    cover: 'https://example.com/c.jpg',
+    ownerName,
+    ownerMid: 42,
+    ownerFace: '',
+    viewCount: 0,
+    danmakuCount: 0,
+    likeCount: 0,
+    duration: 120,
+    pubdate,
+    tname: '知识',
+    badgeText: '',
+    isLive: false,
+    roomId: 0,
+    progressSec: 30,
+    ...extra
+  });
+
+  it('Part A: Story long-press start speed follows configured longPressSpeed (1.5x / 2x / 3x), falls back safely, and preserves locked speed', () => {
+    assert.equal(storyResolveLongPressBoostSpeed(3.0), 3.0);
+    assert.equal(storyResolveLongPressBoostSpeed(1.5), 1.5);
+    assert.equal(storyResolveLongPressBoostSpeed(2.0), 2.0);
+    assert.equal(storyResolveLongPressBoostSpeed(0), 2.0);
+    assert.equal(storyResolveLongPressBoostSpeed(Number.NaN), 2.0);
+    assert.equal(storyResolveLongPressBoostSpeed(99), 2.0);
+
+    // Normal playback at 1.0x with configured 3x -> starts at 3.0x (index 3 in STORY_SPEEDS)
+    assert.equal(storyLongPressStartSpeed(false, 1.0, 1.0, 3.0), 3.0);
+    assert.equal(storyFindSpeedIdx(STORY_SPEEDS, 3.0), 3);
+
+    // Normal playback at 1.0x with configured 1.5x -> starts at 1.5x (index 1 in STORY_SPEEDS)
+    assert.equal(storyLongPressStartSpeed(false, 1.0, 1.0, 1.5), 1.5);
+    assert.equal(storyFindSpeedIdx(STORY_SPEEDS, 1.5), 1);
+
+    // Invalid configured value falls back to 2.0x
+    assert.equal(storyLongPressStartSpeed(false, 1.0, 1.0, -1), 2.0);
+
+    // Locked speed is always preserved regardless of configured default boost
+    assert.equal(storyLongPressStartSpeed(true, 1.5, 1.0, 3.0), 1.5);
+    assert.equal(storyLongPressStartSpeed(true, 3.0, 1.0, 1.5), 3.0);
+  });
+
+  it('Part B: resolves cloud vs local history search strategy, business mapping, and multi-token/BV matching', () => {
+    assert.equal(normalizeHistorySearchQuery('  原神   攻略 \t '), '原神 攻略');
+    assert.equal(resolveHistorySearchStrategy(true, false, ''), 'none');
+    assert.equal(resolveHistorySearchStrategy(true, false, '   '), 'none');
+    assert.equal(resolveHistorySearchStrategy(true, false, '鸿蒙'), 'cloud');
+    assert.equal(resolveHistorySearchStrategy(true, true, '鸿蒙'), 'local');
+    assert.equal(resolveHistorySearchStrategy(false, false, '鸿蒙'), 'local');
+
+    assert.equal(resolveHistorySearchBusiness('all'), 'all');
+    assert.equal(resolveHistorySearchBusiness('archive'), 'archive');
+    assert.equal(resolveHistorySearchBusiness('live'), 'live');
+    assert.equal(resolveHistorySearchBusiness('unknown'), 'all');
+
+    const item = makeCard('BV1AbCdEfGh1', '鸿蒙 HarmonyOS NEXT 开发实战', '极客UP主', 1700000000);
+    assert.equal(matchesHistorySearchQuery(item, 'harmonyos'), true);
+    assert.equal(matchesHistorySearchQuery(item, '极客 实战'), true);
+    assert.equal(matchesHistorySearchQuery(item, 'bv1abcdefgh1'), true);
+    assert.equal(matchesHistorySearchQuery(item, '极客 不存在词'), false);
+
+    const filtered = filterHistoryItemsByQuery(
+      [item, makeCard('BV1Other00001', '其他视频', '路人', 1700000001)],
+      '极客'
+    );
+    assert.deepEqual(filtered.map((x) => x.bvid), ['BV1AbCdEfGh1']);
+  });
+
+  it('Part B: resolves /x/web-interface/history/search pagination safely across has_more, page totals, and empty lists', () => {
+    assert.equal(resolveHistorySearchHasMore({ page: 1, rawCount: 0, hasMoreFlag: true }), false);
+    assert.equal(resolveHistorySearchHasMore({ page: 1, rawCount: 20, hasMoreFlag: true }), true);
+    assert.equal(resolveHistorySearchHasMore({ page: 2, rawCount: 15, hasMoreFlag: false }), false);
+    assert.equal(resolveHistorySearchHasMore({ page: 1, rawCount: 20, pageSize: 20, totalCount: 45 }), true);
+    assert.equal(resolveHistorySearchHasMore({ page: 3, rawCount: 5, pageSize: 20, totalCount: 45 }), false);
+    assert.equal(resolveHistorySearchHasMore({ page: 1, rawCount: 20 }), true);
+    assert.equal(resolveHistorySearchHasMore({ page: 1, rawCount: 7 }), false);
+  });
+
+  it('Part B: merges cloud search page 1 with recent local / loaded browse hits while honoring delete guards and offline fallback', () => {
+    const nowSec = 1700050000;
+    const oldCloudHit = makeCard('BV1Yesterday1', '一天前看过的深度评测', '科技君', nowSec - 86400);
+    const loadedBvHit = makeCard('BV1LoadedBv01', '刚刚刷到但未入搜索索引', '测试君', nowSec - 900);
+    const freshLocalHit = makeCard('BV1FreshLoc01', '深度评测补档', '本地君', nowSec - 30, { localWatchedAtSec: nowSec - 30 });
+    const staleDeletedLocal = makeCard('BV1StaleDel01', '深度评测旧缓存', '旧号', nowSec - 7200, { localWatchedAtSec: nowSec - 7200 });
+    const deletedCloudHit = makeCard('BV1Deleted001', '深度评测刚删', '科技君', nowSec - 100);
+
+    const merged = mergeCloudHistorySearchFirstPage(
+      [oldCloudHit, deletedCloudHit],
+      [freshLocalHit, staleDeletedLocal],
+      [loadedBvHit],
+      '深度评测',
+      nowSec,
+      new Set<string>(['v_BV1Deleted001']),
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      true,
+      false
+    );
+    // Fresh local match + cloud match kept; deleted item removed; stale local cache not resurrected
+    assert.deepEqual(merged.map((x) => x.bvid), ['BV1FreshLoc01', 'BV1Yesterday1']);
+
+    // Searching by BV hits loadedBrowseItems even if cloud search didn't return it
+    const mergedByBv = mergeCloudHistorySearchFirstPage(
+      [],
+      [],
+      [loadedBvHit],
+      'BV1LoadedBv01',
+      nowSec,
+      new Set<string>(),
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      true,
+      false
+    );
+    assert.deepEqual(mergedByBv.map((x) => x.bvid), ['BV1LoadedBv01']);
+
+    // Network error falls back cleanly to loaded browse + local matches
+    const offlineFallback = mergeCloudHistorySearchFirstPage(
+      [],
+      [freshLocalHit, staleDeletedLocal],
+      [loadedBvHit],
+      '深度评测',
+      nowSec,
+      new Set<string>(),
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      false,
+      false
+    );
+    assert.deepEqual(offlineFallback.map((x) => x.bvid), ['BV1FreshLoc01', 'BV1StaleDel01']);
+
+    // Empty guides for cloud search empty & cloud search failure even when browse totalCount === 0
+    const cloudEmpty = resolveHistoryEmptyGuide('live', 0, true, false, true, false, true, false);
+    assert.equal(cloudEmpty.title, '没有匹配的历史记录');
+    assert.equal(cloudEmpty.actionKind, 'clear_search');
+
+    const cloudFailed = resolveHistoryEmptyGuide('all', 0, true, false, true, false, true, true);
+    assert.equal(cloudFailed.title, '历史搜索请求失败');
+    assert.equal(cloudFailed.actionKind, 'retry_search');
+    assert.equal(cloudFailed.secondaryKind, 'clear_search');
+  });
+
+  it('locks down #827 source wiring across StoryPage, BiliFavoriteApi, BiliUserApi, and HistoryPage with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const storyRulesSrc = read('entry/src/main/ets/feature/story/StoryGestureRules.ets');
+    const favApiSrc = read('entry/src/main/ets/core/api/BiliFavoriteApi.ets');
+    const userApiSrc = read('entry/src/main/ets/core/api/BiliUserApi.ets');
+    const histSrc = read('entry/src/main/ets/feature/mine/HistoryPage.ets');
+    const histHelperSrc = read('entry/src/main/ets/feature/mine/HistoryHelpers.ets');
+
+    assert.equal(storySrc.includes('cfg.longPressSpeed'), true);
+    assert.equal(storySrc.includes('!cfg.longPressBoostOn'), true);
+    assert.equal(storySrc.includes('!PrefsStore.settings().longPressBoostOn'), true);
+
+    assert.equal(favApiSrc.includes('/x/web-interface/history/search'), true);
+    assert.equal(favApiSrc.includes('static async searchHistory('), true);
+    assert.equal(userApiSrc.includes('static async searchHistory('), true);
+    assert.equal(histSrc.includes('BiliUserApi.searchHistory('), true);
+    assert.equal(histSrc.includes('mergeCloudHistorySearchFirstPage('), true);
+    assert.equal(histSrc.includes('resolveHistorySearchHasMore('), true);
+    assert.equal(histSrc.includes("if (kind === 'retry_search')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StoryGestureRules.ets', storyRulesSrc],
+      ['BiliFavoriteApi.ets', favApiSrc],
+      ['BiliUserApi.ets', userApiSrc],
+      ['HistoryPage.ets', histSrc],
+      ['HistoryHelpers.ets', histHelperSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 433: Non-Player & Vertical Video Portrait Lock (#832)
+// ============================================================================
+describe('Suite 433: Non-Player & Vertical Video Portrait Lock (#832)', () => {
+  it('defaults off to preserve legacy rotation behavior and resolves phone vs large-screen/multi-window orientation cleanly', () => {
+    assert.equal(LOCK_NON_PLAYER_PORTRAIT_DEFAULT, false);
+    assert.equal(normalizeLockNonPlayerPortrait(undefined), false);
+    assert.equal(normalizeLockNonPlayerPortrait(null), false);
+    assert.equal(normalizeLockNonPlayerPortrait('true' as unknown as boolean), false);
+    assert.equal(normalizeLockNonPlayerPortrait(true), true);
+    assert.equal(normalizeLockNonPlayerPortrait(false), false);
+
+    // Straight phone / folded cover screen / narrow inner screen
+    assert.equal(
+      resolveNonPlayerOrientationKind({ lockNonPlayerPortrait: false, isLargeScreen: false, isMultiWindow: false }),
+      'auto_rotation'
+    );
+    assert.equal(
+      resolveNonPlayerOrientationKind({ lockNonPlayerPortrait: true, isLargeScreen: false, isMultiWindow: false }),
+      'portrait'
+    );
+
+    // Tablet / unfolded large foldable / 2in1 / Car / floating or split multi-window always stay auto_rotation
+    assert.equal(
+      resolveNonPlayerOrientationKind({ lockNonPlayerPortrait: true, isLargeScreen: true, isMultiWindow: false }),
+      'auto_rotation'
+    );
+    assert.equal(
+      resolveNonPlayerOrientationKind({ lockNonPlayerPortrait: true, isLargeScreen: false, isMultiWindow: true }),
+      'auto_rotation'
+    );
+    assert.equal(
+      resolveNonPlayerOrientationKind({ lockNonPlayerPortrait: true, isLargeScreen: true, isMultiWindow: true }),
+      'auto_rotation'
+    );
+
+    // Scope guard: only reconcile non-player/Story when no video/live player scope and not fullscreen
+    assert.equal(shouldReconcileNonPlayerOrientation(0, false), true);
+    assert.equal(shouldReconcileNonPlayerOrientation(1, false), false);
+    assert.equal(shouldReconcileNonPlayerOrientation(0, true), false);
+    assert.equal(shouldReconcileNonPlayerOrientation(1, true), false);
+  });
+
+  it('prevents pre-metadata portrait video landscape flash while keeping horizontal video rotation and fullscreen episode switch intact', () => {
+    assert.equal(isVideoDimsPlaceholder(0, 0), true);
+    assert.equal(isVideoDimsPlaceholder(16, 9), true);
+    assert.equal(isVideoDimsPlaceholder(9, 16), true);
+    assert.equal(isVideoDimsPlaceholder(Number.NaN, 1080), true);
+    assert.equal(isVideoDimsPlaceholder(1920, 1080), false);
+    assert.equal(isVideoDimsPlaceholder(1080, 1920), false);
+
+    // Lock OFF: exact legacy behavior
+    assert.equal(shouldHoldPortraitForPlayerRotationPolicy(false, false, false, 16, 9), false);
+    assert.equal(shouldHoldPortraitForPlayerRotationPolicy(false, true, false, 1080, 1920), true);
+
+    // Lock ON: non-fullscreen placeholder dims hold portrait until real dims arrive
+    assert.equal(shouldHoldPortraitForPlayerRotationPolicy(true, false, false, 0, 0), true);
+    assert.equal(shouldHoldPortraitForPlayerRotationPolicy(true, false, false, 16, 9), true);
+    // Real landscape video unlocks auto-rotate fullscreen immediately
+    assert.equal(shouldHoldPortraitForPlayerRotationPolicy(true, false, false, 1920, 1080), false);
+    // Real portrait video stays locked
+    assert.equal(shouldHoldPortraitForPlayerRotationPolicy(true, true, false, 1080, 1920), true);
+    // Already in landscape fullscreen switching episodes (16x9 briefly) must NOT lock portrait
+    assert.equal(shouldHoldPortraitForPlayerRotationPolicy(true, false, true, 16, 9), false);
+    // Portrait fullscreen stays portrait
+    assert.equal(shouldHoldPortraitForPlayerRotationPolicy(true, true, true, 1080, 1920), true);
+  });
+
+  it('prevents exiting fullscreen from leaving non-player pages or Story stuck in landscape when portrait lock is enabled', () => {
+    // Phone landscape exit: legacy preserves landscape when autoRotatePlayer=true & system unlocked
+    assert.equal(
+      playerShouldPreserveLandscapeOnPageExit({
+        winW: 844,
+        winH: 390,
+        enteredFromLandscape: false,
+        isLargeScreen: false,
+        isMultiWindow: false,
+        isSystemRotationLocked: false,
+        autoRotatePlayer: true,
+        lockNonPlayerPortrait: false
+      }),
+      true
+    );
+    // With lockNonPlayerPortrait=true on phone, MUST NOT preserve landscape on exit to non-player pages
+    assert.equal(
+      playerShouldPreserveLandscapeOnPageExit({
+        winW: 844,
+        winH: 390,
+        enteredFromLandscape: true,
+        isLargeScreen: false,
+        isMultiWindow: false,
+        isSystemRotationLocked: false,
+        autoRotatePlayer: true,
+        lockNonPlayerPortrait: true
+      }),
+      false
+    );
+    // Large screen and multi-window still preserve orientation even when lockNonPlayerPortrait=true
+    assert.equal(
+      playerShouldPreserveLandscapeOnPageExit({
+        winW: 1100,
+        winH: 760,
+        enteredFromLandscape: false,
+        isLargeScreen: true,
+        isMultiWindow: false,
+        isSystemRotationLocked: false,
+        autoRotatePlayer: true,
+        lockNonPlayerPortrait: true
+      }),
+      true
+    );
+    assert.equal(
+      playerShouldPreserveLandscapeOnPageExit({
+        winW: 600,
+        winH: 400,
+        enteredFromLandscape: false,
+        isLargeScreen: false,
+        isMultiWindow: true,
+        isSystemRotationLocked: false,
+        autoRotatePlayer: true,
+        lockNonPlayerPortrait: true
+      }),
+      true
+    );
+
+    assert.equal(shouldAllowAutoRotateOnExitToNonPlayer(false, true), true);
+    assert.equal(shouldAllowAutoRotateOnExitToNonPlayer(false, false), false);
+    assert.equal(shouldAllowAutoRotateOnExitToNonPlayer(true, true), false);
+    assert.equal(shouldAllowAutoRotateOnReturnToStory(false, true), true);
+    assert.equal(shouldAllowAutoRotateOnReturnToStory(true, true), false);
+
+    assert.equal(formatLockNonPlayerPortraitTitle(), '非播放页与竖屏播放锁定竖屏');
+    assert.equal(formatLockNonPlayerPortraitStatusLabel(true), '已锁定');
+    assert.equal(formatLockNonPlayerPortraitStatusLabel(false), '跟随系统');
+    assert.ok(formatLockNonPlayerPortraitSubtitle(false).includes('横屏视频旋转自动全屏'));
+    assert.ok(formatLockNonPlayerPortraitSubtitle(true).includes('大屏/多窗不受影响'));
+    assert.ok(formatLockNonPlayerPortraitToast(true).includes('锁定'));
+    assert.ok(formatLockNonPlayerPortraitToast(false).includes('恢复'));
+  });
+
+  it('closes PrefsStore/StorageKeys/PrefsDomains/PrefsBackupHelper/PrefsResetHelper/PrefsTelemetry/SettingsRegistry/SafeArea/Story/Player/Live wiring with zero Emoji (#832)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.lockNonPlayerPortrait, false);
+    assert.equal(classifyPrefsFieldDomain('lockNonPlayerPortrait'), 'playback');
+    const changed = { ...def, lockNonPlayerPortrait: true };
+    const domDiff = computeChangedPrefsDomains(def, changed);
+    assert.equal(domDiff.playback, true);
+    assert.equal(domDiff.appearance, false);
+    assert.equal(domDiff.danmaku, false);
+    assert.equal(domDiff.filter, false);
+    assert.equal(domDiff.general, false);
+    assert.equal(domDiff.any, true);
+
+    const resetSummary = summarizeResetImpact(changed, def, defaultPrefsResetOptions(), false, false);
+    assert.equal(resetSummary.totalModified, 1);
+    assert.equal(resetSummary.playbackModified, 1);
+    const resetCfg = buildResetAppSettings(changed, def, defaultPrefsResetOptions());
+    assert.equal(resetCfg.lockNonPlayerPortrait, false);
+
+    // Search discoverability for user phrases
+    const regItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_lock_non_player_portrait');
+    assert.ok(regItem !== undefined, 'SettingsRegistry must expose sr_lock_non_player_portrait');
+    for (const q of ['锁定竖屏', '关闭自动旋转', '非播放页', '竖屏播放页', '不自动旋转']) {
+      assert.ok(
+        matchSettingsSearchRank(regItem!, q) > 0,
+        `Settings search query "${q}" must match sr_lock_non_player_portrait`
+      );
+    }
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const files: Array<[string, string]> = [
+      ['AppOrientationPolicy.ets', read('entry/src/main/ets/common/AppOrientationPolicy.ets')],
+      ['StorageKeys.ets', read('entry/src/main/ets/common/StorageKeys.ets')],
+      ['PrefsStore.ets', read('entry/src/main/ets/core/storage/PrefsStore.ets')],
+      ['PrefsDomains.ets', read('entry/src/main/ets/core/storage/PrefsDomains.ets')],
+      ['PrefsBackupHelper.ets', read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets')],
+      ['PrefsTelemetryRules.ets', read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets')],
+      ['SafeArea.ets', read('entry/src/main/ets/common/SafeArea.ets')],
+      ['Adaptive.ets', read('entry/src/main/ets/common/Adaptive.ets')],
+      ['EntryAbility.ets', read('entry/src/main/ets/entryability/EntryAbility.ets')],
+      ['Index.ets', read('entry/src/main/ets/pages/Index.ets')],
+      ['StoryPage.ets', read('entry/src/main/ets/feature/story/StoryPage.ets')],
+      ['StoryMoreSheet.ets', read('entry/src/main/ets/feature/story/StoryMoreSheet.ets')],
+      ['PlayerLandscapeDeskRules.ets', read('entry/src/main/ets/feature/player/PlayerLandscapeDeskRules.ets')],
+      ['PlayerPage.ets', read('entry/src/main/ets/feature/player/PlayerPage.ets')],
+      ['LivePlayerPage.ets', read('entry/src/main/ets/feature/live/LivePlayerPage.ets')],
+      ['SettingsAppearancePages.ets', read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets')],
+      ['SettingsPlayerPages.ets', read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets')],
+      ['SettingsRegistry.ets', read('entry/src/main/ets/feature/settings/SettingsRegistry.ets')]
+    ];
+    const map = new Map<string, string>(files);
+
+    assert.equal(map.get('StorageKeys.ets')!.includes("LOCK_NON_PLAYER_PORTRAIT: string = 'lockNonPlayerPortrait'"), true);
+    assert.equal(map.get('PrefsStore.ets')!.includes('lockNonPlayerPortrait: LOCK_NON_PLAYER_PORTRAIT_DEFAULT'), true);
+    assert.equal(map.get('PrefsStore.ets')!.includes("mergeBool('lockNonPlayerPortrait', def.lockNonPlayerPortrait)"), true);
+    assert.equal(map.get('PrefsStore.ets')!.includes('StorageKeys.LOCK_NON_PLAYER_PORTRAIT'), true);
+    assert.equal(map.get('PrefsBackupHelper.ets')!.includes("'lockNonPlayerPortrait'"), true);
+    assert.equal(map.get('PrefsTelemetryRules.ets')!.includes("'lockNonPlayerPortrait'"), true);
+
+    assert.equal(map.get('SafeArea.ets')!.includes('static enterStoryOrientationScope('), true);
+    assert.equal(map.get('SafeArea.ets')!.includes('static leaveStoryOrientationScope('), true);
+    assert.equal(map.get('SafeArea.ets')!.includes('static reconcileNonPlayerOrientation('), true);
+    assert.equal(map.get('SafeArea.ets')!.includes('if (SafeArea.playerOrientationTokens.size > 0)'), true);
+    assert.equal(map.get('Adaptive.ets')!.includes('SafeArea.reconcileNonPlayerOrientation(false)'), true);
+    assert.equal(map.get('EntryAbility.ets')!.includes('SafeArea.reconcileNonPlayerOrientation(false)'), true);
+    assert.equal(map.get('Index.ets')!.includes('@StorageLink(StorageKeys.LOCK_NON_PLAYER_PORTRAIT)'), true);
+    assert.equal(map.get('Index.ets')!.includes('SafeArea.reconcileNonPlayerOrientation(true)'), true);
+
+    // StoryPage must exclusively use story orientation scope
+    assert.equal((map.get('StoryPage.ets')!.match(/SafeArea\.enterStoryOrientationScope\(/g) || []).length, 2);
+    assert.equal((map.get('StoryPage.ets')!.match(/SafeArea\.leaveStoryOrientationScope\(/g) || []).length, 3);
+    assert.equal(map.get('StoryPage.ets')!.includes('enterPlayerOrientationScope'), false);
+    assert.equal(map.get('StoryPage.ets')!.includes('leavePlayerOrientationScope'), false);
+
+    // PlayerPage & LivePlayerPage hold portrait while dims placeholder & avoid leaving landscape on exit
+    assert.equal(map.get('PlayerPage.ets')!.includes('isEffectivePortraitVideoForOrientation'), true);
+    assert.equal(map.get('PlayerPage.ets')!.includes('shouldAllowAutoRotateOnExitToNonPlayer'), true);
+    assert.equal(map.get('PlayerPage.ets')!.includes('shouldAllowAutoRotateOnReturnToStory'), true);
+    assert.equal(map.get('LivePlayerPage.ets')!.includes('isEffectivePortraitLiveForOrientation'), true);
+    assert.equal(map.get('LivePlayerPage.ets')!.includes('shouldAllowAutoRotateOnExitToNonPlayer'), true);
+
+    // Distinct semantic IDs across Appearance, Player (full & simple), and StoryMoreSheet
+    assert.equal(map.get('SettingsAppearancePages.ets')!.includes(".id('settings_appearance_lock_non_player_portrait_toggle')"), true);
+    assert.equal(map.get('SettingsPlayerPages.ets')!.includes(".id('settings_player_lock_non_player_portrait_toggle')"), true);
+    assert.equal(map.get('SettingsPlayerPages.ets')!.includes(".id('settings_player_lock_non_player_portrait_toggle_simple')"), true);
+    assert.equal(map.get('StoryMoreSheet.ets')!.includes(".id('story_more_lock_portrait_toggle')"), true);
+
+    // Zero literal Emoji across all touched files
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of files) {
+      assert.equal(emojiRe.test(src), false, `${label} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 434: Cross-Issue Synthesis & Sibling Reconciliation (#824 / #826 / #827 / #832)
+// ============================================================================
+describe('Suite 434: Cross-Issue Synthesis & Sibling Reconciliation (#824 / #826 / #827 / #832)', () => {
+  it('keeps SafeArea keep-screen-on force API and non-player/Story orientation lifecycle coherently separated', async () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const safeSrc = read('entry/src/main/ets/common/SafeArea.ets');
+
+    // #824 force API remains intact after #832 orientation lifecycle refactor.
+    assert.equal(safeSrc.includes('static enterKeepScreenOn(token: string, force: boolean = false): void'), true);
+    assert.equal(safeSrc.includes('static leaveKeepScreenOn(token: string, force: boolean = false): void'), true);
+    assert.equal((safeSrc.match(/void SafeArea\.syncKeepScreenOnAsync\(force\);/g) || []).length, 2);
+
+    // #832 shared finalizer preserves free-window restore + hook cleanup and reconciles after both player and Story scopes.
+    assert.equal(safeSrc.includes('private static finalizeOrientationScopeState(): void'), true);
+    assert.equal(safeSrc.includes('SafeArea.freeWinFsTracker.hasPendingRestore()'), true);
+    assert.equal(safeSrc.includes('SafeArea.onPlayerScopeEmptyHook();'), true);
+    const leavePlayerIdx = safeSrc.indexOf('static leavePlayerOrientationScope(token: string): void');
+    const leaveStoryIdx = safeSrc.indexOf('static leaveStoryOrientationScope(token: string): void');
+    assert.ok(leavePlayerIdx > 0 && leaveStoryIdx > leavePlayerIdx);
+    const leavePlayerBlock = safeSrc.slice(leavePlayerIdx, leaveStoryIdx);
+    assert.equal(leavePlayerBlock.includes('SafeArea.finalizeOrientationScopeState();'), true);
+    assert.equal(leavePlayerBlock.includes('SafeArea.reconcileNonPlayerOrientation(false);'), true);
+    const leaveStoryBlock = safeSrc.slice(leaveStoryIdx, leaveStoryIdx + 650);
+    assert.equal(leaveStoryBlock.includes('SafeArea.finalizeOrientationScopeState();'), true);
+    assert.equal(leaveStoryBlock.includes('SafeArea.reconcileNonPlayerOrientation(false);'), true);
+
+    // The two preference mechanisms do not share or overwrite runtime flags.
+    const coord = new KeepScreenOnCoordinator();
+    const calls: boolean[] = [];
+    const applyFn = async (wantOn: boolean): Promise<void> => { calls.push(wantOn); };
+    coord.enter('shared_player_kso');
+    await coord.sync(applyFn, false);
+    coord.leave('shared_player_kso');
+    await coord.sync(applyFn, false);
+    coord.enter('shared_story_kso');
+    await coord.sync(applyFn, false);
+    coord.leave('shared_story_kso');
+    await coord.sync(applyFn, true);
+    assert.deepEqual(calls, [true, false, true, false]);
+
+    assert.equal(playerShouldKeepScreenOn({
+      keepScreenOnEnabled: true, pageDisposed: false, pageActive: true, appBackgrounded: false,
+      popCommitted: false, enteringPip: false, openingInAppPip: false, audioOnlyMode: false,
+      playError: '', dataSaverHold: false, cellularConfirmHold: false,
+      isPlaying: false, isBuffering: false, isFullscreen: true
+    }), false);
+    assert.equal(resolveNonPlayerOrientationKind({
+      lockNonPlayerPortrait: true, isLargeScreen: false, isMultiWindow: false
+    }), 'portrait');
+    assert.equal(shouldAllowAutoRotateOnExitToNonPlayer(true, true), false);
+    assert.equal(shouldAllowAutoRotateOnReturnToStory(true, true), false);
+    assert.equal(playerShouldPreserveLandscapeOnPageExit({
+      winW: 844, winH: 390, enteredFromLandscape: true,
+      isLargeScreen: false, isMultiWindow: false, isSystemRotationLocked: false,
+      autoRotatePlayer: true, lockNonPlayerPortrait: true
+    }), false);
+  });
+
+  it('merges #826 comment bar and #832 orientation preferences across store, domains, telemetry, backup, reset and search registry', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.mainCommentInputMode, MAIN_COMMENT_INPUT_BAR);
+    assert.equal(def.lockNonPlayerPortrait, LOCK_NON_PLAYER_PORTRAIT_DEFAULT);
+    assert.equal(def.lockNonPlayerPortrait, false);
+
+    assert.equal(classifyPrefsFieldDomain('mainCommentInputMode'), 'filter');
+    assert.equal(classifyPrefsFieldDomain('lockNonPlayerPortrait'), 'playback');
+    const merged = { ...def, mainCommentInputMode: MAIN_COMMENT_INPUT_FAB, lockNonPlayerPortrait: true };
+    const diff = computeChangedPrefsDomains(def, merged);
+    assert.equal(diff.filter, true);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.general, false);
+
+    const resetCfg = buildResetAppSettings(merged, def, defaultPrefsResetOptions());
+    assert.equal(resetCfg.mainCommentInputMode, MAIN_COMMENT_INPUT_BAR);
+    assert.equal(resetCfg.lockNonPlayerPortrait, false);
+    const summary = summarizeResetImpact(merged, def, defaultPrefsResetOptions(), false, false);
+    assert.equal(summary.totalModified, 2);
+    assert.equal(summary.filterModified, 1);
+    assert.equal(summary.playbackModified, 1);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const storeSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const domainsSrc = read('entry/src/main/ets/core/storage/PrefsDomains.ets');
+    const telemetrySrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    const registrySrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    const dynSettingsSrc = read('entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets');
+    const playerSettingsSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+    const appearanceSrc = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+
+    for (const src of [storeSrc, backupSrc, domainsSrc, telemetrySrc]) {
+      assert.equal(src.includes("'mainCommentInputMode'"), true);
+      assert.equal(src.includes("'lockNonPlayerPortrait'"), true);
+    }
+    assert.equal(keysSrc.includes("MAIN_COMMENT_INPUT_MODE: string = 'mainCommentInputMode'"), true);
+    assert.equal(keysSrc.includes("LOCK_NON_PLAYER_PORTRAIT: string = 'lockNonPlayerPortrait'"), true);
+    assert.equal(storeSrc.includes('mainCommentInputMode: MAIN_COMMENT_INPUT_DEFAULT'), true);
+    assert.equal(storeSrc.includes('lockNonPlayerPortrait: LOCK_NON_PLAYER_PORTRAIT_DEFAULT'), true);
+    assert.equal(storeSrc.includes("AppStorage.setOrCreate(StorageKeys.MAIN_COMMENT_INPUT_MODE"), true);
+    assert.equal(storeSrc.includes('StorageKeys.LOCK_NON_PLAYER_PORTRAIT'), true);
+    assert.equal(storeSrc.includes('normalizeLockNonPlayerPortrait(cfg.lockNonPlayerPortrait)'), true);
+
+    const searchIds = ['sr_main_comment_input_mode', 'sr_lock_non_player_portrait'];
+    for (const id of searchIds) {
+      assert.equal(registrySrc.includes(`id: '${id}'`), true);
+    }
+    const mainItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_main_comment_input_mode')!;
+    const lockItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_lock_non_player_portrait')!;
+    assert.ok(mainItem !== undefined && lockItem !== undefined);
+    for (const q of ['评论区', '遮挡', '悬浮按钮', '发评栏']) {
+      assert.ok(matchSettingsSearchRank(mainItem, q) > 0, `comment bar search query "${q}" must match`);
+    }
+    for (const q of ['锁定竖屏', '关闭自动旋转', '非播放页', 'Story旋转']) {
+      assert.ok(matchSettingsSearchRank(lockItem, q) > 0, `portrait lock search query "${q}" must match`);
+    }
+
+    assert.equal(dynSettingsSrc.includes(".id('settings_main_comment_input_mode_row')"), true);
+    assert.equal(dynSettingsSrc.includes(".id('settings_main_comment_input_mode_sheet')"), true);
+    assert.equal(playerSettingsSrc.includes(".id('settings_player_lock_non_player_portrait_toggle_simple')"), true);
+    assert.equal(playerSettingsSrc.includes(".id('settings_player_lock_non_player_portrait_toggle')"), true);
+    assert.equal(appearanceSrc.includes(".id('settings_appearance_lock_non_player_portrait_toggle')"), true);
+  });
+
+  it('coexists comment bottom bar, Story long-press speed, keep-screen-on cleanup and orientation lock in shared hosts', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const commentTabSrc = read('entry/src/main/ets/feature/player/PlayerCommentTab.ets');
+    const dynamicSrc = read('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    const articleSrc = read('entry/src/main/ets/feature/article/ArticleDetailPage.ets');
+    const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+    const keyboardSrc = read('entry/src/main/ets/feature/player/PlayerKeyboardSpeedBoost.ets');
+    const storyRulesSrc = read('entry/src/main/ets/feature/story/StoryGestureRules.ets');
+
+    // PlayerPage: #824, #826, #827, #832 all meet here without dropping watchers/callbacks/onShown resync.
+    assert.equal(playerSrc.includes('onCommentClosedChange'), true);
+    assert.equal(playerSrc.includes('mainCommentInputMode: this.mainCommentInputMode'), true);
+    assert.equal(playerSrc.includes('resolvePlayerCommentBarTranslateY('), true);
+    assert.equal(playerSrc.includes('onOpenCommentEmote'), true);
+    assert.equal(playerSrc.includes('onOpenCommentPic'), true);
+    assert.equal(playerSrc.includes('normalizeLongPressBoostSpeed(cfg.longPressSpeed)'), true);
+    assert.equal(playerSrc.includes('isEffectivePortraitVideoForOrientation()'), true);
+    assert.equal(playerSrc.includes('shouldAllowAutoRotateOnExitToNonPlayer('), true);
+    assert.equal(playerSrc.includes('shouldAllowAutoRotateOnReturnToStory('), true);
+    assert.equal((playerSrc.match(/@Watch\('onKeepScreenOnDepChange'\)/g) || []).length, 6);
+    assert.equal(playerSrc.includes('shownCfg.autoRotatePlayer,'), true,
+      'PlayerPage onShown must resync rotate policy after re-entering orientation scope');
+
+    // StoryPage: #824 force helper + #827 configured boost + #832 story-only orientation scope.
+    assert.equal(storySrc.includes('SafeArea.enterStoryOrientationScope(this.storyOrientToken);'), true);
+    assert.equal(storySrc.includes('SafeArea.leaveStoryOrientationScope(this.storyOrientToken);'), true);
+    assert.equal(storySrc.includes('enterPlayerOrientationScope'), false);
+    assert.equal(storySrc.includes('leavePlayerOrientationScope'), false);
+    assert.equal(storySrc.includes('cfg.longPressSpeed'), true);
+    assert.equal(storySrc.includes('!cfg.longPressBoostOn'), true);
+    assert.equal(storySrc.includes('SafeArea.enterKeepScreenOn(this.keepScreenOnToken, force);'), true);
+
+    // Live + PiP share #824 force API and #832 effective portrait policy.
+    assert.equal(liveSrc.includes('playError: this.playError,'), true);
+    assert.equal(liveSrc.includes('isEffectivePortraitLiveForOrientation()'), true);
+    assert.equal(liveSrc.includes('shouldAllowAutoRotateOnExitToNonPlayer('), true);
+    assert.equal(liveSrc.includes('SafeArea.enterKeepScreenOn(this.keepScreenOnToken, force);'), true);
+    assert.equal(pipSrc.includes('SafeArea.enterKeepScreenOn(this.keepScreenOnToken, force);'), true);
+    assert.equal(pipSrc.includes('this.isBuffering = false;'), true);
+
+    // #826 hosts: comment bar on all three surfaces, classic FAB preserved in fab mode.
+    assert.equal(commentTabSrc.includes("barId: 'player_comment_bottom_bar_btn'"), true);
+    assert.equal(commentTabSrc.includes('resolvePlayerCommentFooterHeightVp('), true);
+    assert.equal(dynamicSrc.includes("barId: 'dyn_detail_comment_bottom_bar_btn'"), true);
+    assert.equal(articleSrc.includes("barId: 'article_comment_bottom_bar_btn'"), true);
+    assert.equal(shouldShowPlayerCommentBottomBar('bar', false, false, false), true);
+    assert.equal(shouldShowPlayerCommentBottomBar('fab', false, false, false), false);
+    assert.equal(shouldShowDetailCommentBottomBar('bar', true, false), true);
+    assert.equal(shouldShowDetailCommentFab('fab', true, false), true);
+    assert.equal(playerBottomFabKind({
+      bottomDualColumn: false, dualRightTab: 'comments', activeTab: 'comments', isLive: false,
+      compactPanelHeight: false, smartGripOn: false, introScrolled: false,
+      mainCommentInputMode: 'bar', commentClosed: false
+    }), 'none');
+    assert.equal(playerBottomFabKind({
+      bottomDualColumn: false, dualRightTab: 'comments', activeTab: 'comments', isLive: false,
+      compactPanelHeight: false, smartGripOn: false, introScrolled: false,
+      mainCommentInputMode: 'fab', commentClosed: true
+    }), 'none');
+
+    // Shared boost normalization is consumed by keyboard, Story and PlayerPage touch long-press.
+    assert.equal(LONG_PRESS_BOOST_DEFAULT_SPEED, 2.0);
+    assert.equal(normalizeLongPressBoostSpeed(1.5), 1.5);
+    assert.equal(normalizeLongPressBoostSpeed(3.0), 3.0);
+    assert.equal(normalizeLongPressBoostSpeed(0), LONG_PRESS_BOOST_DEFAULT_SPEED);
+    assert.equal(normalizeLongPressBoostSpeed(Number.NaN), LONG_PRESS_BOOST_DEFAULT_SPEED);
+    assert.equal(storyResolveLongPressBoostSpeed(3.0), normalizeLongPressBoostSpeed(3.0));
+    assert.equal(storyLongPressStartSpeed(false, 1.0, 1.0, 3.0), 3.0);
+    assert.equal(storyLongPressStartSpeed(true, 1.5, 1.0, 3.0), 1.5);
+    assert.equal(storySrc.includes("LongPressGesture({ repeat: false, duration: 320 })"), true,
+      'Story keeps its 320ms vertical-feed long-press rhythm while following configured boost speed');
+    assert.equal(keyboardSrc.includes("from './LongPressBoostPolicy'"), true);
+    assert.equal(storyRulesSrc.includes("from '../player/LongPressBoostPolicy'"), true);
+    assert.equal(playerSrc.includes("from './LongPressBoostPolicy'"), true);
+  });
+
+  it('verifies the full #824/#826/#827/#832 touched union contains zero literal Emoji', () => {
+    const files = [
+      'entry/src/main/ets/common/Adaptive.ets',
+      'entry/src/main/ets/common/AppOrientationPolicy.ets',
+      'entry/src/main/ets/common/CommentBottomTriggerBar.ets',
+      'entry/src/main/ets/common/InAppPip.ets',
+      'entry/src/main/ets/common/SafeArea.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/core/api/BiliFavoriteApi.ets',
+      'entry/src/main/ets/core/api/BiliUserApi.ets',
+      'entry/src/main/ets/core/comment/MainCommentInputPolicy.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/entryability/EntryAbility.ets',
+      'entry/src/main/ets/feature/article/ArticleDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/mine/HistoryHelpers.ets',
+      'entry/src/main/ets/feature/mine/HistoryPage.ets',
+      'entry/src/main/ets/feature/player/LongPressBoostPolicy.ets',
+      'entry/src/main/ets/feature/player/PlayerCommentSheets.ets',
+      'entry/src/main/ets/feature/player/PlayerCommentTab.ets',
+      'entry/src/main/ets/feature/player/PlayerKeyboardSpeedBoost.ets',
+      'entry/src/main/ets/feature/player/PlayerLandscapeDeskRules.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerWatchRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets',
+      'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/story/StoryGestureRules.ets',
+      'entry/src/main/ets/feature/story/StoryMoreSheet.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/pages/Index.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
     }
   });
 });

@@ -321,6 +321,7 @@ export default class EntryAbility extends UIAbility {
     }
     CarDisplayMonitor.pollMobilityStatus(false);
     SafeArea.refreshCarDisplayState(true);
+    SafeArea.reconcileNonPlayerOrientation(false);
     Adaptive.refreshFromWindow(false, false);
     LocalMpdServer.shared().markNeedsHealthCheck();
     AvPlayerController.notifyAppBackground(false);
@@ -876,6 +877,7 @@ export default class EntryAbility extends UIAbility {
       Adaptive.attach(win);
       DisplayScale.attachWindowStage(windowStage, win);
       SafeArea.setKeyboardResize(win);
+      SafeArea.reconcileNonPlayerOrientation(false);
     } catch (err) {
       hilog.error(0x0000, TAG, 'configureRestoredWindowChrome failed: %{public}s', JSON.stringify(err));
       DiagLog.record('ERR', 'restore chrome: ' + String(err));
@@ -960,6 +962,7 @@ export default class EntryAbility extends UIAbility {
           Adaptive.attach(win);
           DisplayScale.attachWindowStage(windowStage, win);
           SafeArea.setKeyboardResize(win);
+          SafeArea.reconcileNonPlayerOrientation(false);
         });
       });
     } catch (err) {

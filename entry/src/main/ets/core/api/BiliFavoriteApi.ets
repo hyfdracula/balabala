@@ -68,6 +68,19 @@ export interface HistoryPageResult {
   ok?: boolean;
 }
 
+export interface HistorySearchPageResult {
+  items: VideoCardItem[];
+  page: number;
+  hasMore: boolean;
+  hasMoreFlag?: boolean;
+  pageSize: number;
+  totalCount: number;
+  rawCount: number;
+  ok: boolean;
+  code?: number;
+  message?: string;
+}
+
 export interface WatchLaterPageResult {
   items: VideoCardItem[];
   totalCount: number;
@@ -108,6 +121,152 @@ export class BiliFavoriteApi {
   private static inflightWatchLaterSync: Promise<boolean> | null = null;
   private static inflightWatchLaterSyncTag: string = '';
 
+  private static parseHistoryListItems(
+    list: Object[],
+    historyType: string,
+    stripSearchHtml: boolean
+  ): VideoCardItem[] {
+    const out: VideoCardItem[] = [];
+    const progressIngest: WatchProgressIngestItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const obj: Record<string, Object> | null = asObj(list[i] as Object);
+      if (obj === null) {
+        continue;
+      }
+      const hist: Record<string, Object> | null = asObj(obj['history']);
+      const itemBiz: string = hist !== null && asStr(hist['business']) !== ''
+        ? asStr(hist['business'])
+        : asStr(obj['business']);
+      const oid: number = hist !== null ? asNum(hist['oid']) : 0;
+      const viewAtSec: number = asNum(obj['view_at']);
+      let coverRaw: string = asStr(obj['cover']);
+      if (coverRaw === '') {
+        const coversVal: Object | undefined = obj['covers'];
+        if (Array.isArray(coversVal) && (coversVal as Object[]).length > 0) {
+          coverRaw = asStr((coversVal as Object[])[0]);
+        } else {
+          coverRaw = asStr(coversVal);
+        }
+      }
+      const rawTitleField: string = stripSearchHtml ? Format.stripHtml(asStr(obj['title'])) : asStr(obj['title']);
+      const rawAuthorName: string = stripSearchHtml ? Format.stripHtml(asStr(obj['author_name'])) : asStr(obj['author_name']);
+
+      if (itemBiz === 'live') {
+        if (historyType === 'archive' || oid <= 0) {
+          continue;
+        }
+        const liveSt: number = asNum(obj['live_status'], 0);
+        const badgeRaw: string = asStr(obj['badge']);
+        const liveBadge: string = liveSt === 1
+          ? '直播中'
+          : (liveSt === 2 ? '轮播中' : (badgeRaw !== '' && badgeRaw !== '直播' ? badgeRaw : '未开播'));
+        out.push({
+          id: 'his_live_' + String(oid),
+          bvid: '',
+          aid: oid,
+          cid: 0,
+          title: rawTitleField !== '' ? rawTitleField : ('直播间 ' + oid),
+          cover: Format.imgUrl(coverRaw, 480),
+          ownerName: rawAuthorName,
+          ownerMid: asNum(obj['author_mid']),
+          ownerFace: Format.imgUrl(asStr(obj['author_face']), 100),
+          viewCount: 0,
+          danmakuCount: 0,
+          likeCount: 0,
+          duration: 0,
+          pubdate: viewAtSec,
+          tname: asStr(obj['tag_name']) !== '' ? asStr(obj['tag_name']) : '直播',
+          badgeText: liveBadge,
+          isLive: true,
+          roomId: oid,
+          progressSec: 0,
+          historyBusiness: 'live',
+          liveStatus: liveSt
+        });
+        continue;
+      }
+
+      if (historyType === 'live') {
+        continue;
+      }
+      const bvid: string = hist !== null ? asStr(hist['bvid']) : '';
+      const uriStr: string = asStr(obj['uri']);
+      const histEpIdRaw: number = hist !== null ? asNum(hist['epid']) : 0;
+      const epUriMatch: RegExpMatchArray | null = uriStr.match(/(?:\/bangumi\/play\/ep|\/pgc\/season\/ep\/)(\d+)/i);
+      const ssUriMatch: RegExpMatchArray | null = uriStr.match(/(?:\/bangumi\/play\/ss|\/pgc\/season\/)(\d+)/i);
+      const parsedEpId: number = histEpIdRaw > 0
+        ? Math.floor(histEpIdRaw)
+        : (epUriMatch !== null && epUriMatch.length > 1 ? Math.floor(Number(epUriMatch[1])) : 0);
+      const kidNum: number = asNum(obj['kid']);
+      const parsedSeasonId: number = ssUriMatch !== null && ssUriMatch.length > 1
+        ? Math.floor(Number(ssUriMatch[1]))
+        : (itemBiz === 'pgc' ? (kidNum > 0 ? Math.floor(kidNum) : (oid > 0 ? Math.floor(oid) : 0)) : 0);
+      const isPgcItem: boolean = itemBiz === 'pgc' || parsedEpId > 0 || parsedSeasonId > 0;
+      if (bvid === '' && !(isPgcItem && (parsedEpId > 0 || parsedSeasonId > 0))) {
+        continue;
+      }
+      const prog: number = asNum(obj['progress']);
+      const dur: number = asNum(obj['duration']);
+      const badgeRaw: string = asStr(obj['badge']);
+      const showTitle: string = stripSearchHtml ? Format.stripHtml(asStr(obj['show_title'])) : asStr(obj['show_title']);
+      const displayTitle: string = (isPgcItem && showTitle !== '' && rawTitleField !== '' && rawTitleField.indexOf(showTitle) < 0)
+        ? (rawTitleField + ' ' + showTitle)
+        : (rawTitleField !== '' ? rawTitleField : showTitle);
+      const histRawCharge: boolean = ChargeContentLabel.detectFromRaw(obj) ||
+        ChargeContentLabel.isChargeBadgeText(badgeRaw);
+      if (histRawCharge && bvid !== '') {
+        ChargeContentLabel.rememberVideoCharge(bvid, true);
+      }
+      const histIsCharge: boolean = histRawCharge || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
+      const itemIdKey: string = bvid !== ''
+        ? bvid
+        : (parsedEpId > 0 ? ('ep' + String(parsedEpId)) : ('ss' + String(parsedSeasonId)));
+      out.push({
+        id: 'his_' + itemIdKey,
+        bvid: bvid,
+        aid: oid,
+        cid: hist !== null ? asNum(hist['cid']) : 0,
+        title: displayTitle,
+        cover: Format.imgUrl(coverRaw, 480),
+        ownerName: rawAuthorName !== '' ? rawAuthorName : (isPgcItem ? (badgeRaw !== '' ? badgeRaw : '番剧') : ''),
+        ownerMid: asNum(obj['author_mid']),
+        ownerFace: Format.imgUrl(asStr(obj['author_face']), 100),
+        viewCount: 0,
+        danmakuCount: 0,
+        likeCount: 0,
+        duration: dur,
+        pubdate: viewAtSec,
+        tname: asStr(obj['tag_name']) !== '' ? asStr(obj['tag_name']) : (isPgcItem ? badgeRaw : ''),
+        badgeText: prog < 0 ? '已看完' : (isPgcItem ? badgeRaw : ''),
+        isLive: false,
+        roomId: 0,
+        progressSec: prog < 0 ? dur : prog,
+        isChargeOnly: histIsCharge ? true : undefined,
+        historyBusiness: itemBiz !== '' ? itemBiz : (isPgcItem ? 'pgc' : 'archive'),
+        isBangumi: isPgcItem ? true : undefined,
+        seasonId: parsedSeasonId > 0 ? parsedSeasonId : undefined,
+        epId: parsedEpId > 0 ? parsedEpId : undefined
+      });
+      if (prog < 0 || prog >= 1) {
+        progressIngest.push({
+          bvid: bvid,
+          cid: hist !== null ? asNum(hist['cid']) : 0,
+          epId: parsedEpId > 0 ? parsedEpId : 0,
+          progressSec: prog < 0 ? dur : prog,
+          durationSec: dur,
+          completed: prog < 0,
+          viewAtSec: viewAtSec
+        });
+      }
+    }
+    if (progressIngest.length > 0 && BiliHttp.hasLoginCookie()) {
+      if (sharedWatchProgressIndex.ingestCloudItems(BiliHttp.authIdentityTag(), progressIngest)) {
+        PrefsStore.bumpWatchProgressRev();
+      }
+    }
+    return out;
+  }
+
   static async fetchHistory(
     max: number = 0,
     viewAt: number = 0,
@@ -139,137 +298,9 @@ export class BiliFavoriteApi {
     const cursor: Record<string, Object> | null = asObj(data['cursor']);
     const list = data['list'];
     const rawCount: number = Array.isArray(list) ? list.length : 0;
-    const out: VideoCardItem[] = [];
-    const progressIngest: WatchProgressIngestItem[] = [];
-    if (Array.isArray(list)) {
-      for (let i = 0; i < list.length; i++) {
-        const obj: Record<string, Object> | null = asObj(list[i] as Object);
-        if (obj === null) {
-          continue;
-        }
-        const hist: Record<string, Object> | null = asObj(obj['history']);
-        const itemBiz: string = hist !== null && asStr(hist['business']) !== ''
-          ? asStr(hist['business'])
-          : asStr(obj['business']);
-        const oid: number = hist !== null ? asNum(hist['oid']) : 0;
-        const viewAtSec: number = asNum(obj['view_at']);
-        const coverRaw: string = asStr(obj['cover']) !== '' ? asStr(obj['cover']) : asStr(obj['covers']);
-
-        if (itemBiz === 'live') {
-          if (historyType === 'archive' || oid <= 0) {
-            continue;
-          }
-          const liveSt: number = asNum(obj['live_status'], 0);
-          const badgeRaw: string = asStr(obj['badge']);
-          const liveBadge: string = liveSt === 1
-            ? '直播中'
-            : (liveSt === 2 ? '轮播中' : (badgeRaw !== '' && badgeRaw !== '直播' ? badgeRaw : '未开播'));
-          out.push({
-            id: 'his_live_' + String(oid),
-            bvid: '',
-            aid: oid,
-            cid: 0,
-            title: asStr(obj['title']) !== '' ? asStr(obj['title']) : ('直播间 ' + oid),
-            cover: Format.imgUrl(coverRaw, 480),
-            ownerName: asStr(obj['author_name']),
-            ownerMid: asNum(obj['author_mid']),
-            ownerFace: Format.imgUrl(asStr(obj['author_face']), 100),
-            viewCount: 0,
-            danmakuCount: 0,
-            likeCount: 0,
-            duration: 0,
-            pubdate: viewAtSec,
-            tname: asStr(obj['tag_name']) !== '' ? asStr(obj['tag_name']) : '直播',
-            badgeText: liveBadge,
-            isLive: true,
-            roomId: oid,
-            progressSec: 0,
-            historyBusiness: 'live',
-            liveStatus: liveSt
-          });
-          continue;
-        }
-
-        if (historyType === 'live') {
-          continue;
-        }
-        const bvid: string = hist !== null ? asStr(hist['bvid']) : '';
-        const uriStr: string = asStr(obj['uri']);
-        const histEpIdRaw: number = hist !== null ? asNum(hist['epid']) : 0;
-        const epUriMatch: RegExpMatchArray | null = uriStr.match(/(?:\/bangumi\/play\/ep|\/pgc\/season\/ep\/)(\d+)/i);
-        const ssUriMatch: RegExpMatchArray | null = uriStr.match(/(?:\/bangumi\/play\/ss|\/pgc\/season\/)(\d+)/i);
-        const parsedEpId: number = histEpIdRaw > 0
-          ? Math.floor(histEpIdRaw)
-          : (epUriMatch !== null && epUriMatch.length > 1 ? Math.floor(Number(epUriMatch[1])) : 0);
-        const kidNum: number = asNum(obj['kid']);
-        const parsedSeasonId: number = ssUriMatch !== null && ssUriMatch.length > 1
-          ? Math.floor(Number(ssUriMatch[1]))
-          : (itemBiz === 'pgc' ? (kidNum > 0 ? Math.floor(kidNum) : (oid > 0 ? Math.floor(oid) : 0)) : 0);
-        const isPgcItem: boolean = itemBiz === 'pgc' || parsedEpId > 0 || parsedSeasonId > 0;
-        if (bvid === '' && !(isPgcItem && (parsedEpId > 0 || parsedSeasonId > 0))) {
-          continue;
-        }
-        const prog: number = asNum(obj['progress']);
-        const dur: number = asNum(obj['duration']);
-        const badgeRaw: string = asStr(obj['badge']);
-        const showTitle: string = asStr(obj['show_title']);
-        const rawTitle: string = asStr(obj['title']);
-        const displayTitle: string = (isPgcItem && showTitle !== '' && rawTitle !== '' && rawTitle.indexOf(showTitle) < 0)
-          ? (rawTitle + ' ' + showTitle)
-          : (rawTitle !== '' ? rawTitle : showTitle);
-        const histRawCharge: boolean = ChargeContentLabel.detectFromRaw(obj) ||
-          ChargeContentLabel.isChargeBadgeText(badgeRaw);
-        if (histRawCharge && bvid !== '') {
-          ChargeContentLabel.rememberVideoCharge(bvid, true);
-        }
-        const histIsCharge: boolean = histRawCharge || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
-        const itemIdKey: string = bvid !== ''
-          ? bvid
-          : (parsedEpId > 0 ? ('ep' + String(parsedEpId)) : ('ss' + String(parsedSeasonId)));
-        out.push({
-          id: 'his_' + itemIdKey,
-          bvid: bvid,
-          aid: oid,
-          cid: hist !== null ? asNum(hist['cid']) : 0,
-          title: displayTitle,
-          cover: Format.imgUrl(coverRaw, 480),
-          ownerName: asStr(obj['author_name']) !== '' ? asStr(obj['author_name']) : (isPgcItem ? (badgeRaw !== '' ? badgeRaw : '番剧') : ''),
-          ownerMid: asNum(obj['author_mid']),
-          ownerFace: Format.imgUrl(asStr(obj['author_face']), 100),
-          viewCount: 0,
-          danmakuCount: 0,
-          likeCount: 0,
-          duration: dur,
-          pubdate: viewAtSec,
-          tname: asStr(obj['tag_name']) !== '' ? asStr(obj['tag_name']) : (isPgcItem ? badgeRaw : ''),
-          badgeText: prog < 0 ? '已看完' : (isPgcItem ? badgeRaw : ''),
-          isLive: false,
-          roomId: 0,
-          progressSec: prog < 0 ? dur : prog,
-          isChargeOnly: histIsCharge ? true : undefined,
-          historyBusiness: itemBiz !== '' ? itemBiz : (isPgcItem ? 'pgc' : 'archive'),
-          isBangumi: isPgcItem ? true : undefined,
-          seasonId: parsedSeasonId > 0 ? parsedSeasonId : undefined,
-          epId: parsedEpId > 0 ? parsedEpId : undefined
-        });
-        if (prog < 0 || prog >= 1) {
-          progressIngest.push({
-            bvid: bvid,
-            cid: hist !== null ? asNum(hist['cid']) : 0,
-            epId: parsedEpId > 0 ? parsedEpId : 0,
-            progressSec: prog < 0 ? dur : prog,
-            durationSec: dur,
-            completed: prog < 0,
-            viewAtSec: viewAtSec
-          });
-        }
-      }
-    }
-    if (progressIngest.length > 0 && BiliHttp.hasLoginCookie()) {
-      if (sharedWatchProgressIndex.ingestCloudItems(BiliHttp.authIdentityTag(), progressIngest)) {
-        PrefsStore.bumpWatchProgressRev();
-      }
-    }
+    const out: VideoCardItem[] = Array.isArray(list)
+      ? BiliFavoriteApi.parseHistoryListItems(list as Object[], historyType, false)
+      : [];
     const nextMaxVal: number = cursor !== null ? asNum(cursor['max']) : 0;
     const nextViewAtVal: number = cursor !== null ? asNum(cursor['view_at']) : 0;
     const nextBizVal: string = cursor !== null ? asStr(cursor['business']) : '';
@@ -282,6 +313,96 @@ export class BiliFavoriteApi {
       nextViewAt: nextViewAtVal,
       nextBusiness: nextBizVal,
       hasMore: rawCount > 0 && cursorAdvanced && cursorPs !== 0,
+      ok: true
+    };
+  }
+
+  /** 按关键词检索 B 站云端全量观看历史（支持分页 `pn` 与业务分栏 `all / archive / live`） */
+  static async searchHistory(
+    keyword: string,
+    page: number = 1,
+    business: string = 'all'
+  ): Promise<HistorySearchPageResult> {
+    const cleanKeyword: string = keyword.replace(/\s+/g, ' ').trim();
+    const safePage: number = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1;
+    const safeBusiness: string = (business === 'archive' || business === 'live') ? business : 'all';
+    if (cleanKeyword === '') {
+      return {
+        items: [],
+        page: safePage,
+        hasMore: false,
+        pageSize: 0,
+        totalCount: 0,
+        rawCount: 0,
+        ok: true
+      };
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/web-interface/history/search',
+      {
+        'pn': String(safePage),
+        'keyword': cleanKeyword,
+        'business': safeBusiness
+      },
+      { 'referer': 'https://www.bilibili.com/account/history' }
+    );
+    if (!res.ok || res.raw === null) {
+      return {
+        items: [],
+        page: safePage,
+        hasMore: false,
+        pageSize: 0,
+        totalCount: 0,
+        rawCount: 0,
+        ok: false,
+        code: res.code,
+        message: res.message
+      };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    if (data === null) {
+      return {
+        items: [],
+        page: safePage,
+        hasMore: false,
+        pageSize: 0,
+        totalCount: 0,
+        rawCount: 0,
+        ok: true
+      };
+    }
+    const list = data['list'];
+    const rawCount: number = Array.isArray(list) ? list.length : 0;
+    const out: VideoCardItem[] = Array.isArray(list)
+      ? BiliFavoriteApi.parseHistoryListItems(list as Object[], safeBusiness, true)
+      : [];
+    const hasMoreRaw: Object | undefined = data['has_more'];
+    const hasMoreFlag: boolean | undefined = typeof hasMoreRaw === 'boolean' ? (hasMoreRaw as boolean) : undefined;
+    const pageObj: Record<string, Object> | null = asObj(data['page']);
+    const respPn: number = pageObj !== null ? Math.floor(asNum(pageObj['pn'], safePage)) : safePage;
+    const respPs: number = pageObj !== null ? Math.floor(asNum(pageObj['ps'], 0)) : 0;
+    const respTotalRaw: number = pageObj !== null ? Math.floor(asNum(pageObj['total'], 0)) : 0;
+    const respCountRaw: number = pageObj !== null ? Math.floor(asNum(pageObj['count'], 0)) : 0;
+    const totalCount: number = respTotalRaw > 0 ? respTotalRaw : (respCountRaw > 0 ? respCountRaw : 0);
+    let hasMore: boolean = false;
+    if (rawCount > 0) {
+      if (hasMoreFlag !== undefined) {
+        hasMore = hasMoreFlag;
+      } else if (totalCount > 0) {
+        const effectivePs: number = respPs > 0 ? respPs : rawCount;
+        hasMore = effectivePs > 0 && (respPn * effectivePs) < totalCount;
+      } else {
+        hasMore = rawCount >= (respPs > 0 ? respPs : 20);
+      }
+    }
+    return {
+      items: out,
+      page: respPn > 0 ? respPn : safePage,
+      hasMore: hasMore,
+      hasMoreFlag: hasMoreFlag,
+      pageSize: respPs,
+      totalCount: totalCount,
+      rawCount: rawCount,
       ok: true
     };
   }

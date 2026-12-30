@@ -5,6 +5,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
+import { LOCK_NON_PLAYER_PORTRAIT_DEFAULT } from '../common/AppOrientationPolicy';
 import { CarDisplayMonitor } from '../common/CarDisplayMonitor';
 import { DisplayScale } from '../common/DisplayScale';
 import { AppIconCatalog, ParsedIconCombo } from '../common/AppIconCatalog';
@@ -286,6 +287,7 @@ struct Index {
   @StorageProp(StorageKeys.CLIPBOARD_LINK_PROMPT) @Watch('onClipboardLinkPromptChanged') clipboardLinkPromptOn: boolean = CLIPBOARD_LINK_PROMPT_DEFAULT;
   @StorageProp(StorageKeys.CLIPBOARD_LINK_PROMPT_SCOPE) @Watch('onClipboardLinkPromptChanged') clipboardLinkPromptScope: string = CLIPBOARD_LINK_PROMPT_SCOPE_DEFAULT;
   @StorageProp(StorageKeys.IMAGE_SAVE_LOCATION) imageSaveLocation: ImageSaveLocationMode = IMAGE_SAVE_LOCATION_GALLERY;
+  @StorageLink(StorageKeys.LOCK_NON_PLAYER_PORTRAIT) @Watch('onLockNonPlayerPortraitChange') lockNonPlayerPortrait: boolean = LOCK_NON_PLAYER_PORTRAIT_DEFAULT;
 
   @State private themeMode: string = THEME_AUTO;
   @State private privacyAccepted: boolean = PrefsStore.isPrivacyAccepted();
@@ -402,6 +404,10 @@ struct Index {
   private lastRootBackHomeTab: string = '';
   private readonly bigImgDarkToken: string = SafeArea.newDarkToken('big_img');
   private readonly navBarTrans: NavBarTransitionHost = new NavBarTransitionHost();
+
+  private onLockNonPlayerPortraitChange(): void {
+    SafeArea.reconcileNonPlayerOrientation(true);
+  }
 
   private resetDoubleBackExitState(): void {
     this.lastRootBackAt = 0;

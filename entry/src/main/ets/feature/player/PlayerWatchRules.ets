@@ -1,5 +1,6 @@
 import { Format } from '../../common/Format';
 import { SegmentOption } from '../../common/SlidingSegment';
+import { isMainCommentFabMode } from '../../core/comment/MainCommentInputPolicy';
 
 /**
  * 播放页 `@Watch` 联动规则纯函数集合：
@@ -39,8 +40,8 @@ export interface KeepScreenOnInput {
   cellularConfirmHold: boolean;
   isPlaying: boolean;
   isBuffering: boolean;
-  /** 保留字段兼容调用方；全屏仅是显示形态，不参与常亮判定，暂停后（含定时停止）须释放常亮以便系统息屏。 */
-  isFullscreen: boolean;
+  /** 兼容历史调用透传字段；全屏态下暂停、播完或定时停止同样须释放常亮以允许自动息屏（#824）。 */
+  isFullscreen?: boolean;
 }
 
 export interface LiveKeepScreenOnInput {
@@ -49,10 +50,12 @@ export interface LiveKeepScreenOnInput {
   pageActive: boolean;
   appBackgrounded: boolean;
   audioOnlyMode: boolean;
+  /** 直播下播/连接中断等错误文案；非空时立即释放常亮（兼容历史调用缺省）。 */
+  playError?: string;
   isPlaying: boolean;
   isBuffering: boolean;
-  /** 保留字段兼容调用方；全屏仅是显示形态，不参与常亮判定。 */
-  isFullscreen: boolean;
+  /** 兼容历史调用透传字段；直播全屏暂停、定时停止或下播报错同样须释放常亮（#824）。 */
+  isFullscreen?: boolean;
 }
 
 export interface BottomFabInput {
@@ -63,6 +66,10 @@ export interface BottomFabInput {
   compactPanelHeight: boolean;
   smartGripOn: boolean;
   introScrolled: boolean;
+  /** 主评论发评入口样式；缺省按 'fab' 兼容历史单测直调，业务端显式传入 `mainCommentInputMode`。 */
+  mainCommentInputMode?: string;
+  /** 评论区是否已关闭；关闭时不展示写评论悬浮圆钮。 */
+  commentClosed?: boolean;
 }
 
 export type BottomFabKind = 'compose' | 'quick' | 'none';
@@ -223,9 +230,9 @@ export function playerTabIndexOf(tabs: SegmentOption[], id: string): number {
 }
 
 /**
- * 屏幕常亮：仅在用户开启常亮、页面前台可见且真正在看视频时保持；
- * 关闭常亮开关、听视频、出错、省流/流量确认拦截、退后台、进画中画、正在退出页面时一律释放，避免息屏失效耗电。
- * 全屏只是显示形态：全屏下暂停（手动暂停或定时停止）不再保持常亮，释放窗口常亮后由系统按息屏超时熄屏。
+ * 屏幕常亮：仅在用户开启常亮、页面前台可见且真正在播放或缓冲视频时保持；
+ * 关闭常亮开关、暂停、播完、定时停止、听视频、出错、省流/流量确认拦截、退后台、进画中画、正在退出页面时
+ * 无论是否全屏一律释放，确保系统按设定时长正常自动息屏（#824）。
  */
 export function playerShouldKeepScreenOn(input: KeepScreenOnInput): boolean {
   if (input.keepScreenOnEnabled === false) {
@@ -242,12 +249,13 @@ export function playerShouldKeepScreenOn(input: KeepScreenOnInput): boolean {
 }
 
 /**
- * 直播间屏幕常亮：与点播共用同一设置开关，并在切至「听直播」纯音频或退后台时自动释放常亮省电。
- * 与点播一致：全屏下暂停或缓冲结束后释放常亮。
+ * 直播间屏幕常亮：与点播共用同一设置开关，仅在前台真正在播放或缓冲画面时保持常亮；
+ * 暂停、定时停止、直播结束/报错、切至「听直播」纯音频或退后台时无论是否全屏均自动释放省电（#824）。
  */
 export function liveShouldKeepScreenOn(input: LiveKeepScreenOnInput): boolean {
   if (input.keepScreenOnEnabled === false || input.pageDisposed || !input.pageActive ||
-    input.appBackgrounded || input.audioOnlyMode) {
+    input.appBackgrounded || input.audioOnlyMode ||
+    (input.playError !== undefined && input.playError !== '')) {
     return false;
   }
   return input.isPlaying || input.isBuffering;
@@ -261,7 +269,11 @@ export function playerBottomFabKind(input: BottomFabInput): BottomFabKind {
   const commentsVisible: boolean = input.bottomDualColumn
     ? input.dualRightTab === 'comments'
     : input.activeTab === 'comments';
-  if (commentsVisible && !input.isLive && !input.compactPanelHeight) {
+  const composeFabEnabled: boolean = input.mainCommentInputMode === undefined
+    ? true
+    : isMainCommentFabMode(input.mainCommentInputMode);
+  if (commentsVisible && !input.isLive && !input.compactPanelHeight &&
+    input.commentClosed !== true && composeFabEnabled) {
     return 'compose';
   }
   if (!input.bottomDualColumn && input.activeTab !== 'comments' && !input.isLive &&

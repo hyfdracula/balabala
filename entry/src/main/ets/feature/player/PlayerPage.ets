@@ -10,6 +10,11 @@ import {
   Adaptive,
   isCompactHeight
 } from '../../common/Adaptive';
+import {
+  shouldAllowAutoRotateOnExitToNonPlayer,
+  shouldAllowAutoRotateOnReturnToStory,
+  shouldHoldPortraitForPlayerRotationPolicy
+} from '../../common/AppOrientationPolicy';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
@@ -239,6 +244,10 @@ import {
   resolveCommentCopyToastText,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
+import {
+  MAIN_COMMENT_INPUT_DEFAULT,
+  resolvePlayerCommentBarTranslateY
+} from '../../core/comment/MainCommentInputPolicy';
 import {
   isSubReplyFabMode,
   resolveSubReplyBackStep,
@@ -482,6 +491,7 @@ import {
   resolvePlayerKeyboardShortcutBlocked,
   shouldRestorePlayerKeyFocusOnModalClose
 } from './PlayerKeyboardSpeedBoost';
+import { normalizeLongPressBoostSpeed } from './LongPressBoostPolicy';
 import {
   BRIGHTNESS_HAPTIC_MAX,
   BRIGHTNESS_HAPTIC_MIN,
@@ -1146,6 +1156,7 @@ export struct PlayerPage {
   @StorageLink('itemEnterAnim') @Watch('onPlayerItemEnterAnimChange') itemEnterAnim: string = PrefsStore.settings().itemEnterAnim;
   @StorageLink('smartGripOn') @Watch('onPlayerBottomFabDepsChange') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
+  @StorageLink(StorageKeys.MAIN_COMMENT_INPUT_MODE) @Watch('onPlayerBottomFabDepsChange') mainCommentInputMode: string = MAIN_COMMENT_INPUT_DEFAULT;
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
   @StorageLink('filterRev') @Watch('onFilterSettingsRev') filterRev: number = 0;
@@ -1378,8 +1389,8 @@ export struct PlayerPage {
   @State private videoPanY: number = 0;
   @State private gestureHud: PlayerGestureHudModel = new PlayerGestureHudModel();
   @State private volPanel: PlayerVolumePanelModel = new PlayerVolumePanelModel();
-  @State private dataSaverHold: boolean = false;
-  @State private cellularConfirmHold: boolean = false;
+  @State @Watch('onKeepScreenOnDepChange') private dataSaverHold: boolean = false;
+  @State @Watch('onKeepScreenOnDepChange') private cellularConfirmHold: boolean = false;
   @State private videoCollapsed: boolean = false;
   @State private videoCollapseProgress: number = 0;
   @State private videoCollapseDragging: boolean = false;
@@ -1572,7 +1583,7 @@ export struct PlayerPage {
   @State private commentLoadingMore: boolean = false;
   @State private commentHasMore: boolean = true;
   @State private commentLoadError: string = '';
-  @State @Watch('syncCommentTabLabel') private commentClosed: boolean = false;
+  @State @Watch('onCommentClosedChange') private commentClosed: boolean = false;
   @State private commentFilteredOutCount: number = 0;
   @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
@@ -2751,6 +2762,7 @@ export struct PlayerPage {
         this.cancelKeyboardRightHold(true);
         this.recordCompletedProgressNow();
         this.isPlaying = false;
+        this.isBuffering = false;
         this.pipDmCtrl.setPlaying(false);
         this.playStartPending = false;
         this.silentPausedByDoubleTap = false;
@@ -3229,7 +3241,11 @@ export struct PlayerPage {
 
     if (!this.heroPushSurfaceDeferred && !adoptedOk && !this.navPushTransitionActive) {
       if (!this.isFullscreen) {
-        void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, this.isPortraitVideo());
+        void SafeArea.syncPlayerAutoRotatePolicy(
+          cfg.autoRotatePlayer,
+          this.isFullscreen,
+          this.isEffectivePortraitVideoForOrientation()
+        );
       }
       this.syncGravitySensorWatch();
     } else {
@@ -4711,7 +4727,11 @@ export struct PlayerPage {
         this.deferredPostPushShownSync = false;
         const cfgSync: AppSettings = PrefsStore.settings();
         if (!this.isFullscreen) {
-          void SafeArea.syncPlayerAutoRotatePolicy(cfgSync.autoRotatePlayer, this.isFullscreen, this.isPortraitVideo());
+          void SafeArea.syncPlayerAutoRotatePolicy(
+            cfgSync.autoRotatePlayer,
+            this.isFullscreen,
+            this.isEffectivePortraitVideoForOrientation()
+          );
         }
         SafeArea.scheduleSettledInsetsRefresh();
         this.syncGravitySensorWatch();
@@ -6580,6 +6600,7 @@ export struct PlayerPage {
   }
 
   private shouldPreserveLandscapeOnExit(): boolean {
+    const cfg: AppSettings = PrefsStore.settings();
     return playerShouldPreserveLandscapeOnPageExit({
       winW: this.winWidthVp,
       winH: this.winHeightVp,
@@ -6587,7 +6608,8 @@ export struct PlayerPage {
       isLargeScreen: SafeArea.isLargeScreenFormFactor(),
       isMultiWindow: SafeArea.isCurrentMultiWindow(),
       isSystemRotationLocked: SafeArea.isSystemRotationLocked(),
-      autoRotatePlayer: PrefsStore.settings().autoRotatePlayer
+      autoRotatePlayer: cfg.autoRotatePlayer,
+      lockNonPlayerPortrait: cfg.lockNonPlayerPortrait
     });
   }
 
@@ -6595,7 +6617,11 @@ export struct PlayerPage {
     if (this.shouldPreserveLandscapeOnExit()) {
       void SafeArea.exitFullscreenPreserveOrientation();
     } else {
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
+      const allowAutoRotate: boolean = shouldAllowAutoRotateOnExitToNonPlayer(
+        PrefsStore.settings().lockNonPlayerPortrait,
+        true
+      );
+      void SafeArea.setFullscreenPlayer(false, false, false, allowAutoRotate);
     }
   }
 
@@ -7100,6 +7126,16 @@ export struct PlayerPage {
 
   private isPortraitVideo(): boolean {
     return geoIsPortraitVideo(this.videoW, this.videoH);
+  }
+
+  private isEffectivePortraitVideoForOrientation(): boolean {
+    return shouldHoldPortraitForPlayerRotationPolicy(
+      PrefsStore.settings().lockNonPlayerPortrait,
+      this.isPortraitVideo(),
+      this.isFullscreen,
+      this.videoW,
+      this.videoH
+    );
   }
 
   private isPortraitFullscreen(): boolean {
@@ -9964,7 +10000,12 @@ export struct PlayerPage {
     if (this.isFullscreen) {
       this.isFullscreen = false;
       this.infoPanelMounted = true;
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
+      void SafeArea.setFullscreenPlayer(
+        false,
+        false,
+        false,
+        shouldAllowAutoRotateOnExitToNonPlayer(PrefsStore.settings().lockNonPlayerPortrait, true)
+      );
     }
     this.stack.pushPathByName('up_space', p);
   }
@@ -10152,7 +10193,13 @@ export struct PlayerPage {
       this.panelFsOpacity = 1;
       this.screenLocked = false;
       this.sessionFsOrientOverride = 'none';
-      void SafeArea.setFullscreenPlayer(false, false, false, PrefsStore.settings().autoRotatePlayer);
+      const storyCfg: AppSettings = PrefsStore.settings();
+      void SafeArea.setFullscreenPlayer(
+        false,
+        false,
+        false,
+        shouldAllowAutoRotateOnReturnToStory(storyCfg.lockNonPlayerPortrait, storyCfg.autoRotatePlayer)
+      );
     }
     this.pageActive = false;
     this.cancelPendingFgPipTimers();
@@ -10714,7 +10761,12 @@ export struct PlayerPage {
     if (wasFullscreen) {
       this.isFullscreen = false;
       this.screenLocked = false;
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
+      void SafeArea.setFullscreenPlayer(
+        false,
+        false,
+        false,
+        shouldAllowAutoRotateOnExitToNonPlayer(PrefsStore.settings().lockNonPlayerPortrait, true)
+      );
     }
     this.cancelPendingFgPipTimers();
     const willHeroCard: boolean = !clearToHome && !openPlayerPage && this.canHeroPopToCard();
@@ -11028,12 +11080,9 @@ export struct PlayerPage {
 
   private syncKeepScreenOnState(force: boolean = false): void {
     if (this.shouldKeepScreenOn()) {
-      SafeArea.enterKeepScreenOn(this.keepScreenOnToken);
-      if (force) {
-        void SafeArea.syncKeepScreenOnAsync(true);
-      }
+      SafeArea.enterKeepScreenOn(this.keepScreenOnToken, force);
     } else {
-      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken, force);
     }
   }
 
@@ -11151,7 +11200,11 @@ export struct PlayerPage {
     this.autoRotateLargeScreenFs = cfg.autoRotateLargeScreenFullscreen;
     this.autoRotateReturnComments = cfg.autoRotateReturnComments;
     this.autoSystemPipEnabled = cfg.autoSystemPipOnBackground;
-    void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, this.isPortraitVideo());
+    void SafeArea.syncPlayerAutoRotatePolicy(
+      cfg.autoRotatePlayer,
+      this.isFullscreen,
+      this.isEffectivePortraitVideoForOrientation()
+    );
     this.syncGravitySensorWatch();
     this.syncAutoSystemPiP();
     if (cfg.autoRotatePlayer) {
@@ -17503,7 +17556,12 @@ export struct PlayerPage {
           this.isFullscreen = false;
           this.infoPanelMounted = true;
           this.panelFsOpacity = 1;
-          void SafeArea.setFullscreenPlayer(false, false, false, true);
+          void SafeArea.setFullscreenPlayer(
+            false,
+            false,
+            false,
+            shouldAllowAutoRotateOnExitToNonPlayer(PrefsStore.settings().lockNonPlayerPortrait, true)
+          );
         }
         this.stack.pushPathByName('settings_sponsor', null);
       }
@@ -19193,7 +19251,11 @@ export struct PlayerPage {
     this.autoRotateMode = patch.resolvedMode;
     this.gravitySuppressedTarget = '';
     PrefsStore.saveSettings(cfg);
-    void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, this.isPortraitVideo());
+    void SafeArea.syncPlayerAutoRotatePolicy(
+      cfg.autoRotatePlayer,
+      this.isFullscreen,
+      this.isEffectivePortraitVideoForOrientation()
+    );
     this.syncGravitySensorWatch();
     Toast.playerInfo('横屏自动全屏：' + autoRotateModeLabel(this.autoRotateMode));
   }
@@ -19240,6 +19302,7 @@ export struct PlayerPage {
       return;
     }
     const wasPortrait: boolean = this.isPortraitVideo();
+    const wasEffectivePortrait: boolean = this.isEffectivePortraitVideoForOrientation();
     this.videoW = w;
     this.videoH = h;
     if (this.avCtrl !== null) {
@@ -19247,6 +19310,7 @@ export struct PlayerPage {
     }
     this.syncColorDisplayState();
     const nowPortrait: boolean = this.isPortraitVideo();
+    const nowEffectivePortrait: boolean = this.isEffectivePortraitVideoForOrientation();
     if (!this.userOverrodeAspectInVideo) {
       const defAspect: string = this.resolveDefaultAspectMode(nowPortrait);
       if (this.aspectMode !== defAspect) {
@@ -19259,15 +19323,16 @@ export struct PlayerPage {
       this.tryAutoExpandPortraitForCurrentSession(true);
     }
     this.syncNonFsAdaptiveStageHeight(true);
-    if (wasPortrait !== nowPortrait && this.pageActive && !this.pageDisposed && !this.popCommitted &&
+    if ((wasPortrait !== nowPortrait || wasEffectivePortrait !== nowEffectivePortrait) &&
+      this.pageActive && !this.pageDisposed && !this.popCommitted &&
       !this.appBackgrounded && !AvPlayerController.isAppInBackground() && !this.isSystemPipInFlight()) {
       const cfg: AppSettings = PrefsStore.settings();
-      void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowPortrait);
+      void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowEffectivePortrait);
       if (this.isFullscreen) {
         void SafeArea.syncLandscapeMultiWindowForPlayer(true, this.resolveEffectivePortraitFs(false, true));
       }
       this.syncGravitySensorWatch();
-      if (!this.isFullscreen) {
+      if (!this.isFullscreen && wasPortrait !== nowPortrait) {
         this.syncPanelViewportIfVisible();
       }
     }
@@ -19277,7 +19342,7 @@ export struct PlayerPage {
     const cfg: AppSettings = PrefsStore.settings();
     return playerCanAutoRotateFullscreen({
       autoRotatePlayer: cfg.autoRotatePlayer,
-      isPortraitVideo: this.isPortraitVideo(),
+      isPortraitVideo: this.isEffectivePortraitVideoForOrientation(),
       isMultiWindow: SafeArea.isCurrentMultiWindow(),
       isLargeScreen: SafeArea.isLargeScreenFormFactor(),
       autoRotateLargeScreenFullscreen: cfg.autoRotateLargeScreenFullscreen
@@ -19357,7 +19422,7 @@ export struct PlayerPage {
     const cfg: AppSettings = PrefsStore.settings();
     const isLargeNow: boolean = SafeArea.isLargeScreenFormFactor();
     const isMultiWin: boolean = SafeArea.isCurrentMultiWindow();
-    const isPortVideo: boolean = this.isPortraitVideo();
+    const isPortVideo: boolean = this.isEffectivePortraitVideoForOrientation();
     const hasModal: boolean = this.hasBlockingModalForAutoRotate();
     if (!pipNow) {
       this.reconcileFoldOrientation(true);
@@ -19981,7 +20046,12 @@ export struct PlayerPage {
       this.screenLocked = false;
       this.clearHideTimer();
       this.controlsVisible = false;
-      void SafeArea.setFullscreenPlayer(false, false, false, cfg.autoRotatePlayer);
+      void SafeArea.setFullscreenPlayer(
+        false,
+        false,
+        false,
+        shouldAllowAutoRotateOnReturnToStory(cfg.lockNonPlayerPortrait, cfg.autoRotatePlayer)
+      );
       this.sessionScope.schedulePage('fs.pendingExit', 700, () => { this.finishPendingExitFullscreen(); });
       return;
     }
@@ -19991,7 +20061,12 @@ export struct PlayerPage {
     this.isFullscreen = false;
     this.popCommitted = true;
     this.pageActive = false;
-    void SafeArea.setFullscreenPlayer(false, false, false, cfg.autoRotatePlayer);
+    void SafeArea.setFullscreenPlayer(
+      false,
+      false,
+      false,
+      shouldAllowAutoRotateOnReturnToStory(cfg.lockNonPlayerPortrait, cfg.autoRotatePlayer)
+    );
     this.stack.pop(false);
   }
 
@@ -20795,6 +20870,7 @@ export struct PlayerPage {
         }
         SafeArea.stopGravityRotationWatch(this.playerOrientToken);
         this.tryAbortPendingExitFsInBgOrPip(true, 'pip_start');
+        this.syncKeepScreenOnState(false);
       } else {
         this.sessionScope.cancelPage('pip.fgAutoStop');
         SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg(), false);
@@ -20892,6 +20968,7 @@ export struct PlayerPage {
       }
       if (!ok) {
         this.enteringPip = false;
+        this.syncKeepScreenOnState(false);
         this.scheduleVolPanelWarmup(220);
         SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg(), false);
         if (PrefsStore.settings().inAppPipEnabled && this.canOpenInAppMiniWindow()) {
@@ -22345,7 +22422,12 @@ export struct PlayerPage {
           this.isFullscreen = false;
           this.infoPanelMounted = true;
           this.panelFsOpacity = 1;
-          void SafeArea.setFullscreenPlayer(false, false, false, true);
+          void SafeArea.setFullscreenPlayer(
+            false,
+            false,
+            false,
+            shouldAllowAutoRotateOnExitToNonPlayer(PrefsStore.settings().lockNonPlayerPortrait, true)
+          );
         }
         this.stack.pushPathByName('login', null);
       },
@@ -22355,7 +22437,12 @@ export struct PlayerPage {
           this.isFullscreen = false;
           this.infoPanelMounted = true;
           this.panelFsOpacity = 1;
-          void SafeArea.setFullscreenPlayer(false, false, false, true);
+          void SafeArea.setFullscreenPlayer(
+            false,
+            false,
+            false,
+            shouldAllowAutoRotateOnExitToNonPlayer(PrefsStore.settings().lockNonPlayerPortrait, true)
+          );
         }
         const loginParam: LoginRouteParam = { preferQrMode: 'app' };
         this.stack.pushPathByName('login', loginParam);
@@ -23582,6 +23669,7 @@ export struct PlayerPage {
       ),
       onClose: () => {
         this.commentComposeOpen = false;
+        this.commentEmoteOpen = false;
       },
       onRemovePic: (idx: number) => {
         const next: UploadedDynPic[] = this.commentPics.slice();
@@ -24757,7 +24845,12 @@ export struct PlayerPage {
           this.isFullscreen = false;
           this.infoPanelMounted = true;
           this.panelFsOpacity = 1;
-          void SafeArea.setFullscreenPlayer(false, false, false, true);
+          void SafeArea.setFullscreenPlayer(
+            false,
+            false,
+            false,
+            shouldAllowAutoRotateOnExitToNonPlayer(PrefsStore.settings().lockNonPlayerPortrait, true)
+          );
         }
         this.stack.pushPathByName('settings_dafeiyu', null);
       },
@@ -26553,6 +26646,11 @@ export struct PlayerPage {
     this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(validRight);
   }
 
+  private onCommentClosedChange(): void {
+    this.syncCommentTabLabel();
+    this.syncPlayerBottomFabState(false);
+  }
+
   private bottomFabKind(): BottomFabKind {
     if (this.isOfflineListPanelActive()) { return 'none'; }
     return playerBottomFabKind({
@@ -26562,7 +26660,9 @@ export struct PlayerPage {
       isLive: this.param.isLive === true,
       compactPanelHeight: this.isCompactPanelHeight() || this.isPortraitStageFullExpandedActive(),
       smartGripOn: this.smartGripOn,
-      introScrolled: this.introScrolled
+      introScrolled: this.introScrolled,
+      mainCommentInputMode: this.mainCommentInputMode,
+      commentClosed: this.commentClosed
     });
   }
 
@@ -27222,6 +27322,9 @@ export struct PlayerPage {
       aiCommentThreshold: this.aiCommentThreshold,
       ownerMid: this.resolveCurrentOwnerMid(),
       videoDurationSec: this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : 0,
+      commentDraft: this.commentDraft,
+      commentPicCount: this.commentPics.length,
+      bottomBarTranslateY: fsDrawer ? 0 : resolvePlayerCommentBarTranslateY(this.portraitCompFabTy(), this.videoCollapsePanelContentTy()),
       panelData: this.panelData,
       scroller: fsDrawer ? this.fsCommentScroller : this.commentListScroller,
       scrollState: fsDrawer ? this.fsCommentScrollState : this.mainCommentScrollState,
@@ -27234,7 +27337,19 @@ export struct PlayerPage {
       },
       onOpenCommentCompose: () => {
         this.markCommentReadingInteraction(true);
+        this.commentEmoteOpen = false;
         this.commentComposeOpen = true;
+      },
+      onOpenCommentEmote: () => {
+        this.markCommentReadingInteraction(true);
+        this.commentEmoteOpen = true;
+        this.commentComposeOpen = true;
+      },
+      onOpenCommentPic: () => {
+        this.markCommentReadingInteraction(true);
+        this.commentEmoteOpen = false;
+        this.commentComposeOpen = true;
+        void this.pickMainCommentPics();
       },
       onToggleVideoCollapse: () => {
         this.setVideoCollapsed(!this.isPanelVideoCollapseToggleExpandState(), true, true);
@@ -28305,7 +28420,9 @@ export struct PlayerPage {
                       this.gestureHud.beginLongPress(wasLocked, this.longPressHudAutoHideDelayNow());
                       const startSp: number = wasLocked
                         ? this.playbackSpeed
-                        : (this.playbackSpeed > this.speedBeforeBoost ? this.playbackSpeed : cfg.longPressSpeed);
+                        : (this.playbackSpeed > this.speedBeforeBoost
+                          ? this.playbackSpeed
+                          : normalizeLongPressBoostSpeed(cfg.longPressSpeed));
                       const baseIdx: number = playerFindNearestLongSlideSpeedIdx(startSp, LONG_SLIDE_SPEEDS);
                       this.longPressBaseSpeedIdx = baseIdx;
                       this.longPressCurrentSpeedIdx = baseIdx;
@@ -30983,6 +31100,7 @@ export struct PlayerPage {
           Row().width(0).height(0)
             .bindSheet($$this.commentComposeOpen, this.commentComposeSheet(), this.cachedSheetOpts('commentCompose', this.commentComposeOpen, () => this.modalFitSheetOpts(() => {
               this.commentComposeOpen = false;
+              this.commentEmoteOpen = false;
             }, GLASS_REGION_COMMENT)))
             .onAppear(() => {
               this.mountedSheetsMask |= 1024;
@@ -31518,6 +31636,13 @@ export struct PlayerPage {
         }
       }
       SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
+      if (!this.isFullscreen) {
+        void SafeArea.syncPlayerAutoRotatePolicy(
+          shownCfg.autoRotatePlayer,
+          this.isFullscreen,
+          this.isEffectivePortraitVideoForOrientation()
+        );
+      }
       Adaptive.refreshFromWindow(true);
       if (AvPlayerController.isAppInBackground()) {
         const shownStageW: number = this.effectiveStageW();

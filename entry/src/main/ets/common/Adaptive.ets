@@ -681,8 +681,8 @@ export class Adaptive {
       Adaptive.foldRev += 1;
       AppStorage.setOrCreate('foldChangeRev', Adaptive.foldRev);
     }
-    if (largeChanged && nowLarge) {
-      SafeArea.clearStaleOrientationOnFoldExpand();
+    if (largeChanged) {
+      SafeArea.reconcileNonPlayerOrientation(false);
     }
   }
 

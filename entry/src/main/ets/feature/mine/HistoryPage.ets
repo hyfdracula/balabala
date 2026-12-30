@@ -23,6 +23,7 @@ import { VideoCardItem } from '../../common/Types';
 import {
   BiliUserApi,
   HistoryPageResult,
+  HistorySearchPageResult,
   LiveRoomBrief,
   LiveRoomsStatusBatchResult
 } from '../../core/api/BiliUserApi';
@@ -37,6 +38,7 @@ import {
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { HistoryCardRow, HistoryRowEntry } from './HistoryCardRow';
 import {
+  filterHistoryItemsByQuery,
   findSingleDeletedKeyIndex,
   HISTORY_DELETE_GUARD_MS,
   HISTORY_LIVE_AUTO_REFRESH_COOLDOWN_MS,
@@ -44,15 +46,21 @@ import {
   HistoryEmptyActionKind,
   HistoryEmptyGuide,
   HistoryMutationPlan,
+  HistorySearchStrategy,
   historyEffectiveWatchTs,
   historyItemKey,
   HistoryReturnSyncAction,
   HistoryReturnSyncPlan,
   historyRowStableKey,
+  mergeCloudHistorySearchFirstPage,
   mergeCloudHistoryWithRecentLocal,
+  normalizeHistorySearchQuery,
   resolveHistoryEmptyGuide,
   resolveHistoryMutationPlan,
   resolveHistoryReturnSyncPlan,
+  resolveHistorySearchBusiness,
+  resolveHistorySearchHasMore,
+  resolveHistorySearchStrategy,
   resolveHistoryVisibleTickAction,
   selectLocalHistoryForTab,
   shouldUseLocalHistorySource
@@ -133,6 +141,18 @@ export struct HistoryPage {
   @State private allHasMore: boolean = false;
   @State private archiveHasMore: boolean = false;
   @State private liveHasMore: boolean = false;
+  @State private allSearchLoading: boolean = false;
+  @State private archiveSearchLoading: boolean = false;
+  @State private liveSearchLoading: boolean = false;
+  @State private allSearchLoadingMore: boolean = false;
+  @State private archiveSearchLoadingMore: boolean = false;
+  @State private liveSearchLoadingMore: boolean = false;
+  @State private allSearchHasMore: boolean = false;
+  @State private archiveSearchHasMore: boolean = false;
+  @State private liveSearchHasMore: boolean = false;
+  @State private allSearchFailed: boolean = false;
+  @State private archiveSearchFailed: boolean = false;
+  @State private liveSearchFailed: boolean = false;
   @State private draftKeyword: string = '';
   @State private appliedKeyword: string = '';
   @State private searchRowVisible: boolean = false;
@@ -175,6 +195,11 @@ export struct HistoryPage {
   private tabNextBusiness: Record<string, string> = { 'all': '', 'archive': '', 'live': '' };
   private tabLoadSeq: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
   private tabLastAutoLoadMs: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
+  private searchItemsByTab: Record<string, VideoCardItem[]> = { 'all': [], 'archive': [], 'live': [] };
+  private tabSearchLoadedQuery: Record<string, string> = { 'all': '', 'archive': '', 'live': '' };
+  private tabSearchPage: Record<string, number> = { 'all': 1, 'archive': 1, 'live': 1 };
+  private tabSearchSeq: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
+  private tabSearchLastAutoLoadMs: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
   private liveStatusRefreshSeq: number = 0;
   private lastLiveStatusRefreshMs: number = 0;
   private sweepTimer: number = -1;
@@ -251,8 +276,13 @@ export struct HistoryPage {
     this.tabLoaded['all'] = false;
     this.tabLoaded['archive'] = false;
     this.tabLoaded['live'] = false;
+    this.resetAllSearchState(false);
     if (this.pageVisible && !this.pageDisposed) {
-      void this.loadTab(this.historyTab, true);
+      if (this.isCloudSearchActive()) {
+        void this.loadSearchTab(this.historyTab, true);
+      } else {
+        void this.loadTab(this.historyTab, true);
+      }
     } else {
       this.pendingAuthReload = true;
     }
@@ -274,12 +304,19 @@ export struct HistoryPage {
       if (this.pageDisposed || !this.pageVisible) {
         return;
       }
+      const activeCount: number = this.isCloudSearchActive()
+        ? this.searchItemsOf(this.historyTab).length
+        : this.itemsOf(this.historyTab).length;
       const action: HistoryReturnSyncAction = resolveHistoryVisibleTickAction(
-        this.itemsOf(this.historyTab).length,
+        activeCount,
         Date.now() < this.clearedAllUntilMs
       );
       if (action === 'full_reload') {
-        this.reloadCurrentTabSilently();
+        if (this.isCloudSearchActive()) {
+          void this.loadSearchTab(this.historyTab, true);
+        } else {
+          this.reloadCurrentTabSilently();
+        }
       } else if (HeroTransition.isPopInFlight()) {
         this.scheduleReturnSync(() => {
           this.refreshVisibleProgress();
@@ -501,8 +538,11 @@ export struct HistoryPage {
     }
     this.tabRenderedKeys[tab] = nextKeys;
     this.setVisibleCountOf(tab, rows.length);
-    this.setTotalCountOf(tab, this.itemsOf(tab).length);
-    const nextAny: boolean = this.allItems.length > 0 || this.archiveItems.length > 0 || this.liveItems.length > 0;
+    this.setTotalCountOf(tab, this.currentSearchStrategy() === 'cloud'
+      ? this.searchItemsOf(tab).length
+      : this.itemsOf(tab).length);
+    const nextAny: boolean = this.allItems.length > 0 || this.archiveItems.length > 0 || this.liveItems.length > 0 ||
+      this.searchItemsOf('all').length > 0 || this.searchItemsOf('archive').length > 0 || this.searchItemsOf('live').length > 0;
     if (this.hasAnyHistoryItems !== nextAny) {
       this.hasAnyHistoryItems = nextAny;
     }
@@ -584,7 +624,141 @@ export struct HistoryPage {
     return this.hasAnyHistoryItems;
   }
 
+  private currentSearchStrategy(): HistorySearchStrategy {
+    return resolveHistorySearchStrategy(this.loggedIn, this.localOnly, this.appliedKeyword);
+  }
+
+  private isCloudSearchActive(): boolean {
+    return this.currentSearchStrategy() === 'cloud';
+  }
+
+  private searchItemsOf(tab: string): VideoCardItem[] {
+    return this.searchItemsByTab[tab] ?? [];
+  }
+
+  private setSearchItemsOf(tab: string, list: VideoCardItem[]): void {
+    this.searchItemsByTab[tab] = list;
+    this.syncTabDataSource(tab);
+  }
+
+  private searchLoadingOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveSearchLoading;
+    }
+    if (tab === 'live') {
+      return this.liveSearchLoading;
+    }
+    return this.allSearchLoading;
+  }
+
+  private setSearchLoadingOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveSearchLoading = v;
+    } else if (tab === 'live') {
+      this.liveSearchLoading = v;
+    } else {
+      this.allSearchLoading = v;
+    }
+  }
+
+  private searchLoadingMoreOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveSearchLoadingMore;
+    }
+    if (tab === 'live') {
+      return this.liveSearchLoadingMore;
+    }
+    return this.allSearchLoadingMore;
+  }
+
+  private setSearchLoadingMoreOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveSearchLoadingMore = v;
+    } else if (tab === 'live') {
+      this.liveSearchLoadingMore = v;
+    } else {
+      this.allSearchLoadingMore = v;
+    }
+  }
+
+  private searchHasMoreOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveSearchHasMore;
+    }
+    if (tab === 'live') {
+      return this.liveSearchHasMore;
+    }
+    return this.allSearchHasMore;
+  }
+
+  private setSearchHasMoreOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveSearchHasMore = v;
+    } else if (tab === 'live') {
+      this.liveSearchHasMore = v;
+    } else {
+      this.allSearchHasMore = v;
+    }
+  }
+
+  private searchFailedOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveSearchFailed;
+    }
+    if (tab === 'live') {
+      return this.liveSearchFailed;
+    }
+    return this.allSearchFailed;
+  }
+
+  private setSearchFailedOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveSearchFailed = v;
+    } else if (tab === 'live') {
+      this.liveSearchFailed = v;
+    } else {
+      this.allSearchFailed = v;
+    }
+  }
+
+  private activeLoadingOf(tab: string): boolean {
+    return this.isCloudSearchActive() ? this.searchLoadingOf(tab) : this.loadingOf(tab);
+  }
+
+  private activeLoadingMoreOf(tab: string): boolean {
+    return this.isCloudSearchActive() ? this.searchLoadingMoreOf(tab) : this.loadingMoreOf(tab);
+  }
+
+  private activeHasMoreOf(tab: string): boolean {
+    return this.isCloudSearchActive() ? this.searchHasMoreOf(tab) : this.hasMoreOf(tab);
+  }
+
+  private resetAllSearchState(syncSources: boolean): void {
+    for (let i = 0; i < HISTORY_FILTER_TABS.length; i++) {
+      const id: string = HISTORY_FILTER_TABS[i].id;
+      this.tabSearchSeq[id] = (this.tabSearchSeq[id] ?? 0) + 1;
+      this.searchItemsByTab[id] = [];
+      this.tabSearchLoadedQuery[id] = '';
+      this.tabSearchPage[id] = 1;
+      this.tabSearchLastAutoLoadMs[id] = 0;
+      this.setSearchLoadingOf(id, false);
+      this.setSearchLoadingMoreOf(id, false);
+      this.setSearchHasMoreOf(id, false);
+      this.setSearchFailedOf(id, false);
+    }
+    if (syncSources) {
+      this.syncAllTabDataSources();
+    }
+  }
+
   private ensureTabLoaded(tab: string): void {
+    if (this.isCloudSearchActive()) {
+      const cleanQ: string = normalizeHistorySearchQuery(this.appliedKeyword);
+      if (cleanQ !== '' && this.tabSearchLoadedQuery[tab] !== cleanQ && !this.searchLoadingOf(tab)) {
+        void this.loadSearchTab(tab, true);
+      }
+      return;
+    }
     if (!this.tabLoaded[tab] && !this.loadingOf(tab)) {
       void this.loadTab(tab, true);
     } else if (tab === 'live' && this.liveItems.length > 0 && !this.liveStatusRefreshing &&
@@ -650,6 +824,7 @@ export struct HistoryPage {
       this.setLoadingMoreOf(id, false);
       this.setLoadingOf(id, false);
     }
+    this.resetAllSearchState(false);
     this.syncSearchRowVisible();
     if (showToast) {
       Haptics.tick();
@@ -659,7 +834,11 @@ export struct HistoryPage {
         Toast.info(this.loggedIn ? '已切换为全部历史（云端与本机）' : '已切回全部历史（登录后可同步云端）');
       }
     }
-    void this.loadTab(this.historyTab, true, next && this.historyTab !== 'live');
+    if (this.isCloudSearchActive()) {
+      void this.loadSearchTab(this.historyTab, true);
+    } else {
+      void this.loadTab(this.historyTab, true, next && this.historyTab !== 'live');
+    }
   }
 
   private historyKeyOf(it: VideoCardItem): string {
@@ -883,12 +1062,14 @@ export struct HistoryPage {
   }
 
   private async refreshLiveStatusesInPlace(showToast: boolean = false): Promise<void> {
-    if (this.pageDisposed || this.liveItems.length === 0) {
+    const cloudSearching: boolean = this.isCloudSearchActive();
+    const targetLiveList: VideoCardItem[] = cloudSearching ? this.searchItemsOf('live') : this.liveItems;
+    if (this.pageDisposed || targetLiveList.length === 0) {
       return;
     }
     const seq: number = ++this.liveStatusRefreshSeq;
     this.liveStatusRefreshing = true;
-    const snapshot: VideoCardItem[] = this.liveItems.slice();
+    const snapshot: VideoCardItem[] = targetLiveList.slice();
     const enriched: LiveHistoryEnrichResult = await this.enrichLiveHistoryItems(snapshot, true);
     if (this.pageDisposed || seq !== this.liveStatusRefreshSeq) {
       return;
@@ -896,12 +1077,22 @@ export struct HistoryPage {
     this.liveStatusRefreshing = false;
     this.lastLiveStatusRefreshMs = Date.now();
     if (enriched.batch !== null) {
-      // 将最新状态应用到当前实时 liveItems，防止刷新期间用户删除的条目被还原
-      const updatedCurrent: VideoCardItem[] = this.applyLiveStatusBatchToList(this.liveItems, enriched.batch, true);
-      this.setItemsOf('live', this.sortLiveHistoryItems(updatedCurrent));
+      if (cloudSearching && this.isCloudSearchActive()) {
+        const updatedSearchLive: VideoCardItem[] = this.applyLiveStatusBatchToList(this.searchItemsOf('live'), enriched.batch, true);
+        this.setSearchItemsOf('live', this.sortLiveHistoryItems(updatedSearchLive));
+        if (this.searchItemsOf('all').length > 0) {
+          this.setSearchItemsOf('all', this.applyLiveStatusBatchToList(this.searchItemsOf('all'), enriched.batch, false));
+        }
+      }
+      if (this.liveItems.length > 0) {
+        // 将最新状态应用到当前实时 liveItems，防止刷新期间用户删除的条目被还原
+        const updatedCurrent: VideoCardItem[] = this.applyLiveStatusBatchToList(this.liveItems, enriched.batch, true);
+        this.setItemsOf('live', this.sortLiveHistoryItems(updatedCurrent));
+      }
       this.syncLiveBatchToAllItems(enriched.batch);
       if (showToast) {
-        const liveCnt: number = this.countLiveNowItems(this.liveItems);
+        const activeLive: VideoCardItem[] = this.isCloudSearchActive() ? this.searchItemsOf('live') : this.liveItems;
+        const liveCnt: number = this.countLiveNowItems(activeLive);
         Toast.ok(liveCnt > 0 ? ('已刷新，当前 ' + liveCnt + ' 个直播间正在开播') : '已刷新，当前暂无开播主播');
       }
     } else if (showToast) {
@@ -911,7 +1102,23 @@ export struct HistoryPage {
 
   private maybeAutoLoadMore(tab: string): void {
     if (this.pageDisposed || !this.pageVisible || HeroTransition.isPopInFlight() ||
-      this.historyTab !== tab || this.appliedKeyword !== '') {
+      this.historyTab !== tab) {
+      return;
+    }
+    if (this.isCloudSearchActive()) {
+      if (!this.searchHasMoreOf(tab) || this.searchLoadingOf(tab) || this.searchLoadingMoreOf(tab)) {
+        return;
+      }
+      const now: number = Date.now();
+      const lastSearchMs: number = this.tabSearchLastAutoLoadMs[tab] ?? 0;
+      if ((now - lastSearchMs) < 400) {
+        return;
+      }
+      this.tabSearchLastAutoLoadMs[tab] = now;
+      void this.loadSearchTab(tab, false);
+      return;
+    }
+    if (this.appliedKeyword !== '') {
       return;
     }
     if (!this.hasMoreOf(tab) || this.loadingOf(tab) || this.loadingMoreOf(tab)) {
@@ -924,6 +1131,136 @@ export struct HistoryPage {
     }
     this.tabLastAutoLoadMs[tab] = now;
     void this.loadTab(tab, false);
+  }
+
+  private async loadSearchTab(tab: string, reset: boolean): Promise<void> {
+    const cleanQ: string = normalizeHistorySearchQuery(this.appliedKeyword);
+    if (cleanQ === '' || !this.isCloudSearchActive()) {
+      return;
+    }
+    if (!reset && (this.searchLoadingOf(tab) || this.searchLoadingMoreOf(tab) || !this.searchHasMoreOf(tab))) {
+      return;
+    }
+    const seq: number = (this.tabSearchSeq[tab] ?? 0) + 1;
+    this.tabSearchSeq[tab] = seq;
+    if (reset) {
+      this.setSearchLoadingOf(tab, true);
+      this.setSearchLoadingMoreOf(tab, false);
+      this.setSearchFailedOf(tab, false);
+      this.setSearchHasMoreOf(tab, false);
+      this.tabSearchPage[tab] = 1;
+      this.tabSearchLastAutoLoadMs[tab] = 0;
+      this.searchItemsByTab[tab] = [];
+      this.syncTabDataSource(tab);
+    } else {
+      this.setSearchLoadingMoreOf(tab, true);
+    }
+
+    const baseItems: VideoCardItem[] = reset ? [] : this.searchItemsOf(tab).slice();
+    const seen: Set<string> = new Set<string>();
+    const deletedKeys: Set<string> = this.activeDeletedKeys(Date.now());
+    for (let i = 0; i < baseItems.length; i++) {
+      seen.add(this.historyKeyOf(baseItems[i]));
+    }
+    const initialCount: number = baseItems.length;
+    const biz: string = resolveHistorySearchBusiness(tab);
+    let pageToFetch: number = reset ? 1 : Math.max(1, this.tabSearchPage[tab] ?? 1);
+    let rounds: number = 0;
+    let hasMoreNow: boolean = false;
+    let anyCloudOk: boolean = false;
+    while (rounds < 3) {
+      rounds += 1;
+      const res: HistorySearchPageResult = await BiliUserApi.searchHistory(cleanQ, pageToFetch, biz);
+      if (this.pageDisposed || seq !== this.tabSearchSeq[tab] || !this.isCloudSearchActive() ||
+        normalizeHistorySearchQuery(this.appliedKeyword) !== cleanQ) {
+        return;
+      }
+      if (!res.ok) {
+        break;
+      }
+      anyCloudOk = true;
+      pageToFetch = (res.page > 0 ? res.page : pageToFetch) + 1;
+      hasMoreNow = resolveHistorySearchHasMore({
+        page: res.page,
+        rawCount: res.rawCount,
+        hasMoreFlag: res.hasMoreFlag,
+        pageSize: res.pageSize,
+        totalCount: res.totalCount
+      });
+      for (let i = 0; i < res.items.length; i++) {
+        const item: VideoCardItem = res.items[i];
+        const k: string = this.historyKeyOf(item);
+        if (!seen.has(k) && !deletedKeys.has(k)) {
+          seen.add(k);
+          baseItems.push(item);
+        }
+      }
+      const added: number = baseItems.length - initialCount;
+      const needOneMore: boolean = hasMoreNow && (reset ? baseItems.length < 15 : added === 0);
+      if (!needOneMore) {
+        break;
+      }
+    }
+
+    if (this.pageDisposed || seq !== this.tabSearchSeq[tab] || !this.isCloudSearchActive() ||
+      normalizeHistorySearchQuery(this.appliedKeyword) !== cleanQ) {
+      return;
+    }
+
+    let nextItems: VideoCardItem[];
+    if (reset) {
+      const nowMs: number = Date.now();
+      nextItems = mergeCloudHistorySearchFirstPage(
+        baseItems,
+        this.localHistoryForTab(tab),
+        this.itemsOf(tab),
+        cleanQ,
+        Math.floor(nowMs / 1000),
+        this.activeDeletedKeys(nowMs),
+        HISTORY_LOCAL_MERGE_WINDOW_SEC,
+        anyCloudOk,
+        nowMs < this.clearedAllUntilMs
+      );
+      this.setSearchFailedOf(tab, !anyCloudOk);
+      this.setSearchHasMoreOf(tab, anyCloudOk && hasMoreNow);
+      if (!anyCloudOk && nextItems.length > 0) {
+        Toast.info('云端历史搜索暂时不可用，已展示本地匹配结果');
+      }
+    } else {
+      nextItems = baseItems;
+      if (anyCloudOk) {
+        this.setSearchHasMoreOf(tab, hasMoreNow);
+      } else {
+        Toast.info('加载更多搜索结果失败，请稍后重试');
+      }
+    }
+
+    this.tabSearchPage[tab] = pageToFetch;
+    this.tabSearchLoadedQuery[tab] = cleanQ;
+
+    if (tab === 'live' && nextItems.length > 0) {
+      const enriched: LiveHistoryEnrichResult = await this.enrichLiveHistoryItems(nextItems, true);
+      if (this.pageDisposed || seq !== this.tabSearchSeq[tab] || !this.isCloudSearchActive() ||
+        normalizeHistorySearchQuery(this.appliedKeyword) !== cleanQ) {
+        return;
+      }
+      this.setSearchItemsOf('live', this.sortLiveHistoryItems(enriched.items));
+      this.lastLiveStatusRefreshMs = Date.now();
+    } else {
+      this.setSearchItemsOf(tab, nextItems);
+      if (tab === 'all' && nextItems.length > 0) {
+        void this.enrichLiveHistoryItems(nextItems, false).then((enriched: LiveHistoryEnrichResult) => {
+          if (!this.pageDisposed && seq === this.tabSearchSeq['all'] && this.isCloudSearchActive() &&
+            normalizeHistorySearchQuery(this.appliedKeyword) === cleanQ && enriched.batch !== null) {
+            this.setSearchItemsOf('all', this.applyLiveStatusBatchToList(this.searchItemsOf('all'), enriched.batch, false));
+          }
+        });
+      }
+    }
+
+    this.setSearchLoadingOf(tab, false);
+    this.setSearchLoadingMoreOf(tab, false);
+    this.syncSearchRowVisible();
   }
 
   private async loadTab(tab: string, reset: boolean, silent: boolean = false): Promise<void> {
@@ -1041,22 +1378,26 @@ export struct HistoryPage {
     if (nextArc !== null) {
       this.setItemsOf('archive', nextArc);
     }
+    const nextSearchAll: VideoCardItem[] | null = this.refreshProgressInList(this.searchItemsOf('all'));
+    if (nextSearchAll !== null) {
+      this.setSearchItemsOf('all', nextSearchAll);
+    }
+    const nextSearchArc: VideoCardItem[] | null = this.refreshProgressInList(this.searchItemsOf('archive'));
+    if (nextSearchArc !== null) {
+      this.setSearchItemsOf('archive', nextSearchArc);
+    }
   }
 
   private filteredItemsOf(tab: string): VideoCardItem[] {
+    const strategy: HistorySearchStrategy = this.currentSearchStrategy();
+    if (strategy === 'cloud') {
+      return this.searchItemsOf(tab);
+    }
     const src: VideoCardItem[] = this.itemsOf(tab);
-    const q: string = this.appliedKeyword.trim().toLowerCase();
-    if (q === '') {
+    if (strategy === 'none') {
       return src;
     }
-    const out: VideoCardItem[] = [];
-    for (let i = 0; i < src.length; i++) {
-      const it: VideoCardItem = src[i];
-      if (it.title.toLowerCase().indexOf(q) >= 0 || it.ownerName.toLowerCase().indexOf(q) >= 0) {
-        out.push(it);
-      }
-    }
-    return out;
+    return filterHistoryItemsByQuery(src, this.appliedKeyword);
   }
 
   private deleteOne(item: VideoCardItem): void {
@@ -1070,6 +1411,9 @@ export struct HistoryPage {
     if (plan.useCloudGuard) {
       WatchProgressSync.onHistoryItemDeleted(item.bvid, item.epId ?? 0);
     }
+    this.searchItemsByTab['all'] = this.searchItemsOf('all').filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.searchItemsByTab['archive'] = this.searchItemsOf('archive').filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.searchItemsByTab['live'] = this.searchItemsOf('live').filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
     this.setItemsOf('all', this.allItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey));
     this.setItemsOf('archive', this.archiveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey));
     this.setItemsOf('live', this.liveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey));
@@ -1105,6 +1449,7 @@ export struct HistoryPage {
     this.tabLoadSeq['all'] = (this.tabLoadSeq['all'] ?? 0) + 1;
     this.tabLoadSeq['archive'] = (this.tabLoadSeq['archive'] ?? 0) + 1;
     this.tabLoadSeq['live'] = (this.tabLoadSeq['live'] ?? 0) + 1;
+    this.resetAllSearchState(false);
     if (plan.useCloudGuard) {
       this.clearedAllUntilMs = Date.now() + HISTORY_DELETE_GUARD_MS;
       this.deletedKeyUntilMs.clear();
@@ -1136,10 +1481,12 @@ export struct HistoryPage {
     return resolveHistoryEmptyGuide(
       tab,
       this.totalCountOf(tab),
-      this.appliedKeyword.trim() !== '',
+      normalizeHistorySearchQuery(this.appliedKeyword) !== '',
       this.incognitoMode,
       this.loggedIn,
-      this.localOnly
+      this.localOnly,
+      this.isCloudSearchActive(),
+      this.searchFailedOf(tab)
     );
   }
 
@@ -1157,6 +1504,11 @@ export struct HistoryPage {
   private handleEmptyGuideAction(kind: HistoryEmptyActionKind): void {
     if (kind === 'clear_search') {
       this.clearSearch();
+      return;
+    }
+    if (kind === 'retry_search') {
+      Haptics.tap();
+      void this.loadSearchTab(this.historyTab, true);
       return;
     }
     if (kind === 'disable_incognito') {
@@ -1201,9 +1553,20 @@ export struct HistoryPage {
   }
 
   private setAppliedKeyword(nextApplied: string): void {
-    if (this.appliedKeyword !== nextApplied) {
-      this.appliedKeyword = nextApplied;
+    const clean: string = normalizeHistorySearchQuery(nextApplied);
+    if (this.appliedKeyword === clean) {
+      return;
+    }
+    this.appliedKeyword = clean;
+    if (this.isCloudSearchActive()) {
+      this.resetAllSearchState(false);
+      void this.loadSearchTab(this.historyTab, true);
+    } else {
+      this.resetAllSearchState(false);
       this.syncAllTabDataSources();
+      if (clean === '') {
+        this.ensureTabLoaded(this.historyTab);
+      }
     }
   }
 
@@ -1214,7 +1577,7 @@ export struct HistoryPage {
       if (this.pageDisposed || this.imeComposing) {
         return;
       }
-      this.setAppliedKeyword(this.latestInputText.trim());
+      this.setAppliedKeyword(this.latestInputText);
       this.syncSearchRowVisible();
     }, HISTORY_SEARCH_DEBOUNCE_MS);
   }
@@ -1241,7 +1604,13 @@ export struct HistoryPage {
     if (this.draftKeyword !== rawText) {
       this.draftKeyword = rawText;
     }
-    this.setAppliedKeyword(rawText.trim());
+    const clean: string = normalizeHistorySearchQuery(rawText);
+    const sameRetry: boolean = clean !== '' && clean === this.appliedKeyword &&
+      this.isCloudSearchActive() && this.searchFailedOf(this.historyTab);
+    this.setAppliedKeyword(rawText);
+    if (sameRetry) {
+      void this.loadSearchTab(this.historyTab, true);
+    }
     if (dismissKeyboard) {
       this.searchFocused = false;
       try {
@@ -1278,13 +1647,15 @@ export struct HistoryPage {
   @Builder
   historyLoadMoreFooter(tab: string) {
     Row({ space: 8 }) {
-      if (this.loadingMoreOf(tab)) {
+      if (this.activeLoadingMoreOf(tab)) {
         LoadingProgress().width(18).height(18).color(this.pal.accent)
-        Text('正在加载更早记录...')
+        Text(this.isCloudSearchActive() ? '正在搜索更早记录...' : '正在加载更早记录...')
           .fontSize(Tokens.fsCaption)
           .fontColor(this.pal.dim2)
-      } else if (this.hasMoreOf(tab)) {
-        Text(this.appliedKeyword !== '' ? '加载更早记录继续筛选' : '加载更早记录')
+      } else if (this.activeHasMoreOf(tab)) {
+        Text(this.isCloudSearchActive()
+          ? '加载更多搜索结果'
+          : (this.appliedKeyword !== '' ? '加载更早记录继续筛选' : '加载更早记录'))
           .fontSize(Tokens.fsCaption)
           .fontColor(this.pal.dim)
           .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -1293,12 +1664,18 @@ export struct HistoryPage {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             Haptics.tap();
-            void this.loadTab(tab, false);
+            if (this.isCloudSearchActive()) {
+              void this.loadSearchTab(tab, false);
+            } else {
+              void this.loadTab(tab, false);
+            }
           })
       } else if (this.visibleCountOf(tab) > 0) {
-        Text(this.localOnly
-          ? ('已展示全部 ' + this.visibleCountOf(tab) + ' 条本机记录')
-          : ('已展示全部 ' + this.visibleCountOf(tab) + ' 条记录'))
+        Text(this.isCloudSearchActive()
+          ? ('已展示全部 ' + this.visibleCountOf(tab) + ' 条匹配结果')
+          : (this.localOnly
+            ? ('已展示全部 ' + this.visibleCountOf(tab) + ' 条本机记录')
+            : ('已展示全部 ' + this.visibleCountOf(tab) + ' 条记录')))
           .fontSize(Tokens.fsCaption)
           .fontColor(this.pal.dim2)
       }
@@ -1358,7 +1735,7 @@ export struct HistoryPage {
   @Builder
   historyTabPane(tab: string) {
     Column() {
-      if (this.loadingOf(tab)) {
+      if (this.activeLoadingOf(tab)) {
         Column() {
           LoadingProgress().width(32).height(32).color(this.pal.accent)
         }
@@ -1844,31 +2221,42 @@ export struct HistoryPage {
         this.tabLoaded['all'] = false;
         this.tabLoaded['archive'] = false;
         this.tabLoaded['live'] = false;
+        this.resetAllSearchState(false);
         this.pendingAuthReload = true;
       }
       const nowMs: number = Date.now();
+      const cloudSearching: boolean = this.isCloudSearchActive();
+      const activeCount: number = cloudSearching
+        ? this.searchItemsOf(this.historyTab).length
+        : this.itemsOf(this.historyTab).length;
       const plan: HistoryReturnSyncPlan = resolveHistoryReturnSyncPlan({
         pendingAuthReload: this.pendingAuthReload,
         pendingHistoryTick: this.pendingHistoryTick,
         activeTab: this.historyTab,
-        activeTabItemCount: this.itemsOf(this.historyTab).length,
+        activeTabItemCount: activeCount,
         clearedAllGuardActive: nowMs < this.clearedAllUntilMs,
-        liveTabLoaded: this.tabLoaded['live'] === true,
-        liveItemCount: this.liveItems.length,
+        liveTabLoaded: cloudSearching
+          ? (this.tabSearchLoadedQuery['live'] === normalizeHistorySearchQuery(this.appliedKeyword))
+          : (this.tabLoaded['live'] === true),
+        liveItemCount: cloudSearching ? this.searchItemsOf('live').length : this.liveItems.length,
         msSinceLastLiveRefresh: this.lastLiveStatusRefreshMs > 0 ? (nowMs - this.lastLiveStatusRefreshMs) : -1
       });
       this.pendingAuthReload = false;
       this.pendingHistoryTick = false;
       if (plan.action === 'full_reload') {
         this.scheduleReturnSync(() => {
-          this.reloadCurrentTabSilently();
+          if (this.isCloudSearchActive()) {
+            void this.loadSearchTab(this.historyTab, true);
+          } else {
+            this.reloadCurrentTabSilently();
+          }
         });
       } else {
         this.scheduleReturnSync(() => {
           this.refreshVisibleProgress();
-          if (plan.refreshLiveStatuses && !this.loadingOf('live') && !this.liveStatusRefreshing) {
+          if (plan.refreshLiveStatuses && !this.activeLoadingOf('live') && !this.liveStatusRefreshing) {
             void this.refreshLiveStatusesInPlace(false);
-          } else if (plan.reloadEmptyLiveTab && !this.loadingOf('live')) {
+          } else if (plan.reloadEmptyLiveTab && !this.isCloudSearchActive() && !this.loadingOf('live')) {
             void this.loadTab('live', true);
           }
         });

@@ -29,7 +29,17 @@ export interface HistoryReturnSyncPlan {
 }
 
 export type HistoryEmptyActionKind =
-  'none' | 'clear_search' | 'disable_incognito' | 'open_login' | 'open_story_settings' | 'disable_local_only';
+  'none' | 'clear_search' | 'retry_search' | 'disable_incognito' | 'open_login' | 'open_story_settings' | 'disable_local_only';
+
+export type HistorySearchStrategy = 'none' | 'cloud' | 'local';
+
+export interface HistorySearchPaginationInput {
+  page: number;
+  rawCount: number;
+  hasMoreFlag?: boolean;
+  pageSize?: number;
+  totalCount?: number;
+}
 
 export interface HistoryMutationPlan {
   affectCloud: boolean;
@@ -109,6 +119,222 @@ function localWatchRecencyTs(it: VideoCardItem): number {
 /** 判定观看历史页当前是否应仅从本机历史加载（开启「仅查看本机记录」或未登录时均不拉取云端历史）。 */
 export function shouldUseLocalHistorySource(loggedIn: boolean, localOnly: boolean): boolean {
   return localOnly || !loggedIn;
+}
+
+/** 规范化观看历史搜索词：去除首尾空白并折叠连续空格。 */
+export function normalizeHistorySearchQuery(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim();
+}
+
+/** 裁定观看历史页当前搜索策略：空词无搜索，已登录且非仅本机走 B 站云端全量检索，否则走本机过滤。 */
+export function resolveHistorySearchStrategy(
+  loggedIn: boolean,
+  localOnly: boolean,
+  rawQuery: string
+): HistorySearchStrategy {
+  if (normalizeHistorySearchQuery(rawQuery) === '') {
+    return 'none';
+  }
+  return shouldUseLocalHistorySource(loggedIn, localOnly) ? 'local' : 'cloud';
+}
+
+/** 将历史分栏映射为 `/x/web-interface/history/search` 的 `business` 参数。 */
+export function resolveHistorySearchBusiness(tab: string): string {
+  if (tab === 'archive') {
+    return 'archive';
+  }
+  if (tab === 'live') {
+    return 'live';
+  }
+  return 'all';
+}
+
+/**
+ * 判定单条历史记录是否匹配搜索词（不区分大小写，支持空格多关键词与 BV 号匹配）：
+ * - 匹配标题、UP 主昵称与规范化 BV 号；
+ * - 空格分隔的多个词元须全部命中（AND 语义），兼容单短语与「UP主 + 标题」组合检索。
+ */
+export function matchesHistorySearchQuery(item: VideoCardItem, rawQuery: string): boolean {
+  const q: string = normalizeHistorySearchQuery(rawQuery).toLowerCase();
+  if (q === '') {
+    return true;
+  }
+  const titleLow: string = item.title.toLowerCase();
+  const ownerLow: string = item.ownerName.toLowerCase();
+  const bvidLow: string = normalizeHistoryBvid(item.bvid).toLowerCase();
+  const parts: string[] = q.split(' ');
+  for (let i = 0; i < parts.length; i++) {
+    const token: string = parts[i];
+    if (token === '') {
+      continue;
+    }
+    if (titleLow.indexOf(token) < 0 && ownerLow.indexOf(token) < 0 && bvidLow.indexOf(token) < 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 按关键词过滤本地历史条目，保持原顺序。 */
+export function filterHistoryItemsByQuery(items: VideoCardItem[], rawQuery: string): VideoCardItem[] {
+  const q: string = normalizeHistorySearchQuery(rawQuery);
+  if (q === '') {
+    return items;
+  }
+  const out: VideoCardItem[] = [];
+  for (let i = 0; i < items.length; i++) {
+    if (matchesHistorySearchQuery(items[i], q)) {
+      out.push(items[i]);
+    }
+  }
+  return out;
+}
+
+/**
+ * 判定 `/x/web-interface/history/search` 是否仍有下一页：
+ * - 当 `rawCount <= 0`（如服务端返回 `list: null` 或空数组）时强制返回 false，彻底杜绝空页死循环；
+ * - 优先采信服务端显式返回的 `has_more` 布尔标记；
+ * - 其次依据 `page.total / page.count` 与页大小推算；
+ * - 缺省元信息时按默认每页 20 条判断。
+ */
+export function resolveHistorySearchHasMore(input: HistorySearchPaginationInput): boolean {
+  const rawCount: number = Number.isFinite(input.rawCount) ? Math.floor(input.rawCount) : 0;
+  if (rawCount <= 0) {
+    return false;
+  }
+  if (typeof input.hasMoreFlag === 'boolean') {
+    return input.hasMoreFlag;
+  }
+  const safePage: number = Number.isFinite(input.page) && input.page > 0 ? Math.floor(input.page) : 1;
+  const safePs: number = input.pageSize !== undefined && Number.isFinite(input.pageSize) && input.pageSize > 0
+    ? Math.floor(input.pageSize)
+    : 0;
+  const safeTotal: number = input.totalCount !== undefined && Number.isFinite(input.totalCount) && input.totalCount > 0
+    ? Math.floor(input.totalCount)
+    : 0;
+  if (safeTotal > 0) {
+    const effectivePs: number = safePs > 0 ? safePs : rawCount;
+    return effectivePs > 0 && (safePage * effectivePs) < safeTotal;
+  }
+  return rawCount >= (safePs > 0 ? safePs : 20);
+}
+
+/**
+ * 合并云端历史搜索第 1 页结果、已加载的云端浏览列表匹配项与本机近期历史匹配项：
+ * - 全清保护窗内直接返回空数组，已删保护窗内的条目严格剔除；
+ * - 云端请求失败时自动回退至已加载浏览记录 + 本机历史的全量本地匹配，保证弱网/风控下不白屏；
+ * - 云端请求成功时：
+ *   1) 保留全部云端搜索命中结果；
+ *   2) 补充已加载浏览列表中命中的条目（覆盖 BV 号检索或云端搜索索引短暂延迟，绝不含陈旧已删本地缓存）；
+ *   3) 补充本机 5 分钟内新观看与本机直播匹配条目，消除刚看完尚无搜索索引的空窗。
+ */
+export function mergeCloudHistorySearchFirstPage(
+  cloudItems: VideoCardItem[],
+  localItemsForTab: VideoCardItem[],
+  loadedBrowseItemsForTab: VideoCardItem[],
+  rawQuery: string,
+  nowSec: number,
+  deletedKeys?: Set<string>,
+  windowSec: number = HISTORY_LOCAL_MERGE_WINDOW_SEC,
+  cloudRequestOk: boolean = true,
+  clearedAllActive: boolean = false
+): VideoCardItem[] {
+  if (clearedAllActive) {
+    return [];
+  }
+  const hasDeleted: boolean = deletedKeys !== undefined && deletedKeys.size > 0;
+  const filteredCloud: VideoCardItem[] = [];
+  const seen: Set<string> = new Set<string>();
+  for (let i = 0; i < cloudItems.length; i++) {
+    const item: VideoCardItem = cloudItems[i];
+    const key: string = historyItemKey(item);
+    if (hasDeleted && deletedKeys !== undefined && deletedKeys.has(key)) {
+      continue;
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      filteredCloud.push(item);
+    }
+  }
+
+  if (!cloudRequestOk && filteredCloud.length === 0) {
+    const fallback: VideoCardItem[] = [];
+    for (let i = 0; i < loadedBrowseItemsForTab.length; i++) {
+      const it: VideoCardItem = loadedBrowseItemsForTab[i];
+      const key: string = historyItemKey(it);
+      if (seen.has(key) || (hasDeleted && deletedKeys !== undefined && deletedKeys.has(key))) {
+        continue;
+      }
+      if (matchesHistorySearchQuery(it, rawQuery)) {
+        seen.add(key);
+        fallback.push(it);
+      }
+    }
+    for (let i = 0; i < localItemsForTab.length; i++) {
+      const loc: VideoCardItem = localItemsForTab[i];
+      const key: string = historyItemKey(loc);
+      if (seen.has(key) || (hasDeleted && deletedKeys !== undefined && deletedKeys.has(key))) {
+        continue;
+      }
+      if (matchesHistorySearchQuery(loc, rawQuery)) {
+        seen.add(key);
+        fallback.push(loc);
+      }
+    }
+    if (fallback.length > 1) {
+      fallback.sort((a: VideoCardItem, b: VideoCardItem) => {
+        return historyEffectiveWatchTs(b) - historyEffectiveWatchTs(a);
+      });
+    }
+    return fallback;
+  }
+
+  const extras: VideoCardItem[] = [];
+  for (let i = 0; i < loadedBrowseItemsForTab.length; i++) {
+    const it: VideoCardItem = loadedBrowseItemsForTab[i];
+    const key: string = historyItemKey(it);
+    if (seen.has(key) || (hasDeleted && deletedKeys !== undefined && deletedKeys.has(key))) {
+      continue;
+    }
+    if (matchesHistorySearchQuery(it, rawQuery)) {
+      seen.add(key);
+      extras.push(it);
+    }
+  }
+
+  const safeNow: number = Number.isFinite(nowSec) && nowSec > 0 ? Math.floor(nowSec) : 0;
+  const safeWindow: number = Number.isFinite(windowSec) && windowSec > 0
+    ? Math.floor(windowSec)
+    : HISTORY_LOCAL_MERGE_WINDOW_SEC;
+  for (let i = 0; i < localItemsForTab.length; i++) {
+    const loc: VideoCardItem = localItemsForTab[i];
+    const key: string = historyItemKey(loc);
+    if (seen.has(key) || (hasDeleted && deletedKeys !== undefined && deletedKeys.has(key))) {
+      continue;
+    }
+    if (!matchesHistorySearchQuery(loc, rawQuery)) {
+      continue;
+    }
+    if (loc.isLive) {
+      seen.add(key);
+      extras.push(loc);
+      continue;
+    }
+    const ts: number = localWatchRecencyTs(loc);
+    if (ts > 0 && safeNow > 0 && (safeNow - ts) <= safeWindow && (ts - safeNow) <= 60) {
+      seen.add(key);
+      extras.push(loc);
+    }
+  }
+
+  if (extras.length === 0) {
+    return filteredCloud;
+  }
+  const combined: VideoCardItem[] = extras.concat(filteredCloud);
+  combined.sort((a: VideoCardItem, b: VideoCardItem) => {
+    return historyEffectiveWatchTs(b) - historyEffectiveWatchTs(a);
+  });
+  return combined;
 }
 
 /** 判定观看历史页单条删除与一键清空的作用域，确保「仅本机」模式绝不误删 B 站云端历史或污染云端保护窗。 */
@@ -327,16 +553,29 @@ export function mergeCloudHistoryWithRecentLocal(
   return combined;
 }
 
-/** 按当前分栏、搜索词、无痕状态、登录态与仅本机筛选计算观看历史空态引导文案与直达动作。 */
+/** 按当前分栏、搜索词、无痕状态、登录态、仅本机筛选与云端检索态计算观看历史空态引导文案与直达动作。 */
 export function resolveHistoryEmptyGuide(
   tab: string,
   totalCount: number,
   hasSearchQuery: boolean,
   incognitoMode: boolean,
   loggedIn: boolean,
-  localOnly: boolean = false
+  localOnly: boolean = false,
+  cloudSearchActive: boolean = false,
+  cloudSearchFailed: boolean = false
 ): HistoryEmptyGuide {
-  if (totalCount > 0 && hasSearchQuery) {
+  if (hasSearchQuery && (totalCount > 0 || cloudSearchActive)) {
+    if (cloudSearchActive && cloudSearchFailed) {
+      return {
+        title: '历史搜索请求失败',
+        desc: '未能连接 B 站历史搜索服务，且已加载记录中无匹配项，可点击重试',
+        actionLabel: '重新搜索',
+        actionKind: 'retry_search',
+        secondaryLabel: '清空搜索',
+        secondaryKind: 'clear_search',
+        iconKind: 'search'
+      };
+    }
     return {
       title: localOnly ? '没有匹配的本机记录' : '没有匹配的历史记录',
       desc: '换个标题或 UP 主关键词试试',

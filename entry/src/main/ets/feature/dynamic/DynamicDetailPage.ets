@@ -19,6 +19,7 @@ import {
   resolveCommentMentionSoftColor
 } from '../../common/CommentMentionHelper';
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
+import { CommentBottomTriggerBar } from '../../common/CommentBottomTriggerBar';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import {
   COMMENT_SEND_IMMERSIVE_DEFAULT,
@@ -94,6 +95,12 @@ import {
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { BiliUserApi, DynamicThumbResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta, CommentThreadResult } from '../../core/api/BiliVideoApi';
+import {
+  MAIN_COMMENT_INPUT_DEFAULT,
+  resolveDetailCommentFooterBlankVp,
+  shouldShowDetailCommentBottomBar,
+  shouldShowDetailCommentFab
+} from '../../core/comment/MainCommentInputPolicy';
 import {
   buildChargedCommentStateSig,
   isChargedComment,
@@ -687,6 +694,7 @@ export struct DynamicDetailPage {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.MAIN_COMMENT_INPUT_MODE) mainCommentInputMode: string = MAIN_COMMENT_INPUT_DEFAULT;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
   @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
   @StorageLink(StorageKeys.DYN_DETAIL_TOP_BAR_AUTO_HIDE) @Watch('onDynDetailTopBarAutoHideChange') dynDetailTopBarAutoHide: boolean = PrefsStore.settings().dynDetailTopBarAutoHide;
@@ -3242,7 +3250,7 @@ export struct DynamicDetailPage {
           padTop: 10,
           padBottom: 10,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
-          autoFocus: true,
+          autoFocus: !this.commentEmoteOpen,
           enableMentionHighlight: true,
           mentionNames: this.commentMentionNames,
           inputController: this.commentInputCtrl,
@@ -3484,6 +3492,7 @@ export struct DynamicDetailPage {
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
+        Column() {
         List({ space: 0, scroller: this.pageScroller }) {
           ListItem() {
             Column({ space: 12 }) {
@@ -4484,7 +4493,12 @@ export struct DynamicDetailPage {
                   onManualLoadMore: () => { void this.loadMoreComments(true); }
                 })
               }
-              Blank().height(this.bottomInset + 86)
+              Blank().height(resolveDetailCommentFooterBlankVp(
+                this.mainCommentInputMode,
+                true,
+                this.commentClosed,
+                this.bottomInset
+              ))
             }
             .width('100%')
             .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
@@ -4493,7 +4507,7 @@ export struct DynamicDetailPage {
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
         }
         .width('100%')
-        .height('100%')
+        .layoutWeight(1)
         .alignListItem(ListItemAlign.Center)
         .cachedCount(8)
         .scrollBar(BarState.Off)
@@ -4530,8 +4544,37 @@ export struct DynamicDetailPage {
           this.checkCommentsAutoLoad(true);
         })
 
+        if (shouldShowDetailCommentBottomBar(this.mainCommentInputMode, true, this.commentClosed)) {
+          CommentBottomTriggerBar({
+            barId: 'dyn_detail_comment_bottom_bar_btn',
+            emoteBtnId: 'dyn_detail_comment_bottom_emote_btn',
+            picBtnId: 'dyn_detail_comment_bottom_pic_btn',
+            draftText: this.commentDraft,
+            picCount: this.commentPics.length,
+            bottomInset: this.bottomInset,
+            compact: isCompactHeight(this.winHeightVp),
+            maxContentWidth: resolveReadingMaxWidth(this.winWidthVp),
+            onOpenCompose: () => {
+              this.commentEmoteOpen = false;
+              this.commentComposeOpen = true;
+            },
+            onOpenEmote: () => {
+              this.commentEmoteOpen = true;
+              this.commentComposeOpen = true;
+            },
+            onOpenPic: () => {
+              this.commentEmoteOpen = false;
+              this.commentComposeOpen = true;
+              void this.pickMainCommentPics();
+            }
+          })
+        }
+        }
+        .width('100%')
+        .height('100%')
+
         // 悬浮液态玻璃圆形发评论键（横向 Tabs BarPosition.End 作用域激活 API 26 原生 ImmersiveMaterial，随智感握姿左右切换）
-        if (!this.commentClosed) {
+        if (shouldShowDetailCommentFab(this.mainCommentInputMode, true, this.commentClosed)) {
         if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
           Stack() {
             Tabs({ barPosition: BarPosition.End, barModifier: this.commentFabBarModifier }) {
@@ -4619,6 +4662,7 @@ export struct DynamicDetailPage {
         Row().width(0).height(0)
           .bindSheet($$this.commentComposeOpen, this.commentComposeDrawer(), this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {
             this.commentComposeOpen = false;
+            this.commentEmoteOpen = false;
             this.replyToTarget = null;
             this.commentMentionQuery = null;
             this.commentMentionDismissedStart = -1;

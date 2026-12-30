@@ -67,6 +67,14 @@ import {
   normalizeCommentCopyMode
 } from '../../core/comment/CommentCopyPolicy';
 import {
+  MAIN_COMMENT_INPUT_OPTIONS,
+  MainCommentInputMode,
+  mainCommentInputModeShortLabel,
+  mainCommentInputModeSubtitle,
+  mainCommentInputModeToastFeedback,
+  normalizeMainCommentInputMode
+} from '../../core/comment/MainCommentInputPolicy';
+import {
   normalizeSubReplyInputMode,
   SUB_REPLY_INPUT_OPTIONS,
   SubReplyInputMode,
@@ -154,6 +162,12 @@ const COMMENT_SUB_PREVIEW_OPTS: PickOption[] = [
 ];
 
 const COMMENT_COPY_MODE_OPTS: PickOption[] = COMMENT_COPY_OPTIONS.map((opt): PickOption => ({
+  id: opt.id,
+  label: opt.label,
+  desc: opt.desc
+}));
+
+const MAIN_COMMENT_INPUT_MODE_OPTS: PickOption[] = MAIN_COMMENT_INPUT_OPTIONS.map((opt): PickOption => ({
   id: opt.id,
   label: opt.label,
   desc: opt.desc
@@ -509,6 +523,19 @@ export struct SettingsDynCommentPage {
         }
       })
         .id('settings_comment_copy_mode_sheet')
+    } else if (this.sheetKind === 'mainCommentInputMode') {
+      OptionSheetContent({
+        title: '主评论发评入口样式',
+        options: MAIN_COMMENT_INPUT_MODE_OPTS,
+        selectedId: normalizeMainCommentInputMode(this.cfg.mainCommentInputMode),
+        onPick: (id: string) => {
+          const nextMode: MainCommentInputMode = normalizeMainCommentInputMode(id);
+          this.save((c: AppSettings) => { c.mainCommentInputMode = nextMode; });
+          this.sheetOpen = false;
+          Toast.info(mainCommentInputModeToastFeedback(nextMode));
+        }
+      })
+        .id('settings_main_comment_input_mode_sheet')
     } else if (this.sheetKind === 'subReplyInputMode') {
       OptionSheetContent({
         title: '楼中楼回复栏样式',
@@ -997,6 +1024,18 @@ export struct SettingsDynCommentPage {
                   }
                 })
                   .id('settings_sub_reply_show_root_toggle')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.square_and_pencil'),
+                  title: '主评论发评入口样式',
+                  subtitle: mainCommentInputModeSubtitle(this.cfg.mainCommentInputMode),
+                  valueText: mainCommentInputModeShortLabel(this.cfg.mainCommentInputMode),
+                  showArrow: true,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
+                  onTap: () => { this.openSheet('mainCommentInputMode'); }
+                })
+                  .id('settings_main_comment_input_mode_row')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.square_and_pencil'),

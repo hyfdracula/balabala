@@ -158,6 +158,7 @@ export class StorageKeys {
   static readonly COMMENT_SUB_PREVIEW_COUNT: string = 'commentSubPreviewCount';
   static readonly COMMENT_CARD_SPACING: string = 'commentCardSpacing';
   static readonly COMMENT_COPY_MODE: string = 'commentCopyMode';
+  static readonly MAIN_COMMENT_INPUT_MODE: string = 'mainCommentInputMode';
   static readonly SUB_REPLY_INPUT_MODE: string = 'subReplyInputMode';
   static readonly SUB_REPLY_SHOW_ROOT: string = 'subReplyShowRoot';
   static readonly SUB_REPLY_SORT_MODE: string = 'subReplySortMode';
@@ -211,6 +212,7 @@ export class StorageKeys {
   static readonly PLAYER_COMMENT_SWIPE_COLLAPSE: string = 'playerCommentSwipeCollapse';
   static readonly PLAYER_COMMENT_SWIPE_FREE_DOCK: string = 'playerCommentSwipeFreeDock';
   static readonly PLAYER_HIDE_STATUS_BAR: string = 'playerHideStatusBar';
+  static readonly LOCK_NON_PLAYER_PORTRAIT: string = 'lockNonPlayerPortrait';
   static readonly PLAYER_NON_FS_FILL_ADAPTIVE: string = 'playerNonFsFillAdaptive';
   static readonly PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT: string = 'playerLandscapeFsFillKeepFit';
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';

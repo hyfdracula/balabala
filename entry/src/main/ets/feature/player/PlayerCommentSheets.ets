@@ -248,7 +248,7 @@ export struct PlayerCommentComposeSheetView {
           padTop: 10,
           padBottom: 10,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
-          autoFocus: true,
+          autoFocus: !this.commentEmoteOpen,
           enableMentionHighlight: true,
           mentionNames: this.mentionHighlightNames,
           inputController: this.composeInputCtrl,

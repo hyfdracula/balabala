@@ -3,6 +3,7 @@
  * 长按倍速的上下滑锁定 / 松手结算与播放页共用 `PlayerGestureEngine` 同一套规则（两处行为保持一致），
  * 这里只放 Story 独有的参数与判断，并由单测锁死。
  */
+import { normalizeLongPressBoostSpeed } from '../player/LongPressBoostPolicy';
 
 /** Story 长按左右滑调速：档位更少，每档 52vp 步距、±36vp 跨档迟滞。 */
 export const STORY_SPEED_STEP_VP: number = 52;
@@ -29,10 +30,17 @@ export interface TwoFingerSample {
 }
 
 /**
+ * 规范化 Story 长按倍速设置值：合法区间 (0.5, 8.0] 直接使用，异常值回退默认 2.0x。
+ */
+export function storyResolveLongPressBoostSpeed(configuredSpeed: number): number {
+  return normalizeLongPressBoostSpeed(configuredSpeed);
+}
+
+/**
  * 长按开始时的起始倍速：
  * - 已处于上滑锁定状态时保持当前锁定倍速；
  * - 当前已手动调高过倍速时保持；
- * - 否则使用默认 2x。
+ * - 否则跟随全局「长按倍速」设置（默认 2x）。
  */
 export function storyLongPressStartSpeed(
   wasLocked: boolean,
@@ -43,7 +51,8 @@ export function storyLongPressStartSpeed(
   if (wasLocked) {
     return playbackSpeed;
   }
-  return playbackSpeed > speedBeforeBoost ? playbackSpeed : defaultBoost;
+  const safeBoost: number = storyResolveLongPressBoostSpeed(defaultBoost);
+  return playbackSpeed > speedBeforeBoost ? playbackSpeed : safeBoost;
 }
 
 /** 在档位表中精确查找倍速所在档；找不到时回落到默认档（2x 所在位置）。 */

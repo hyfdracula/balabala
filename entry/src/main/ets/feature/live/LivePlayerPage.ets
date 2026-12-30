@@ -1,5 +1,9 @@
 import { avSession } from '@kit.AVSessionKit';
 import { Adaptive, isCompactHeight } from '../../common/Adaptive';
+import {
+  shouldAllowAutoRotateOnExitToNonPlayer,
+  shouldHoldPortraitForPlayerRotationPolicy
+} from '../../common/AppOrientationPolicy';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -416,10 +420,10 @@ export struct LivePlayerPage {
   @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageLink(StorageKeys.FREE_WINDOW_FS_EXTERNAL_EXIT_TICK) @Watch('onExternalFreeWindowFsExit') freeWinFsExtExitTick: number = 0;
 
-  @State private isPlaying: boolean = false;
-  @State private isBuffering: boolean = true;
+  @State @Watch('onKeepScreenOnDepChange') private isPlaying: boolean = false;
+  @State @Watch('onKeepScreenOnDepChange') private isBuffering: boolean = true;
   @State private firstFrameReady: boolean = false;
-  @State private playError: string = '';
+  @State @Watch('onKeepScreenOnDepChange') private playError: string = '';
   @State private videoW: number = 16;
   @State private videoH: number = 9;
   @State private stageW: number = Adaptive.currentWidthVp();
@@ -447,7 +451,7 @@ export struct LivePlayerPage {
   });
   @State private controlsVisible: boolean = true;
   @State private screenLocked: boolean = false;
-  @State private audioOnlyMode: boolean = false;
+  @State @Watch('onKeepScreenOnDepChange') private audioOnlyMode: boolean = false;
   @State private liveAudioBoostMode: string = normalizeLiveAudioBoostMode(PrefsStore.settings().liveAudioBoostMode);
   @State private liveLoudnessGainDb: number = liveAudioBoostFixedGainDb(
     normalizeLiveAudioBoostMode(PrefsStore.settings().liveAudioBoostMode)
@@ -1524,7 +1528,7 @@ export struct LivePlayerPage {
       void SafeArea.syncPlayerAutoRotatePolicy(
         cfg.autoRotatePlayer,
         this.isFullscreen,
-        geoIsPortraitVideo(this.videoW, this.videoH)
+        this.isEffectivePortraitLiveForOrientation()
       );
       this.syncGravitySensorWatch();
       if (cfg.autoRotatePlayer) {
@@ -1654,7 +1658,7 @@ export struct LivePlayerPage {
       this.reconcileFoldOrientation(true);
     }
     const fgCfg: AppSettings = PrefsStore.settings();
-    const isPortLive: boolean = geoIsPortraitVideo(this.videoW, this.videoH);
+    const isPortLive: boolean = this.isEffectivePortraitLiveForOrientation();
     const wNow: number = Adaptive.currentWidthVp() > 0 ? Adaptive.currentWidthVp() : this.winWidthVp;
     const hNow: number = Adaptive.currentHeightVp() > 0 ? Adaptive.currentHeightVp() : this.winHeightVp;
     const fgAct: PlayerForegroundPipReconcileAction = resolvePlayerForegroundPipReconcile({
@@ -1844,6 +1848,10 @@ export struct LivePlayerPage {
     Toast.playerInfo(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode, false));
   }
 
+  private onKeepScreenOnDepChange(): void {
+    this.syncKeepScreenOn(false);
+  }
+
   private syncKeepScreenOn(force: boolean = false): void {
     const wantOn: boolean = liveShouldKeepScreenOn({
       keepScreenOnEnabled: PrefsStore.settings().keepScreenOn,
@@ -1851,17 +1859,15 @@ export struct LivePlayerPage {
       pageActive: this.pageActive,
       appBackgrounded: this.appInBackground,
       audioOnlyMode: this.audioOnlyMode,
+      playError: this.playError,
       isPlaying: this.isPlaying,
       isBuffering: this.isBuffering,
       isFullscreen: this.isFullscreen
     });
     if (wantOn) {
-      SafeArea.enterKeepScreenOn(this.keepScreenOnToken);
-      if (force) {
-        void SafeArea.syncKeepScreenOnAsync(true);
-      }
+      SafeArea.enterKeepScreenOn(this.keepScreenOnToken, force);
     } else {
-      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken, force);
     }
   }
 
@@ -2162,11 +2168,21 @@ export struct LivePlayerPage {
     });
   }
 
+  private isEffectivePortraitLiveForOrientation(): boolean {
+    return shouldHoldPortraitForPlayerRotationPolicy(
+      PrefsStore.settings().lockNonPlayerPortrait,
+      geoIsPortraitVideo(this.videoW, this.videoH),
+      this.isFullscreen,
+      this.videoW,
+      this.videoH
+    );
+  }
+
   private canAutoRotateFullscreen(): boolean {
     const cfg: AppSettings = PrefsStore.settings();
     return playerCanAutoRotateFullscreen({
       autoRotatePlayer: cfg.autoRotatePlayer,
-      isPortraitVideo: geoIsPortraitVideo(this.videoW, this.videoH),
+      isPortraitVideo: this.isEffectivePortraitLiveForOrientation(),
       isMultiWindow: SafeArea.isCurrentMultiWindow(),
       isLargeScreen: SafeArea.isLargeScreenFormFactor(),
       autoRotateLargeScreenFullscreen: cfg.autoRotateLargeScreenFullscreen
@@ -2185,7 +2201,7 @@ export struct LivePlayerPage {
     void SafeArea.syncPlayerAutoRotatePolicy(
       cfg.autoRotatePlayer,
       this.isFullscreen,
-      geoIsPortraitVideo(this.videoW, this.videoH)
+      this.isEffectivePortraitLiveForOrientation()
     );
     this.syncGravitySensorWatch();
     SafeArea.resetGravityStableState(this.playerOrientToken);
@@ -4425,6 +4441,7 @@ export struct LivePlayerPage {
   }
 
   private exitFullscreenForPageLeave(restoreAutoRotate: boolean): void {
+    const cfg: AppSettings = PrefsStore.settings();
     const keepLand: boolean = playerShouldPreserveLandscapeOnPageExit({
       winW: this.winWidthVp,
       winH: this.winHeightVp,
@@ -4432,12 +4449,17 @@ export struct LivePlayerPage {
       isLargeScreen: SafeArea.isLargeScreenFormFactor(),
       isMultiWindow: SafeArea.isCurrentMultiWindow(),
       isSystemRotationLocked: SafeArea.isSystemRotationLocked(),
-      autoRotatePlayer: PrefsStore.settings().autoRotatePlayer
+      autoRotatePlayer: cfg.autoRotatePlayer,
+      lockNonPlayerPortrait: cfg.lockNonPlayerPortrait
     });
     if (keepLand) {
       void SafeArea.exitFullscreenPreserveOrientation();
     } else {
-      void SafeArea.setFullscreenPlayer(false, false, false, restoreAutoRotate);
+      const allowAutoRotate: boolean = shouldAllowAutoRotateOnExitToNonPlayer(
+        cfg.lockNonPlayerPortrait,
+        restoreAutoRotate
+      );
+      void SafeArea.setFullscreenPlayer(false, false, false, allowAutoRotate);
     }
   }
 
@@ -4446,12 +4468,14 @@ export struct LivePlayerPage {
       return;
     }
     const wasPortrait: boolean = geoIsPortraitVideo(this.videoW, this.videoH);
+    const wasEffectivePortrait: boolean = this.isEffectivePortraitLiveForOrientation();
     this.videoW = w;
     this.videoH = h;
     if (this.avCtrl !== null) {
       this.avCtrl.syncPipContentSize(w, h);
     }
     const nowPortrait: boolean = geoIsPortraitVideo(w, h);
+    const nowEffectivePortrait: boolean = this.isEffectivePortraitLiveForOrientation();
     if (!this.userOverrodeAspectInVideo) {
       const defAspect: string = playerResolveDefaultAspectMode(nowPortrait);
       if (this.aspectMode !== defAspect) {
@@ -4465,9 +4489,10 @@ export struct LivePlayerPage {
     } else {
       this.clampVideoPan();
     }
-    if (wasPortrait !== nowPortrait && this.pageActive && !this.pageDisposed && !this.popCommitted) {
+    if ((wasPortrait !== nowPortrait || wasEffectivePortrait !== nowEffectivePortrait) &&
+      this.pageActive && !this.pageDisposed && !this.popCommitted) {
       const cfg: AppSettings = PrefsStore.settings();
-      void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowPortrait);
+      void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowEffectivePortrait);
       if (this.isFullscreen) {
         void SafeArea.syncLandscapeMultiWindowForPlayer(true, this.resolveEffectivePortraitFs(false, true));
       }
@@ -4569,7 +4594,7 @@ export struct LivePlayerPage {
       void SafeArea.syncPlayerAutoRotatePolicy(
         cfg.autoRotatePlayer,
         this.isFullscreen,
-        geoIsPortraitVideo(this.videoW, this.videoH)
+        this.isEffectivePortraitLiveForOrientation()
       );
     }
     if (!this.navPushTransitionActive) {
@@ -4768,7 +4793,7 @@ export struct LivePlayerPage {
           void SafeArea.syncPlayerAutoRotatePolicy(
             PrefsStore.settings().autoRotatePlayer,
             this.isFullscreen,
-            geoIsPortraitVideo(this.videoW, this.videoH)
+            this.isEffectivePortraitLiveForOrientation()
           );
         }
         this.syncGravitySensorWatch();

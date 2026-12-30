@@ -46,6 +46,10 @@ import {
   normalizeCarAutoLargeScreen
 } from '../../common/CarDisplayPolicy';
 import {
+  LOCK_NON_PLAYER_PORTRAIT_DEFAULT,
+  normalizeLockNonPlayerPortrait
+} from '../../common/AppOrientationPolicy';
+import {
   CLIPBOARD_LINK_PROMPT_DEFAULT,
   CLIPBOARD_LINK_PROMPT_SCOPE_DEFAULT,
   ClipboardLinkPromptScope,
@@ -142,6 +146,11 @@ import {
   CommentCopyMode,
   normalizeCommentCopyMode
 } from '../comment/CommentCopyPolicy';
+import {
+  MAIN_COMMENT_INPUT_DEFAULT,
+  MainCommentInputMode,
+  normalizeMainCommentInputMode
+} from '../comment/MainCommentInputPolicy';
 import {
   normalizeSubReplyInputMode,
   SUB_REPLY_INPUT_DEFAULT,
@@ -861,6 +870,7 @@ export interface AppSettings extends DockCustomSnapshot {
   autoRotatePlayerMigratedV2: boolean; // 一次性将历史未生效的默认 false 迁移为默认开启横屏自动全屏
   autoRotateIgnoreSysLock: boolean; // 忽略系统旋转锁定，通过重力感应随横竖屏自动进退全屏
   autoRotateLargeScreenFullscreen: boolean; // 平板/折叠屏展开态也支持横置旋转自动全屏（关闭保留现有左右分栏效果）
+  lockNonPlayerPortrait: boolean; // 非播放页（首页/动态/我的/搜索/设置等）与 Story/竖屏视频播放页锁定竖屏禁用自动旋转（默认关闭）
   playerPanelLayoutMode: PlayerPanelLayoutMode; // 大屏/折叠屏播放页信息区布局模式：'auto' 按窗口宽度三态自适应（默认）| 'bottom_dual' 宽屏优先下方双栏 | 'single' 仅宽屏分栏（关闭下方双栏）
   playerBottomDualColumn: boolean; // 兼容旧版派生字段（与 playerPanelLayoutMode === 'bottom_dual' 同步）
   playerWideSplitRatio: number; // 三折叠/平板横屏左右分栏时左侧视频区宽度占比（0=自动对齐官方 67.5%，否则 [0.48, 0.78]）
@@ -1078,6 +1088,7 @@ export interface AppSettings extends DockCustomSnapshot {
   commentSubPreviewCount: number; // 外层评论列表楼中楼预览条数（0 关闭仅显示入口 | 2 条默认 | 3 条）
   commentCardSpacing: CommentCardSpacingMode; // 评论信息框上下左右留白与卡片间距（tight 极紧凑 | compact 紧凑 | standard 标准默认 | relaxed 宽松）
   commentCopyMode: CommentCopyMode; // 评论长按复制方式（whole 整条快速复制默认 | select 自由选字复制漫游风格 | off 关闭）
+  mainCommentInputMode: MainCommentInputMode; // 主评论发评入口样式（bar 底部常驻发评栏默认防遮挡 | fab 经典角落悬浮圆形按钮）
   commentWordSearch: boolean; // 评论区关键词高亮点击直接搜索（官方蓝字放大镜体验，默认开启）
   subReplyInputMode: SubReplyInputMode; // 楼中楼回复栏样式（bar 底部常驻默认 | fab 悬浮按钮点击弹出）
   subReplyShowRoot: boolean; // 评论详情/楼中楼顶部是否直接展示已展开的楼主原评论（默认开启）
@@ -1337,6 +1348,7 @@ export function defaultAppSettings(): AppSettings {
     autoRotatePlayerMigratedV2: true,
     autoRotateIgnoreSysLock: false,
     autoRotateLargeScreenFullscreen: false,
+    lockNonPlayerPortrait: LOCK_NON_PLAYER_PORTRAIT_DEFAULT,
     playerPanelLayoutMode: PLAYER_PANEL_LAYOUT_DEFAULT,
     playerBottomDualColumn: false,
     playerWideSplitRatio: 0,
@@ -1549,6 +1561,7 @@ export function defaultAppSettings(): AppSettings {
     commentSubPreviewCount: COMMENT_SUB_PREVIEW_DEFAULT,
     commentCardSpacing: COMMENT_SPACING_DEFAULT,
     commentCopyMode: COMMENT_COPY_DEFAULT,
+    mainCommentInputMode: MAIN_COMMENT_INPUT_DEFAULT,
     commentWordSearch: COMMENT_WORD_SEARCH_DEFAULT,
     subReplyInputMode: SUB_REPLY_INPUT_DEFAULT,
     subReplyShowRoot: SUB_REPLY_SHOW_ROOT_DEFAULT,
@@ -2527,6 +2540,9 @@ export class PrefsStore {
           'autoRotateLargeScreenFullscreen',
           def.autoRotateLargeScreenFullscreen
         );
+        out.lockNonPlayerPortrait = normalizeLockNonPlayerPortrait(
+          mergeBool('lockNonPlayerPortrait', def.lockNonPlayerPortrait)
+        );
         out.playerBottomDualColumn = mergeBool('playerBottomDualColumn', def.playerBottomDualColumn);
         const rawPanelLayoutMode: Object | undefined = parsed['playerPanelLayoutMode'];
         out.playerPanelLayoutMode = normalizePlayerPanelLayoutMode(
@@ -3022,6 +3038,7 @@ export class PrefsStore {
         out.commentSubPreviewCount = normalizeCommentSubPreviewCount(mergeNum('commentSubPreviewCount', def.commentSubPreviewCount));
         out.commentCardSpacing = normalizeCommentCardSpacing(mergeStr('commentCardSpacing', def.commentCardSpacing));
         out.commentCopyMode = normalizeCommentCopyMode(mergeStr('commentCopyMode', def.commentCopyMode));
+        out.mainCommentInputMode = normalizeMainCommentInputMode(mergeStr('mainCommentInputMode', def.mainCommentInputMode));
         out.commentWordSearch = normalizeCommentWordSearch(mergeBool('commentWordSearch', def.commentWordSearch));
         out.subReplyInputMode = normalizeSubReplyInputMode(mergeStr('subReplyInputMode', def.subReplyInputMode));
         out.subReplyShowRoot = mergeBool('subReplyShowRoot', def.subReplyShowRoot);
@@ -3661,6 +3678,7 @@ export class PrefsStore {
       ? saveCacheQn
       : 0;
     next.carAutoLargeScreen = normalizeCarAutoLargeScreen(next.carAutoLargeScreen);
+    next.lockNonPlayerPortrait = normalizeLockNonPlayerPortrait(next.lockNonPlayerPortrait);
     next.bgOfflineDownload = normalizeBgOfflineDownload(next.bgOfflineDownload);
     next.offlinePlayExpandList = normalizeOfflinePlayExpandList(next.offlinePlayExpandList);
     next.clipboardLinkPromptScope = normalizeClipboardLinkPromptScope(next.clipboardLinkPromptScope);
@@ -3678,6 +3696,7 @@ export class PrefsStore {
     next.playerInfoBoxStyle = normalizePlayerInfoBoxStyle(next.playerInfoBoxStyle);
     next.playerPanelTopRounded = normalizePlayerPanelTopRounded(next.playerPanelTopRounded);
     next.commentCopyMode = normalizeCommentCopyMode(next.commentCopyMode);
+    next.mainCommentInputMode = normalizeMainCommentInputMode(next.mainCommentInputMode);
     next.subReplyInputMode = normalizeSubReplyInputMode(next.subReplyInputMode);
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
     next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
@@ -4113,6 +4132,10 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_PANEL_LAYOUT_MODE, resolvedPanelLayoutMode);
     AppStorage.setOrCreate('playerBottomDualColumn', playerPanelLayoutModeToLegacyBool(resolvedPanelLayoutMode));
     AppStorage.setOrCreate(StorageKeys.CAR_AUTO_LARGE_SCREEN, normalizeCarAutoLargeScreen(cfg.carAutoLargeScreen));
+    AppStorage.setOrCreate(
+      StorageKeys.LOCK_NON_PLAYER_PORTRAIT,
+      normalizeLockNonPlayerPortrait(cfg.lockNonPlayerPortrait)
+    );
     AppStorage.setOrCreate('playerWideSplitRatio', normalizeWideSplitRatio(cfg.playerWideSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
@@ -4263,6 +4286,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.COMMENT_SUB_PREVIEW_COUNT, normalizeCommentSubPreviewCount(cfg.commentSubPreviewCount));
     AppStorage.setOrCreate(StorageKeys.COMMENT_CARD_SPACING, normalizeCommentCardSpacing(cfg.commentCardSpacing));
     AppStorage.setOrCreate(StorageKeys.COMMENT_COPY_MODE, normalizeCommentCopyMode(cfg.commentCopyMode));
+    AppStorage.setOrCreate(StorageKeys.MAIN_COMMENT_INPUT_MODE, normalizeMainCommentInputMode(cfg.mainCommentInputMode));
     AppStorage.setOrCreate(StorageKeys.COMMENT_WORD_SEARCH, normalizeCommentWordSearch(cfg.commentWordSearch));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_INPUT_MODE, normalizeSubReplyInputMode(cfg.subReplyInputMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SHOW_ROOT, cfg.subReplyShowRoot);

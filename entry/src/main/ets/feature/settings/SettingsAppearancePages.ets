@@ -1,5 +1,10 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
+import {
+  formatLockNonPlayerPortraitSubtitle,
+  formatLockNonPlayerPortraitTitle,
+  formatLockNonPlayerPortraitToast
+} from '../../common/AppOrientationPolicy';
 import { SettingsSimpleModeExpandBar } from './SettingsModeSwitcherCard';
 import {
   normalizeLaunchSplashCoverChoreo
@@ -2482,11 +2487,31 @@ export struct SettingsAppearancePage {
                 }
                 .id('settings_appearance_pc_immersive_title_toggle')
                 .width('100%')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait_rotate'),
+                  title: formatLockNonPlayerPortraitTitle(),
+                  subtitle: formatLockNonPlayerPortraitSubtitle(true),
+                  isOn: this.cfg.lockNonPlayerPortrait,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_scale', 140),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.lockNonPlayerPortrait = v; });
+                    Toast.ok(formatLockNonPlayerPortraitToast(v));
+                  }
+                })
+                  .id('settings_appearance_lock_non_player_portrait_toggle')
               }
               .width('100%')
               .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
               .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'scale', this.winWidthVp, this.pal))
+              .border(settingsGroupBorder(
+                this.playerInfoBoxStyle,
+                this.hdsOn,
+                this.highlightAnchor === 'scale' || this.highlightAnchor === 'lock_non_player_portrait',
+                this.winWidthVp,
+                this.pal
+              ))
               .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -2504,6 +2529,7 @@ export struct SettingsAppearancePage {
               .onAreaChange((_o: Area, n: Area) => {
                 this.wave.record('c_scale', n);
                 this.recordAnchor('scale', n);
+                this.recordAnchor('lock_non_player_portrait', n);
               })
 
               SettingsGroupTitle({

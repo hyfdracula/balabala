@@ -1,4 +1,9 @@
 import { Format } from '../../common/Format';
+import {
+  LOCK_NON_PLAYER_PORTRAIT_DEFAULT,
+  formatLockNonPlayerPortraitStatusLabel,
+  formatLockNonPlayerPortraitToast
+} from '../../common/AppOrientationPolicy';
 import { Haptics } from '../../common/Haptics';
 import { Motion } from '../../common/Motion';
 import {
@@ -187,6 +192,7 @@ export struct StoryMoreSheetView {
   @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = false;
   @StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
+  @StorageLink(StorageKeys.LOCK_NON_PLAYER_PORTRAIT) lockNonPlayerPortrait: boolean = LOCK_NON_PLAYER_PORTRAIT_DEFAULT;
   @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = VERTICAL_LANDSCAPE_FS_BTN_DEFAULT;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink(StorageKeys.STORY_AUTO_ALL_VIDEOS) storyAutoAllVideos: boolean = false;
@@ -1104,6 +1110,47 @@ export struct StoryMoreSheetView {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
           .onClick(() => {
             playerToggleVerticalLandscapeFsSetting();
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.rectangle_portrait_rotate'))
+              .fontSize(17)
+              .fontColor([this.lockNonPlayerPortrait ? Tokens.accent : Tokens.dim])
+            Column({ space: 1 }) {
+              Text('竖屏页与非播放页锁定竖屏')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(this.lockNonPlayerPortrait
+                ? '已锁定竖屏不自动旋转（点上方「全屏播放」仍可横屏观看）'
+                : '跟随系统旋转；开启后首页/动态等非播放页与竖屏播放页不自动横屏')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(formatLockNonPlayerPortraitStatusLabel(this.lockNonPlayerPortrait))
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.lockNonPlayerPortrait ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.lockNonPlayerPortrait ? Tokens.accent : Tokens.surface)
+          }
+          .id('story_more_lock_portrait_toggle')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            const nextOn: boolean = !this.lockNonPlayerPortrait;
+            const nextCfg: AppSettings = PrefsStore.settings();
+            nextCfg.lockNonPlayerPortrait = nextOn;
+            PrefsStore.saveSettings(nextCfg);
+            Haptics.toggle(nextOn);
+            Toast.ok(formatLockNonPlayerPortraitToast(nextOn));
           })
 
           Row({ space: 10 }) {

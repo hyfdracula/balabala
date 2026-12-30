@@ -6,6 +6,11 @@ import {
   resolveReadingMaxWidth
 } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
+import {
+  formatLockNonPlayerPortraitSubtitle,
+  formatLockNonPlayerPortraitTitle,
+  formatLockNonPlayerPortraitToast
+} from '../../common/AppOrientationPolicy';
 import { CarDisplayMonitor } from '../../common/CarDisplayMonitor';
 import {
   CarMobilitySource,
@@ -4164,6 +4169,20 @@ export struct SettingsPlayerPage {
                   }
                 })
                 .id('settings_player_hide_status_bar_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait_rotate'),
+                  title: formatLockNonPlayerPortraitTitle(),
+                  subtitle: formatLockNonPlayerPortraitSubtitle(true),
+                  isOn: this.cfg.lockNonPlayerPortrait,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.lockNonPlayerPortrait = v; });
+                    Toast.ok(formatLockNonPlayerPortraitToast(v));
+                  }
+                })
+                .id('settings_player_lock_non_player_portrait_toggle_simple')
               }
             }
             .width('100%')
@@ -4194,6 +4213,7 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'show_video_tags' ||
                   this.highlightAnchor === 'offline_play_list' ||
                   this.highlightAnchor === 'hide_status_bar' ||
+                  this.highlightAnchor === 'lock_non_player_portrait' ||
                   this.highlightAnchor === 'screen_panel')),
               this.winWidthVp
             ))
@@ -4231,6 +4251,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('show_video_tags', n);
                 this.recordAnchor('offline_play_list', n);
                 this.recordAnchor('hide_status_bar', n);
+                this.recordAnchor('lock_non_player_portrait', n);
                 this.recordAnchor('screen_panel', n);
               }
             })
@@ -4325,6 +4346,20 @@ export struct SettingsPlayerPage {
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.playerFsOrientSwitchBtn = v; }); }
                 })
                 .id('settings_player_fs_orient_switch_btn')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait_rotate'),
+                  title: formatLockNonPlayerPortraitTitle(),
+                  subtitle: formatLockNonPlayerPortraitSubtitle(false),
+                  isOn: this.cfg.lockNonPlayerPortrait,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.lockNonPlayerPortrait = v; });
+                    Toast.ok(formatLockNonPlayerPortraitToast(v));
+                  }
+                })
+                .id('settings_player_lock_non_player_portrait_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.a_360_rotation'),
@@ -4633,7 +4668,9 @@ export struct SettingsPlayerPage {
               .border(settingsGroupBorder(
                 this.playerInfoBoxStyle,
                 this.hdsOn,
-                this.highlightAnchor === 'screen_panel' || this.highlightAnchor === 'hide_status_bar',
+                this.highlightAnchor === 'screen_panel' ||
+                  this.highlightAnchor === 'hide_status_bar' ||
+                  this.highlightAnchor === 'lock_non_player_portrait',
                 this.winWidthVp
               ))
               .clip(true)
@@ -4653,6 +4690,7 @@ export struct SettingsPlayerPage {
                 this.wave.record('c_screen', n);
                 this.recordAnchor('screen_panel', n);
                 this.recordAnchor('hide_status_bar', n);
+                this.recordAnchor('lock_non_player_portrait', n);
               })
 
               SettingsGroupTitle({

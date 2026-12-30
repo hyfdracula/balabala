@@ -724,12 +724,9 @@ export struct StoryPage {
       isBuffering: this.isBuffering
     });
     if (keepOn) {
-      SafeArea.enterKeepScreenOn(this.keepScreenOnToken);
-      if (force) {
-        void SafeArea.syncKeepScreenOnAsync(true);
-      }
+      SafeArea.enterKeepScreenOn(this.keepScreenOnToken, force);
     } else {
-      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken, force);
     }
   }
 
@@ -1909,6 +1906,9 @@ export struct StoryPage {
       (gType === GestureControl.GestureType.LONG_PRESS_GESTURE ||
         gType === GestureControl.GestureType.PAN_GESTURE ||
         gType === GestureControl.GestureType.PINCH_GESTURE)) {
+      return GestureJudgeResult.REJECT;
+    }
+    if (gType === GestureControl.GestureType.LONG_PRESS_GESTURE && !PrefsStore.settings().longPressBoostOn) {
       return GestureJudgeResult.REJECT;
     }
     if (this.actionRailTouchActive &&
@@ -5448,7 +5448,7 @@ export struct StoryPage {
       HeroTransition.unregisterStory(this.navDestId, this.heroHandlerObj);
     }
     SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-    SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
+    SafeArea.leaveStoryOrientationScope(this.storyOrientToken);
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
@@ -5942,7 +5942,7 @@ export struct StoryPage {
     if (!this.heroActive || this.heroMode !== STORY_HERO_MODE_CARD) {
       SafeArea.enterDarkSurface(this.darkBarToken);
     }
-    SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
+    SafeArea.enterStoryOrientationScope(this.storyOrientToken);
     this.syncKeepScreenOnState(true);
     this.sleepStopUnsub = SleepTimerManager.shared().registerStopHandler('story_' + this.keepScreenOnToken, () => {
       if (this.pageDisposed) {
@@ -6223,7 +6223,7 @@ export struct StoryPage {
     this.sessionSeq += 1;
     if (!this.storyPopCleanupDone) {
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-      SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
+      SafeArea.leaveStoryOrientationScope(this.storyOrientToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
@@ -8875,7 +8875,8 @@ export struct StoryPage {
                     GestureGroup(GestureMode.Parallel,
                       LongPressGesture({ repeat: false, duration: 320 })
                         .onAction(() => {
-                          if (!this.isPlaying || this.playError !== '' || this.actionRailTouchActive ||
+                          const cfg: AppSettings = PrefsStore.settings();
+                          if (!cfg.longPressBoostOn || !this.isPlaying || this.playError !== '' || this.actionRailTouchActive ||
                             this.storyPanMode !== '' || this.shouldBlockSingleFingerForTwoFinger()) {
                             return;
                           }
@@ -8888,7 +8889,12 @@ export struct StoryPage {
                           this.longPressStartX = this.lastTouchX;
                           this.longPressStartY = this.lastTouchY;
                           this.gestureHud.beginLongPress(wasLocked, this.storyLongPressHudAutoHideDelayNow());
-                          const startSp: number = storyLongPressStartSpeed(wasLocked, this.playbackSpeed, this.speedBeforeBoost);
+                          const startSp: number = storyLongPressStartSpeed(
+                            wasLocked,
+                            this.playbackSpeed,
+                            this.speedBeforeBoost,
+                            cfg.longPressSpeed
+                          );
                           const bIdx: number = storyFindSpeedIdx(STORY_SPEEDS, startSp);
                           this.longPressBaseIdx = bIdx;
                           this.longPressCurrentIdx = bIdx;
@@ -10131,7 +10137,7 @@ export struct StoryPage {
         InAppPipManager.close();
       }
       SafeArea.enterDarkSurface(this.darkBarToken);
-      SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
+      SafeArea.enterStoryOrientationScope(this.storyOrientToken);
       void SafeArea.syncLandscapeMultiWindow(false);
       if (this.pureImmersiveMode) {
         SafeArea.enterImmersiveBars(this.immersiveBarToken);
@@ -10495,7 +10501,7 @@ export struct StoryPage {
         return;
       }
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-      SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
+      SafeArea.leaveStoryOrientationScope(this.storyOrientToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
