@@ -1025,6 +1025,7 @@ export class CastManager {
       this.statusText = '已断开系统投播';
       this.emit();
       SystemMediaBridge.setSystemCastConnected(false);
+      LanStreamProxy.shared().revokeAll();
     }
   }
 
@@ -1292,5 +1293,6 @@ export class CastManager {
     this.playing = false;
     this.statusText = '已结束投屏';
     this.emit();
+    LanStreamProxy.shared().revokeAll();
   }
 }

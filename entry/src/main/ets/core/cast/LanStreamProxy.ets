@@ -1,10 +1,26 @@
 import { connection, socket } from '@kit.NetworkKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
-import { BILI_REFERER, BILI_WEB_UA, BiliHttp } from '../net/BiliHttp';
+import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
+import {
+  CAST_MAX_HLS_SUB_URLS,
+  CAST_MAX_REDIRECTS,
+  CAST_TOKEN_BYTES,
+  CastHlsRoute,
+  buildCastUpstreamHeaders,
+  bytesToHexToken,
+  isRedirectStatusCode,
+  isSafePublicMediaUrl,
+  parseCastHlsRoute,
+  parseCastMediaRoute,
+  resolveRelativeMediaUrl,
+  resolveSafeRedirectUrl
+} from './LanStreamProxySecurity';
 
 interface CastMediaEntry {
+  token: string;
   url: string;
   backupUrls: string[];
   mimeType: string;
@@ -12,6 +28,10 @@ interface CastMediaEntry {
   isLiveStream: boolean;
   referer: string;
   origin: string;
+  hlsSeq: number;
+  hlsKeyToUrl: Map<string, string>;
+  hlsUrlToKey: Map<string, string>;
+  hlsOrder: string[];
 }
 
 interface ParsedByteRange {
@@ -51,11 +71,6 @@ interface HeadProbeResult {
   contentRange: string;
   contentType: string;
   isPartial: boolean;
-}
-
-interface ResolvedEntry {
-  id: number;
-  entry: CastMediaEntry | undefined;
 }
 
 const LAN_SEND_CHUNK: number = 65536;
@@ -165,32 +180,6 @@ function parseContentRangeTotal(cr: string): number {
   return Number.isFinite(totalVal) && totalVal > 0 ? Math.floor(totalVal) : -1;
 }
 
-function resolveRelativeUrl(baseUrl: string, ref: string): string {
-  const clean: string = ref.trim();
-  if (clean === '') {
-    return '';
-  }
-  if (/^https?:\/\//i.test(clean)) {
-    return clean;
-  }
-  const originMatch: RegExpExecArray | null = /^(https?:\/\/[^\/]+)/i.exec(baseUrl);
-  const origin: string = originMatch !== null ? originMatch[1] : '';
-  if (origin === '') {
-    return '';
-  }
-  if (clean.startsWith('//')) {
-    const scheme: string = baseUrl.toLowerCase().startsWith('http://') ? 'http:' : 'https:';
-    return scheme + clean;
-  }
-  if (clean.startsWith('/')) {
-    return origin + clean;
-  }
-  const noQuery: string = baseUrl.split('?')[0].split('#')[0];
-  const lastSlash: number = noQuery.lastIndexOf('/');
-  const baseDir: string = lastSlash >= origin.length ? noQuery.substring(0, lastSlash + 1) : (origin + '/');
-  return baseDir + clean;
-}
-
 function isErrorContentType(ct: string, expectedMime: string): boolean {
   const lowCt: string = ct.toLowerCase();
   if (lowCt === '') {
@@ -241,32 +230,13 @@ function looksLikeTextErrorBody(buf: ArrayBuffer, expectedMime: string): boolean
   return ch === 0x3c || ch === 0x7b;
 }
 
-function extractQueryParam(query: string, key: string): string {
-  if (query === '') {
-    return '';
-  }
-  const parts: string[] = query.split('&');
-  for (let i = 0; i < parts.length; i++) {
-    const eq: number = parts[i].indexOf('=');
-    const k: string = eq >= 0 ? parts[i].substring(0, eq) : parts[i];
-    if (k === key) {
-      const rawVal: string = eq >= 0 ? parts[i].substring(eq + 1) : '';
-      try {
-        return decodeURIComponent(rawVal);
-      } catch (_de) {
-        return rawVal;
-      }
-    }
-  }
-  return '';
-}
-
 /**
  * 局域网防 403 投屏流媒体代理服务器：
  * - 优先绑定并解析真实 Wi-Fi / 以太网局域网 IPv4（严格排除 VPN / 蜂窝网络 IP）；
+ * - 剥离全部账号 Cookie，禁止 query `?u=` 透传任意 URL，采用不透明随机令牌与服务端注册表；
+ * - 强制关闭自动重定向并逐跳校验 Location，防止重定向绕过与 SSRF；
  * - 跨 rcp onHeaderReceive 回调合并响应头并延迟至首个正文块统一校验后输出精确 206/200 与 Content-Length / Content-Range；
  * - 对点播 MP4 采用 4MB 有界分片回源，天然提供背压且彻底规避 rcp 默认 60s transferMs 断流，并支持主/备 CDN 自动故障转移；
- * - 对直播 HLS (.m3u8) 自动重写分片 URI 经本机代理补齐 Referer；
  * - 持有活跃客户端 TCPSocketConnection 引用防 GC 误回收导致收不到 HTTP 请求。
  */
 export class LanStreamProxy {
@@ -277,9 +247,8 @@ export class LanStreamProxy {
   private started: boolean = false;
   private startPromise: Promise<void> | null = null;
   private lastError: string = '';
-  private seq: number = 0;
-  private entries: Map<number, CastMediaEntry> = new Map<number, CastMediaEntry>();
-  private order: number[] = [];
+  private entries: Map<string, CastMediaEntry> = new Map<string, CastMediaEntry>();
+  private order: string[] = [];
   private activeConns: Set<socket.TCPSocketConnection> = new Set<socket.TCPSocketConnection>();
 
   static shared(): LanStreamProxy {
@@ -295,6 +264,43 @@ export class LanStreamProxy {
 
   getListeningPort(): number {
     return this.started ? this.port : 0;
+  }
+
+  /** 结束投屏时立即销毁全部会话令牌、断开活跃连接并关闭监听端口 */
+  revokeAll(): void {
+    this.entries.clear();
+    this.order = [];
+    const conns: socket.TCPSocketConnection[] = [];
+    this.activeConns.forEach((c: socket.TCPSocketConnection) => {
+      conns.push(c);
+    });
+    this.activeConns.clear();
+    for (let i = 0; i < conns.length; i++) {
+      try {
+        void conns[i].close().catch(() => {});
+      } catch (_ce) {
+      }
+    }
+    const srv: socket.TCPSocketServer | null = this.server;
+    this.server = null;
+    this.started = false;
+    this.port = 0;
+    if (srv !== null) {
+      try {
+        void srv.close().catch(() => {});
+      } catch (_se) {
+      }
+    }
+  }
+
+  private generateOpaqueToken(): string {
+    try {
+      const rand: cryptoFramework.Random = cryptoFramework.createRandom();
+      const blob: cryptoFramework.DataBlob = rand.generateRandomSync(CAST_TOKEN_BYTES);
+      return blob !== undefined && blob.data !== undefined ? bytesToHexToken(blob.data, CAST_TOKEN_BYTES) : '';
+    } catch (_e) {
+      return '';
+    }
   }
 
   private static resolveLanCandidate(): LanNetCandidate | null {
@@ -427,7 +433,7 @@ export class LanStreamProxy {
         },
         requestConfiguration: {
           transfer: {
-            autoRedirect: true,
+            autoRedirect: false,
             timeout: {
               connectMs: 8000,
               transferMs: 45000,
@@ -441,20 +447,17 @@ export class LanStreamProxy {
   }
 
   private buildHeaders(entry: CastMediaEntry, rangeHdr: string): rcp.RequestHeaders {
-    const h: rcp.RequestHeaders = {
-      'referer': entry.referer !== '' ? entry.referer : BILI_REFERER,
-      'user-agent': BILI_WEB_UA,
-      'accept': '*/*'
-    };
-    if (entry.origin !== '') {
-      h['origin'] = entry.origin;
-    }
-    const ck: string = BiliHttp.cookieHeader();
-    if (ck !== '') {
-      h['cookie'] = ck;
-    }
-    if (rangeHdr !== '') {
-      h['range'] = rangeHdr;
+    const raw: Record<string, string> = buildCastUpstreamHeaders(
+      entry.referer,
+      BILI_REFERER,
+      entry.origin,
+      BILI_WEB_UA,
+      rangeHdr
+    );
+    const h: rcp.RequestHeaders = {};
+    const ks: string[] = Object.keys(raw);
+    for (let i = 0; i < ks.length; i++) {
+      h[ks[i]] = raw[ks[i]];
     }
     return h;
   }
@@ -490,7 +493,7 @@ export class LanStreamProxy {
     }
   }
 
-  /** 注册一个可被电视局域网拉取的防 403 代理地址 */
+  /** 注册一个可被电视局域网拉取的防 403 代理地址（使用不可猜测的随机令牌并拒绝不安全上游地址） */
   async publishMediaUrl(
     upstreamUrl: string,
     backupUrls: string[] = [],
@@ -502,6 +505,16 @@ export class LanStreamProxy {
     if (upstreamUrl === '') {
       this.lastError = '上游视频流地址为空';
       return '';
+    }
+    if (!isSafePublicMediaUrl(upstreamUrl)) {
+      this.lastError = '上游视频流地址不安全';
+      return '';
+    }
+    const safeBackups: string[] = [];
+    for (let i = 0; i < backupUrls.length; i++) {
+      if (isSafePublicMediaUrl(backupUrls[i])) {
+        safeBackups.push(backupUrls[i]);
+      }
     }
     const lanIp: string = LanStreamProxy.resolveLanIpv4();
     if (lanIp === '') {
@@ -515,29 +528,38 @@ export class LanStreamProxy {
       }
       return '';
     }
-    const id: number = ++this.seq;
+    const token: string = this.generateOpaqueToken();
+    if (token === '') {
+      this.lastError = '生成投屏会话令牌失败';
+      return '';
+    }
     const isFlv: boolean = !isHls && upstreamUrl.toLowerCase().indexOf('.flv') >= 0;
     const mimeType: string = isHls
       ? 'application/vnd.apple.mpegurl'
       : (isFlv ? 'video/x-flv' : 'video/mp4');
-    this.entries.set(id, {
+    this.entries.set(token, {
+      token: token,
       url: upstreamUrl,
-      backupUrls: backupUrls.slice(),
+      backupUrls: safeBackups,
       mimeType: mimeType,
       isHls: isHls,
       isLiveStream: isLiveStream || isFlv,
       referer: referer !== '' ? referer : BILI_REFERER,
-      origin: origin
+      origin: origin,
+      hlsSeq: 0,
+      hlsKeyToUrl: new Map<string, string>(),
+      hlsUrlToKey: new Map<string, string>(),
+      hlsOrder: []
     });
-    this.order.push(id);
+    this.order.push(token);
     while (this.order.length > 6) {
-      const oldId: number | undefined = this.order.shift();
-      if (oldId !== undefined) {
-        this.entries.delete(oldId);
+      const oldToken: string | undefined = this.order.shift();
+      if (oldToken !== undefined) {
+        this.entries.delete(oldToken);
       }
     }
     const ext: string = isHls ? '.m3u8' : (isFlv ? '.flv' : '.mp4');
-    return 'http://' + lanIp + ':' + String(this.port) + '/cast_' + String(id) + ext;
+    return 'http://' + lanIp + ':' + String(this.port) + '/cast_' + token + ext;
   }
 
   private async sendChunked(conn: socket.TCPSocketConnection, bytes: Uint8Array): Promise<void> {
@@ -563,7 +585,6 @@ export class LanStreamProxy {
       'HTTP/1.1 ' + status + '\r\n' +
       'Content-Type: ' + contentType + '\r\n' +
       'Content-Length: ' + String(b.byteLength) + '\r\n' +
-      'Access-Control-Allow-Origin: *\r\n' +
       'Connection: close\r\n\r\n';
     await this.sendChunked(conn, enc.encodeInto(hdr));
     if (b.byteLength > 0) {
@@ -588,85 +609,88 @@ export class LanStreamProxy {
   ): Promise<HeadProbeResult> {
     const sess: rcp.Session = this.getSession();
     const upstreamRange: string = reqRangeHdr !== '' ? reqRangeHdr : 'bytes=0-0';
-    const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildHeaders(entry, upstreamRange));
+    let curUrl: string = targetUrl;
     let upstreamStatus: number = 0;
-    let inRedirect: boolean = false;
     let merged: Record<string, string> = {};
-    let receivedBytes: number = 0;
-    let cancelled: boolean = false;
 
-    const cancelNow = (): void => {
-      if (cancelled) {
-        return;
+    for (let hop = 0; hop <= CAST_MAX_REDIRECTS; hop++) {
+      if (!isSafePublicMediaUrl(curUrl)) {
+        return { ok: false, totalLen: '', contentRange: '', contentType: entry.mimeType, isPartial: false };
       }
-      cancelled = true;
+      const req: rcp.Request = new rcp.Request(curUrl, 'GET', this.buildHeaders(entry, upstreamRange));
+      upstreamStatus = 0;
+      merged = {};
+      let receivedBytes: number = 0;
+      let cancelled: boolean = false;
+      let sawRedirect: boolean = false;
+
+      const cancelNow = (): void => {
+        if (cancelled) {
+          return;
+        }
+        cancelled = true;
+        try {
+          sess.cancel(req);
+        } catch (_ce) {
+        }
+      };
+
+      const handler: rcp.HttpEventsHandler = {
+        onStatusCodeReceive: (code: number) => {
+          upstreamStatus = code;
+          if (isRedirectStatusCode(code)) {
+            sawRedirect = true;
+            return;
+          }
+          if (code >= 400) {
+            cancelNow();
+          }
+        },
+        onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+          if (cancelled || upstreamStatus >= 400) {
+            return;
+          }
+          this.mergeHeaderMap(merged, this.normalizeHeaders(rawHdr));
+        },
+        onDataReceive: (data: ArrayBuffer): number => {
+          receivedBytes += data.byteLength;
+          if (sawRedirect || receivedBytes >= 4096) {
+            cancelNow();
+          }
+          return data.byteLength;
+        }
+      };
+
+      req.configuration = {
+        transfer: {
+          autoRedirect: false,
+          timeout: {
+            connectMs: 6000,
+            transferMs: 8000,
+            inactivityMs: 6000
+          }
+        },
+        tracing: { httpEventsHandler: handler }
+      };
+
       try {
-        sess.cancel(req);
-      } catch (_ce) {
+        const resp: rcp.Response = await sess.fetch(req);
+        if (upstreamStatus === 0 && resp.statusCode > 0) {
+          upstreamStatus = resp.statusCode;
+        }
+        this.mergeHeaderMap(merged, this.normalizeHeaders(resp.headers));
+      } catch (_e) {
       }
-    };
 
-    const handler: rcp.HttpEventsHandler = {
-      onStatusCodeReceive: (code: number) => {
-        upstreamStatus = code;
-        if (code >= 300 && code < 400) {
-          inRedirect = true;
-          merged = {};
-          return;
+      if (isRedirectStatusCode(upstreamStatus)) {
+        const nextUrl: string = resolveSafeRedirectUrl(curUrl, merged['location'] ?? '');
+        if (nextUrl === '' || hop === CAST_MAX_REDIRECTS) {
+          return { ok: false, totalLen: '', contentRange: '', contentType: entry.mimeType, isPartial: false };
         }
-        if (code >= 200 && code < 300) {
-          inRedirect = false;
-          return;
-        }
-        if (code >= 400) {
-          cancelNow();
-        }
-      },
-      onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
-        if (cancelled || upstreamStatus >= 400) {
-          return;
-        }
-        const hm: Record<string, string> = this.normalizeHeaders(rawHdr);
-        const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-        const hasLoc: boolean = (hm['location'] ?? '') !== '';
-        if (hasCr) {
-          inRedirect = false;
-        }
-        if ((inRedirect && !hasCr) || (hasLoc && !hasCr)) {
-          merged = {};
-          return;
-        }
-        this.mergeHeaderMap(merged, hm);
-      },
-      onDataReceive: (data: ArrayBuffer): number => {
-        receivedBytes += data.byteLength;
-        // bytes=0-0 仅回传 1 字节可自然结束；仅当上游忽略 Range 回传大块 200 正文时才中止防耗内存
-        if (receivedBytes >= 4096) {
-          cancelNow();
-        }
-        return data.byteLength;
+        curUrl = nextUrl;
+        continue;
       }
-    };
-
-    req.configuration = {
-      transfer: {
-        autoRedirect: true,
-        timeout: {
-          connectMs: 6000,
-          transferMs: 8000,
-          inactivityMs: 6000
-        }
-      },
-      tracing: { httpEventsHandler: handler }
-    };
-
-    try {
-      const resp: rcp.Response = await sess.fetch(req);
-      if (upstreamStatus === 0 && resp.statusCode > 0) {
-        upstreamStatus = resp.statusCode;
-      }
-      this.mergeHeaderMap(merged, this.normalizeHeaders(resp.headers));
-    } catch (_e) {
+      break;
     }
 
     if (upstreamStatus >= 400 || (upstreamStatus === 0 && Object.keys(merged).length === 0)) {
@@ -697,7 +721,6 @@ export class LanStreamProxy {
         'HTTP/1.1 200 OK\r\n' +
         'Content-Type: application/vnd.apple.mpegurl\r\n' +
         'Accept-Ranges: none\r\n' +
-        'Access-Control-Allow-Origin: *\r\n' +
         'transferMode.dlna.org: Streaming\r\n' +
         'Connection: close\r\n\r\n';
       await this.sendChunked(conn, enc.encodeInto(hlsHdr));
@@ -712,7 +735,6 @@ export class LanStreamProxy {
           'HTTP/1.1 ' + status + '\r\n' +
           'Content-Type: ' + probed.contentType + '\r\n' +
           'Accept-Ranges: bytes\r\n' +
-          'Access-Control-Allow-Origin: *\r\n' +
           'transferMode.dlna.org: Streaming\r\n' +
           'contentFeatures.dlna.org: ' + DLNA_ORG_FEATURES + '\r\n';
         if (probed.contentRange !== '') {
@@ -729,15 +751,44 @@ export class LanStreamProxy {
     await this.sendText(conn, '502 Bad Gateway', 'Upstream error');
   }
 
-  private rewriteHlsPlaylist(rawM3u8: string, baseUrl: string, entryId: number, lanBase: string): string {
+  private registerHlsSubUrl(entry: CastMediaEntry, absUrl: string): string {
+    if (!isSafePublicMediaUrl(absUrl)) {
+      return '';
+    }
+    const existing: string | undefined = entry.hlsUrlToKey.get(absUrl);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const key: string = 'k' + String(++entry.hlsSeq);
+    entry.hlsUrlToKey.set(absUrl, key);
+    entry.hlsKeyToUrl.set(key, absUrl);
+    entry.hlsOrder.push(key);
+    while (entry.hlsOrder.length > CAST_MAX_HLS_SUB_URLS) {
+      const oldKey: string | undefined = entry.hlsOrder.shift();
+      if (oldKey !== undefined) {
+        const oldUrl: string | undefined = entry.hlsKeyToUrl.get(oldKey);
+        entry.hlsKeyToUrl.delete(oldKey);
+        if (oldUrl !== undefined) {
+          entry.hlsUrlToKey.delete(oldUrl);
+        }
+      }
+    }
+    return key;
+  }
+
+  private rewriteHlsPlaylist(rawM3u8: string, baseUrl: string, entry: CastMediaEntry, lanBase: string): string {
     const lines: string[] = rawM3u8.split(/\r?\n/);
     const out: string[] = [];
     const wrapUrl = (ref: string): string => {
-      const abs: string = resolveRelativeUrl(baseUrl, ref);
+      const abs: string = resolveRelativeMediaUrl(baseUrl, ref);
       if (abs === '') {
-        return ref;
+        return '';
       }
-      return lanBase + '/cast_hls_' + String(entryId) + '?u=' + encodeURIComponent(abs);
+      const subKey: string = this.registerHlsSubUrl(entry, abs);
+      if (subKey === '') {
+        return '';
+      }
+      return lanBase + '/cast_hls_' + entry.token + '/' + subKey;
     };
     for (let i = 0; i < lines.length; i++) {
       const line: string = lines[i];
@@ -748,12 +799,26 @@ export class LanStreamProxy {
       }
       if (trimmed.startsWith('#')) {
         if (trimmed.indexOf('URI="') >= 0) {
-          out.push(line.replace(/URI="([^"]+)"/g, (_m: string, p1: string) => 'URI="' + wrapUrl(p1) + '"'));
+          let blockedUri: boolean = false;
+          const rewrittenTag: string = line.replace(/URI="([^"]+)"/g, (_m: string, p1: string) => {
+            const wrapped: string = wrapUrl(p1);
+            if (wrapped === '') {
+              blockedUri = true;
+              return 'URI=""';
+            }
+            return 'URI="' + wrapped + '"';
+          });
+          if (!blockedUri) {
+            out.push(rewrittenTag);
+          }
         } else {
           out.push(line);
         }
       } else {
-        out.push(wrapUrl(trimmed));
+        const wrappedSeg: string = wrapUrl(trimmed);
+        if (wrappedSeg !== '') {
+          out.push(wrappedSeg);
+        }
       }
     }
     return out.join('\n');
@@ -761,7 +826,6 @@ export class LanStreamProxy {
 
   private async handleHlsPlaylist(
     conn: socket.TCPSocketConnection,
-    entryId: number,
     entry: CastMediaEntry,
     overrideUrl: string = ''
   ): Promise<void> {
@@ -771,27 +835,42 @@ export class LanStreamProxy {
     const sess: rcp.Session = this.getSession();
 
     for (let i = 0; i < urls.length; i++) {
-      try {
-        const req: rcp.Request = new rcp.Request(urls[i], 'GET', this.buildHeaders(entry, ''));
-        req.configuration = {
-          transfer: {
-            autoRedirect: true,
-            timeout: { connectMs: 6000, transferMs: 10000, inactivityMs: 6000 }
-          }
-        };
-        const resp: rcp.Response = await sess.fetch(req);
-        if (resp.statusCode >= 200 && resp.statusCode < 300) {
-          const text: string = resp.toString() ?? '';
-          if (text.indexOf('#EXTM3U') >= 0) {
-            const effUrl: string = resp.effectiveUrl !== undefined && String(resp.effectiveUrl) !== ''
-              ? String(resp.effectiveUrl)
-              : urls[i];
-            const rewritten: string = this.rewriteHlsPlaylist(text, effUrl, entryId, lanBase);
-            await this.sendText(conn, '200 OK', rewritten, 'application/vnd.apple.mpegurl');
-            return;
-          }
+      let curUrl: string = urls[i];
+      for (let hop = 0; hop <= CAST_MAX_REDIRECTS; hop++) {
+        if (!isSafePublicMediaUrl(curUrl)) {
+          break;
         }
-      } catch (_e) {
+        try {
+          const req: rcp.Request = new rcp.Request(curUrl, 'GET', this.buildHeaders(entry, ''));
+          req.configuration = {
+            transfer: {
+              autoRedirect: false,
+              timeout: { connectMs: 6000, transferMs: 10000, inactivityMs: 6000 }
+            }
+          };
+          const resp: rcp.Response = await sess.fetch(req);
+          if (isRedirectStatusCode(resp.statusCode)) {
+            const hm: Record<string, string> = this.normalizeHeaders(resp.headers);
+            const nextUrl: string = resolveSafeRedirectUrl(curUrl, hm['location'] ?? '');
+            if (nextUrl === '' || hop === CAST_MAX_REDIRECTS) {
+              break;
+            }
+            curUrl = nextUrl;
+            continue;
+          }
+          if (resp.statusCode >= 200 && resp.statusCode < 300) {
+            const text: string = resp.toString() ?? '';
+            if (text.indexOf('#EXTM3U') >= 0) {
+              const effUrl: string = curUrl;
+              const rewritten: string = this.rewriteHlsPlaylist(text, effUrl, entry, lanBase);
+              await this.sendText(conn, '200 OK', rewritten, 'application/vnd.apple.mpegurl');
+              return;
+            }
+          }
+          break;
+        } catch (_e) {
+          break;
+        }
       }
     }
     await this.sendText(conn, '502 Bad Gateway', 'HLS upstream failed');
@@ -819,216 +898,234 @@ export class LanStreamProxy {
       : (reqStart + UPSTREAM_FIRST_WINDOW_BYTES - 1);
     const upstreamRange: string = 'bytes=' + String(reqStart) + '-' + String(firstEnd);
 
-    let aborted: boolean = false;
-    let headersSent: boolean = false;
-    let upstreamStatus: number = 0;
-    let inRedirect: boolean = false;
-    let merged: Record<string, string> = {};
-    let totalSize: number = -1;
-    let actualEnd: number = -1;
-    let chunkExpectedBytes: number = -1;
-    let bytesWritten: number = 0;
-    let whole200Passthrough: boolean = false;
-    let writeFailed: boolean = false;
-    let sendChain: Promise<void> = Promise.resolve();
+    let curUrl: string = targetUrl;
+    for (let hop = 0; hop <= CAST_MAX_REDIRECTS; hop++) {
+      if (!isSafePublicMediaUrl(curUrl) || isDead()) {
+        return {
+          headersSent: false,
+          completed: false,
+          totalSize: -1,
+          actualEnd: -1,
+          bytesWritten: 0,
+          whole200Passthrough: false
+        };
+      }
 
-    const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildHeaders(entry, upstreamRange));
-    const cancelNow = (): void => {
-      if (aborted) {
-        return;
-      }
-      aborted = true;
-      try {
-        sess.cancel(req);
-      } catch (_ce) {
-      }
-    };
-    setCancel(cancelNow);
+      let aborted: boolean = false;
+      let headersSent: boolean = false;
+      let upstreamStatus: number = 0;
+      let sawRedirect: boolean = false;
+      let merged: Record<string, string> = {};
+      let totalSize: number = -1;
+      let actualEnd: number = -1;
+      let chunkExpectedBytes: number = -1;
+      let bytesWritten: number = 0;
+      let whole200Passthrough: boolean = false;
+      let writeFailed: boolean = false;
+      let sendChain: Promise<void> = Promise.resolve();
 
-    const enqueue = (buf: ArrayBuffer): void => {
-      if (aborted || writeFailed || isDead() || buf.byteLength === 0) {
-        return;
-      }
-      const u8: Uint8Array = new Uint8Array(buf);
-      sendChain = sendChain.then(async () => {
-        if (aborted || writeFailed || isDead()) {
+      const req: rcp.Request = new rcp.Request(curUrl, 'GET', this.buildHeaders(entry, upstreamRange));
+      const cancelNow = (): void => {
+        if (aborted) {
           return;
         }
+        aborted = true;
         try {
-          await this.sendChunked(conn, u8);
-        } catch (_se) {
-          writeFailed = true;
-          cancelNow();
+          sess.cancel(req);
+        } catch (_ce) {
         }
-      });
-    };
+      };
+      setCancel(cancelNow);
 
-    const handler: rcp.HttpEventsHandler = {
-      onStatusCodeReceive: (code: number) => {
-        upstreamStatus = code;
-        if (code >= 300 && code < 400) {
-          inRedirect = true;
-          merged = {};
+      const enqueue = (buf: ArrayBuffer): void => {
+        if (aborted || writeFailed || isDead() || buf.byteLength === 0) {
           return;
         }
-        if (code >= 200 && code < 300) {
-          inRedirect = false;
-          return;
-        }
-        if (code >= 400) {
-          cancelNow();
-        }
-      },
-      onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
-        if (aborted || writeFailed || isDead() || headersSent) {
-          return;
-        }
-        if (upstreamStatus >= 400) {
-          cancelNow();
-          return;
-        }
-        const hm: Record<string, string> = this.normalizeHeaders(rawHdr);
-        const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-        const hasLoc: boolean = (hm['location'] ?? '') !== '';
-        if (hasCr) {
-          inRedirect = false;
-        }
-        if ((inRedirect && !hasCr) || (hasLoc && !hasCr)) {
-          merged = {};
-          return;
-        }
-        this.mergeHeaderMap(merged, hm);
-      },
-      onDataReceive: (data: ArrayBuffer): number => {
-        const len: number = data.byteLength;
-        if (aborted || writeFailed || upstreamStatus >= 400 || isDead() || len === 0) {
-          return len;
-        }
-        if (!headersSent) {
-          const rawCt: string = merged['content-type'] ?? '';
-          if (isErrorContentType(rawCt, entry.mimeType) || (reqStart === 0 && looksLikeTextErrorBody(data, entry.mimeType))) {
+        const u8: Uint8Array = new Uint8Array(buf);
+        sendChain = sendChain.then(async () => {
+          if (aborted || writeFailed || isDead()) {
+            return;
+          }
+          try {
+            await this.sendChunked(conn, u8);
+          } catch (_se) {
+            writeFailed = true;
+            cancelNow();
+          }
+        });
+      };
+
+      const handler: rcp.HttpEventsHandler = {
+        onStatusCodeReceive: (code: number) => {
+          upstreamStatus = code;
+          if (isRedirectStatusCode(code)) {
+            sawRedirect = true;
+            return;
+          }
+          if (code >= 400) {
+            cancelNow();
+          }
+        },
+        onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+          if (aborted || writeFailed || isDead() || headersSent) {
+            return;
+          }
+          if (upstreamStatus >= 400) {
+            cancelNow();
+            return;
+          }
+          this.mergeHeaderMap(merged, this.normalizeHeaders(rawHdr));
+        },
+        onDataReceive: (data: ArrayBuffer): number => {
+          const len: number = data.byteLength;
+          if (sawRedirect) {
             cancelNow();
             return len;
           }
-          const ct: string = resolveSafeMediaContentType(rawCt, entry.mimeType);
-          const cr: string = merged['content-range'] ?? '';
-          const cl: string = merged['content-length'] ?? '';
-          const crBounds: ParsedByteRange | null = cr !== '' ? parseContentRangeBounds(cr) : null;
-          const crTotal: number = cr !== '' ? parseContentRangeTotal(cr) : -1;
-
-          if (crBounds !== null && crTotal > 0) {
-            if (crBounds.start !== reqStart) {
-              cancelNow();
-              return len;
-            }
-            totalSize = crTotal;
-            actualEnd = reqEnd >= 0 ? Math.min(reqEnd, totalSize - 1) : (totalSize - 1);
-            if (actualEnd < reqStart) {
-              cancelNow();
-              return len;
-            }
-            const downstreamTotalLen: number = actualEnd - reqStart + 1;
-            const upstreamSliceEnd: number = Math.min(crBounds.end, actualEnd);
-            chunkExpectedBytes = upstreamSliceEnd - reqStart + 1;
-            const statusLine: string = isRangeReq ? '206 Partial Content' : '200 OK';
-            let respHdr: string =
-              'HTTP/1.1 ' + statusLine + '\r\n' +
-              'Content-Type: ' + ct + '\r\n' +
-              'Accept-Ranges: bytes\r\n' +
-              'Access-Control-Allow-Origin: *\r\n' +
-              'transferMode.dlna.org: Streaming\r\n' +
-              'contentFeatures.dlna.org: ' + DLNA_ORG_FEATURES + '\r\n';
-            if (isRangeReq) {
-              respHdr += 'Content-Range: bytes ' + String(reqStart) + '-' + String(actualEnd) + '/' + String(totalSize) + '\r\n';
-            }
-            respHdr += 'Content-Length: ' + String(downstreamTotalLen) + '\r\n' +
-              'Connection: close\r\n\r\n';
-            headersSent = true;
-            const hb: Uint8Array = enc.encodeInto(respHdr);
-            enqueue(hb.buffer.slice(hb.byteOffset, hb.byteOffset + hb.byteLength));
-          } else {
-            if (reqStart > 0 || upstreamStatus >= 300) {
-              cancelNow();
-              return len;
-            }
-            whole200Passthrough = true;
-            const clNum: number = cl !== '' ? Number(cl.trim()) : -1;
-            if (Number.isFinite(clNum) && clNum > 0) {
-              totalSize = Math.floor(clNum);
-              actualEnd = reqEnd >= 0 ? Math.min(reqEnd, totalSize - 1) : (totalSize - 1);
-              chunkExpectedBytes = actualEnd - reqStart + 1;
-            }
-            const statusLine: string = (isRangeReq && totalSize > 0) ? '206 Partial Content' : '200 OK';
-            let respHdr: string =
-              'HTTP/1.1 ' + statusLine + '\r\n' +
-              'Content-Type: ' + ct + '\r\n' +
-              'Accept-Ranges: bytes\r\n' +
-              'Access-Control-Allow-Origin: *\r\n' +
-              'transferMode.dlna.org: Streaming\r\n' +
-              'contentFeatures.dlna.org: ' + DLNA_ORG_FEATURES + '\r\n';
-            if (isRangeReq && totalSize > 0) {
-              respHdr += 'Content-Range: bytes 0-' + String(actualEnd) + '/' + String(totalSize) + '\r\n';
-            }
-            if (chunkExpectedBytes > 0) {
-              respHdr += 'Content-Length: ' + String(chunkExpectedBytes) + '\r\n';
-            }
-            respHdr += 'Connection: close\r\n\r\n';
-            headersSent = true;
-            const hb: Uint8Array = enc.encodeInto(respHdr);
-            enqueue(hb.buffer.slice(hb.byteOffset, hb.byteOffset + hb.byteLength));
-          }
-        }
-        let take: number = len;
-        if (chunkExpectedBytes > 0) {
-          const remain: number = chunkExpectedBytes - bytesWritten;
-          if (remain <= 0) {
-            if (whole200Passthrough) {
-              cancelNow();
-            }
+          if (aborted || writeFailed || upstreamStatus >= 400 || isDead() || len === 0) {
             return len;
           }
-          take = Math.min(len, remain);
-        }
-        enqueue(data.slice(0, take));
-        bytesWritten += take;
-        if (whole200Passthrough && chunkExpectedBytes > 0 && bytesWritten >= chunkExpectedBytes) {
-          cancelNow();
-        }
-        return len;
-      }
-    };
+          if (!headersSent) {
+            const rawCt: string = merged['content-type'] ?? '';
+            if (isErrorContentType(rawCt, entry.mimeType) || (reqStart === 0 && looksLikeTextErrorBody(data, entry.mimeType))) {
+              cancelNow();
+              return len;
+            }
+            const ct: string = resolveSafeMediaContentType(rawCt, entry.mimeType);
+            const cr: string = merged['content-range'] ?? '';
+            const cl: string = merged['content-length'] ?? '';
+            const crBounds: ParsedByteRange | null = cr !== '' ? parseContentRangeBounds(cr) : null;
+            const crTotal: number = cr !== '' ? parseContentRangeTotal(cr) : -1;
 
-    req.configuration = {
-      transfer: {
-        autoRedirect: true,
-        timeout: {
-          connectMs: 8000,
-          transferMs: 40000,
-          inactivityMs: 15000
+            if (crBounds !== null && crTotal > 0) {
+              if (crBounds.start !== reqStart) {
+                cancelNow();
+                return len;
+              }
+              totalSize = crTotal;
+              actualEnd = reqEnd >= 0 ? Math.min(reqEnd, totalSize - 1) : (totalSize - 1);
+              if (actualEnd < reqStart) {
+                cancelNow();
+                return len;
+              }
+              const downstreamTotalLen: number = actualEnd - reqStart + 1;
+              const upstreamSliceEnd: number = Math.min(crBounds.end, actualEnd);
+              chunkExpectedBytes = upstreamSliceEnd - reqStart + 1;
+              const statusLine: string = isRangeReq ? '206 Partial Content' : '200 OK';
+              let respHdr: string =
+                'HTTP/1.1 ' + statusLine + '\r\n' +
+                'Content-Type: ' + ct + '\r\n' +
+                'Accept-Ranges: bytes\r\n' +
+                'transferMode.dlna.org: Streaming\r\n' +
+                'contentFeatures.dlna.org: ' + DLNA_ORG_FEATURES + '\r\n';
+              if (isRangeReq) {
+                respHdr += 'Content-Range: bytes ' + String(reqStart) + '-' + String(actualEnd) + '/' + String(totalSize) + '\r\n';
+              }
+              respHdr += 'Content-Length: ' + String(downstreamTotalLen) + '\r\n' +
+                'Connection: close\r\n\r\n';
+              headersSent = true;
+              const hb: Uint8Array = enc.encodeInto(respHdr);
+              enqueue(hb.buffer.slice(hb.byteOffset, hb.byteOffset + hb.byteLength));
+            } else {
+              if (reqStart > 0 || upstreamStatus >= 300) {
+                cancelNow();
+                return len;
+              }
+              whole200Passthrough = true;
+              const clNum: number = cl !== '' ? Number(cl.trim()) : -1;
+              if (Number.isFinite(clNum) && clNum > 0) {
+                totalSize = Math.floor(clNum);
+                actualEnd = reqEnd >= 0 ? Math.min(reqEnd, totalSize - 1) : (totalSize - 1);
+                chunkExpectedBytes = actualEnd - reqStart + 1;
+              }
+              const statusLine: string = (isRangeReq && totalSize > 0) ? '206 Partial Content' : '200 OK';
+              let respHdr: string =
+                'HTTP/1.1 ' + statusLine + '\r\n' +
+                'Content-Type: ' + ct + '\r\n' +
+                'Accept-Ranges: bytes\r\n' +
+                'transferMode.dlna.org: Streaming\r\n' +
+                'contentFeatures.dlna.org: ' + DLNA_ORG_FEATURES + '\r\n';
+              if (isRangeReq && totalSize > 0) {
+                respHdr += 'Content-Range: bytes 0-' + String(actualEnd) + '/' + String(totalSize) + '\r\n';
+              }
+              if (chunkExpectedBytes > 0) {
+                respHdr += 'Content-Length: ' + String(chunkExpectedBytes) + '\r\n';
+              }
+              respHdr += 'Connection: close\r\n\r\n';
+              headersSent = true;
+              const hb: Uint8Array = enc.encodeInto(respHdr);
+              enqueue(hb.buffer.slice(hb.byteOffset, hb.byteOffset + hb.byteLength));
+            }
+          }
+          let take: number = len;
+          if (chunkExpectedBytes > 0) {
+            const remain: number = chunkExpectedBytes - bytesWritten;
+            if (remain <= 0) {
+              if (whole200Passthrough) {
+                cancelNow();
+              }
+              return len;
+            }
+            take = Math.min(len, remain);
+          }
+          enqueue(data.slice(0, take));
+          bytesWritten += take;
+          if (whole200Passthrough && chunkExpectedBytes > 0 && bytesWritten >= chunkExpectedBytes) {
+            cancelNow();
+          }
+          return len;
         }
-      },
-      tracing: { httpEventsHandler: handler }
-    };
+      };
 
-    try {
-      const resp: rcp.Response = await sess.fetch(req);
-      if (upstreamStatus === 0 && resp.statusCode > 0) {
-        upstreamStatus = resp.statusCode;
+      req.configuration = {
+        transfer: {
+          autoRedirect: false,
+          timeout: {
+            connectMs: 8000,
+            transferMs: 40000,
+            inactivityMs: 15000
+          }
+        },
+        tracing: { httpEventsHandler: handler }
+      };
+
+      try {
+        const resp: rcp.Response = await sess.fetch(req);
+        if (upstreamStatus === 0 && resp.statusCode > 0) {
+          upstreamStatus = resp.statusCode;
+        }
+        this.mergeHeaderMap(merged, this.normalizeHeaders(resp.headers));
+      } catch (_e) {
+      } finally {
+        setCancel(null);
       }
-    } catch (_e) {
-    } finally {
-      setCancel(null);
+      await sendChain;
+      if (!headersSent && isRedirectStatusCode(upstreamStatus)) {
+        const nextUrl: string = resolveSafeRedirectUrl(curUrl, merged['location'] ?? '');
+        if (nextUrl === '' || hop === CAST_MAX_REDIRECTS) {
+          break;
+        }
+        curUrl = nextUrl;
+        continue;
+      }
+      const completed: boolean = headersSent && !writeFailed && !isDead() &&
+        (actualEnd >= reqStart ? (reqStart + bytesWritten) > actualEnd : whole200Passthrough);
+      return {
+        headersSent: headersSent,
+        completed: completed,
+        totalSize: totalSize,
+        actualEnd: actualEnd,
+        bytesWritten: bytesWritten,
+        whole200Passthrough: whole200Passthrough
+      };
     }
-    await sendChain;
-    const completed: boolean = headersSent && !writeFailed && !isDead() &&
-      (actualEnd >= reqStart ? (reqStart + bytesWritten) > actualEnd : whole200Passthrough);
     return {
-      headersSent: headersSent,
-      completed: completed,
-      totalSize: totalSize,
-      actualEnd: actualEnd,
-      bytesWritten: bytesWritten,
-      whole200Passthrough: whole200Passthrough
+      headersSent: false,
+      completed: false,
+      totalSize: -1,
+      actualEnd: -1,
+      bytesWritten: 0,
+      whole200Passthrough: false
     };
   }
 
@@ -1045,127 +1142,135 @@ export class LanStreamProxy {
     const sess: rcp.Session = this.getSession();
     const expectedBytes: number = chunkEnd - chunkStart + 1;
     const upstreamRange: string = 'bytes=' + String(chunkStart) + '-' + String(chunkEnd);
+    let curUrl: string = targetUrl;
 
-    let aborted: boolean = false;
-    let upstreamStatus: number = 0;
-    let inRedirect: boolean = false;
-    let merged: Record<string, string> = {};
-    let verified: boolean = false;
-    let bytesWritten: number = 0;
-    let writeFailed: boolean = false;
-    let sendChain: Promise<void> = Promise.resolve();
+    for (let hop = 0; hop <= CAST_MAX_REDIRECTS; hop++) {
+      if (!isSafePublicMediaUrl(curUrl) || isDead()) {
+        return { ok: false, bytesWritten: 0 };
+      }
+      let aborted: boolean = false;
+      let upstreamStatus: number = 0;
+      let sawRedirect: boolean = false;
+      let merged: Record<string, string> = {};
+      let verified: boolean = false;
+      let bytesWritten: number = 0;
+      let writeFailed: boolean = false;
+      let sendChain: Promise<void> = Promise.resolve();
 
-    const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildHeaders(entry, upstreamRange));
-    const cancelNow = (): void => {
-      if (aborted) {
-        return;
-      }
-      aborted = true;
-      try {
-        sess.cancel(req);
-      } catch (_ce) {
-      }
-    };
-    setCancel(cancelNow);
-
-    const enqueue = (buf: ArrayBuffer): void => {
-      if (aborted || writeFailed || isDead() || buf.byteLength === 0) {
-        return;
-      }
-      const u8: Uint8Array = new Uint8Array(buf);
-      sendChain = sendChain.then(async () => {
-        if (aborted || writeFailed || isDead()) {
+      const req: rcp.Request = new rcp.Request(curUrl, 'GET', this.buildHeaders(entry, upstreamRange));
+      const cancelNow = (): void => {
+        if (aborted) {
           return;
         }
+        aborted = true;
         try {
-          await this.sendChunked(conn, u8);
-        } catch (_se) {
-          writeFailed = true;
-          cancelNow();
+          sess.cancel(req);
+        } catch (_ce) {
         }
-      });
-    };
+      };
+      setCancel(cancelNow);
 
-    const handler: rcp.HttpEventsHandler = {
-      onStatusCodeReceive: (code: number) => {
-        upstreamStatus = code;
-        if (code >= 300 && code < 400) {
-          inRedirect = true;
-          merged = {};
+      const enqueue = (buf: ArrayBuffer): void => {
+        if (aborted || writeFailed || isDead() || buf.byteLength === 0) {
           return;
         }
-        if (code >= 200 && code < 300) {
-          inRedirect = false;
-          return;
-        }
-        if (code >= 400) {
-          cancelNow();
-        }
-      },
-      onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
-        if (aborted || writeFailed || isDead() || verified) {
-          return;
-        }
-        const hm: Record<string, string> = this.normalizeHeaders(rawHdr);
-        const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-        const hasLoc: boolean = (hm['location'] ?? '') !== '';
-        if (hasCr) {
-          inRedirect = false;
-        }
-        if ((inRedirect && !hasCr) || (hasLoc && !hasCr)) {
-          merged = {};
-          return;
-        }
-        this.mergeHeaderMap(merged, hm);
-      },
-      onDataReceive: (data: ArrayBuffer): number => {
-        const len: number = data.byteLength;
-        if (aborted || writeFailed || upstreamStatus >= 400 || isDead() || len === 0) {
-          return len;
-        }
-        if (!verified) {
-          const cr: string = merged['content-range'] ?? '';
-          const bounds: ParsedByteRange | null = cr !== '' ? parseContentRangeBounds(cr) : null;
-          if (bounds === null || bounds.start !== chunkStart) {
+        const u8: Uint8Array = new Uint8Array(buf);
+        sendChain = sendChain.then(async () => {
+          if (aborted || writeFailed || isDead()) {
+            return;
+          }
+          try {
+            await this.sendChunked(conn, u8);
+          } catch (_se) {
+            writeFailed = true;
+            cancelNow();
+          }
+        });
+      };
+
+      const handler: rcp.HttpEventsHandler = {
+        onStatusCodeReceive: (code: number) => {
+          upstreamStatus = code;
+          if (isRedirectStatusCode(code)) {
+            sawRedirect = true;
+            return;
+          }
+          if (code >= 400) {
+            cancelNow();
+          }
+        },
+        onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+          if (aborted || writeFailed || isDead() || verified) {
+            return;
+          }
+          this.mergeHeaderMap(merged, this.normalizeHeaders(rawHdr));
+        },
+        onDataReceive: (data: ArrayBuffer): number => {
+          const len: number = data.byteLength;
+          if (sawRedirect) {
             cancelNow();
             return len;
           }
-          verified = true;
-        }
-        const remain: number = expectedBytes - bytesWritten;
-        if (remain <= 0) {
+          if (aborted || writeFailed || upstreamStatus >= 400 || isDead() || len === 0) {
+            return len;
+          }
+          if (!verified) {
+            const cr: string = merged['content-range'] ?? '';
+            const bounds: ParsedByteRange | null = cr !== '' ? parseContentRangeBounds(cr) : null;
+            if (bounds === null || bounds.start !== chunkStart) {
+              cancelNow();
+              return len;
+            }
+            verified = true;
+          }
+          const remain: number = expectedBytes - bytesWritten;
+          if (remain <= 0) {
+            return len;
+          }
+          const take: number = Math.min(len, remain);
+          enqueue(data.slice(0, take));
+          bytesWritten += take;
           return len;
         }
-        const take: number = Math.min(len, remain);
-        enqueue(data.slice(0, take));
-        bytesWritten += take;
-        return len;
-      }
-    };
+      };
 
-    req.configuration = {
-      transfer: {
-        autoRedirect: true,
-        timeout: {
-          connectMs: 8000,
-          transferMs: 40000,
-          inactivityMs: 15000
+      req.configuration = {
+        transfer: {
+          autoRedirect: false,
+          timeout: {
+            connectMs: 8000,
+            transferMs: 40000,
+            inactivityMs: 15000
+          }
+        },
+        tracing: { httpEventsHandler: handler }
+      };
+
+      try {
+        const resp: rcp.Response = await sess.fetch(req);
+        if (upstreamStatus === 0 && resp.statusCode > 0) {
+          upstreamStatus = resp.statusCode;
         }
-      },
-      tracing: { httpEventsHandler: handler }
-    };
-
-    try {
-      await sess.fetch(req);
-    } catch (_e) {
-    } finally {
-      setCancel(null);
+        this.mergeHeaderMap(merged, this.normalizeHeaders(resp.headers));
+      } catch (_e) {
+      } finally {
+        setCancel(null);
+      }
+      await sendChain;
+      if (!verified && isRedirectStatusCode(upstreamStatus)) {
+        const nextUrl: string = resolveSafeRedirectUrl(curUrl, merged['location'] ?? '');
+        if (nextUrl === '' || hop === CAST_MAX_REDIRECTS) {
+          return { ok: false, bytesWritten: 0 };
+        }
+        curUrl = nextUrl;
+        continue;
+      }
+      return {
+        ok: verified && !writeFailed && !isDead() && bytesWritten > 0,
+        bytesWritten: bytesWritten
+      };
     }
-    await sendChain;
-    return {
-      ok: verified && !writeFailed && !isDead() && bytesWritten > 0,
-      bytesWritten: bytesWritten
-    };
+    return { ok: false, bytesWritten: 0 };
   }
 
   /** 点播 MP4 完整分段流式转发（支持自动主备 CDN 切换与无超时长片投屏） */
@@ -1253,150 +1358,152 @@ export class LanStreamProxy {
   ): Promise<boolean> {
     const sess: rcp.Session = this.getSession();
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
-    let aborted: boolean = false;
-    let headersSent: boolean = false;
-    let upstreamStatus: number = 0;
-    let inRedirect: boolean = false;
-    let merged: Record<string, string> = {};
-    let writeFailed: boolean = false;
-    let sendChain: Promise<void> = Promise.resolve();
-    const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildHeaders(entry, rangeHdr));
+    let curUrl: string = targetUrl;
 
-    const cancelNow = (): void => {
-      if (aborted) {
-        return;
+    for (let hop = 0; hop <= CAST_MAX_REDIRECTS; hop++) {
+      if (!isSafePublicMediaUrl(curUrl) || isDead()) {
+        return false;
       }
-      aborted = true;
-      try {
-        sess.cancel(req);
-      } catch (_ce) {
-      }
-    };
-    setCancel(cancelNow);
+      let aborted: boolean = false;
+      let headersSent: boolean = false;
+      let upstreamStatus: number = 0;
+      let sawRedirect: boolean = false;
+      let merged: Record<string, string> = {};
+      let writeFailed: boolean = false;
+      let sendChain: Promise<void> = Promise.resolve();
+      const req: rcp.Request = new rcp.Request(curUrl, 'GET', this.buildHeaders(entry, rangeHdr));
 
-    const enqueue = (buf: ArrayBuffer): void => {
-      if (aborted || writeFailed || isDead() || buf.byteLength === 0) {
-        return;
-      }
-      const u8: Uint8Array = new Uint8Array(buf);
-      sendChain = sendChain.then(async () => {
-        if (aborted || writeFailed || isDead()) {
+      const cancelNow = (): void => {
+        if (aborted) {
           return;
         }
+        aborted = true;
         try {
-          await this.sendChunked(conn, u8);
-        } catch (_se) {
-          writeFailed = true;
-          cancelNow();
+          sess.cancel(req);
+        } catch (_ce) {
         }
-      });
-    };
+      };
+      setCancel(cancelNow);
 
-    const handler: rcp.HttpEventsHandler = {
-      onStatusCodeReceive: (code: number) => {
-        upstreamStatus = code;
-        if (code >= 300 && code < 400) {
-          inRedirect = true;
-          merged = {};
+      const enqueue = (buf: ArrayBuffer): void => {
+        if (aborted || writeFailed || isDead() || buf.byteLength === 0) {
           return;
         }
-        if (code >= 200 && code < 300) {
-          inRedirect = false;
-          return;
-        }
-        if (code >= 400) {
-          cancelNow();
-        }
-      },
-      onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
-        if (aborted || writeFailed || isDead() || headersSent) {
-          return;
-        }
-        if (upstreamStatus >= 400) {
-          cancelNow();
-          return;
-        }
-        const hm: Record<string, string> = this.normalizeHeaders(rawHdr);
-        const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-        const hasLoc: boolean = (hm['location'] ?? '') !== '';
-        if (hasCr) {
-          inRedirect = false;
-        }
-        if ((inRedirect && !hasCr) || (hasLoc && !hasCr)) {
-          merged = {};
-          return;
-        }
-        this.mergeHeaderMap(merged, hm);
-      },
-      onDataReceive: (data: ArrayBuffer): number => {
-        const len: number = data.byteLength;
-        if (aborted || writeFailed || upstreamStatus >= 400 || isDead() || len === 0) {
-          return len;
-        }
-        if (!headersSent) {
-          const rawCt: string = merged['content-type'] ?? '';
-          if (isErrorContentType(rawCt, defaultMime)) {
+        const u8: Uint8Array = new Uint8Array(buf);
+        sendChain = sendChain.then(async () => {
+          if (aborted || writeFailed || isDead()) {
+            return;
+          }
+          try {
+            await this.sendChunked(conn, u8);
+          } catch (_se) {
+            writeFailed = true;
+            cancelNow();
+          }
+        });
+      };
+
+      const handler: rcp.HttpEventsHandler = {
+        onStatusCodeReceive: (code: number) => {
+          upstreamStatus = code;
+          if (isRedirectStatusCode(code)) {
+            sawRedirect = true;
+            return;
+          }
+          if (code >= 400) {
+            cancelNow();
+          }
+        },
+        onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+          if (aborted || writeFailed || isDead() || headersSent) {
+            return;
+          }
+          if (upstreamStatus >= 400) {
+            cancelNow();
+            return;
+          }
+          this.mergeHeaderMap(merged, this.normalizeHeaders(rawHdr));
+        },
+        onDataReceive: (data: ArrayBuffer): number => {
+          const len: number = data.byteLength;
+          if (sawRedirect) {
             cancelNow();
             return len;
           }
-          const ct: string = resolveSafeMediaContentType(rawCt, defaultMime);
-          headersSent = true;
-          const cr: string = merged['content-range'] ?? '';
-          const cl: string = merged['content-length'] ?? '';
-          const status: string = cr !== '' ? '206 Partial Content' : '200 OK';
-          let resp: string =
-            'HTTP/1.1 ' + status + '\r\n' +
-            'Content-Type: ' + ct + '\r\n' +
-            'Accept-Ranges: bytes\r\n' +
-            'Access-Control-Allow-Origin: *\r\n' +
-            'transferMode.dlna.org: Streaming\r\n';
-          if (cr !== '') {
-            resp += 'Content-Range: ' + cr + '\r\n';
+          if (aborted || writeFailed || upstreamStatus >= 400 || isDead() || len === 0) {
+            return len;
           }
-          if (cl !== '') {
-            resp += 'Content-Length: ' + cl + '\r\n';
+          if (!headersSent) {
+            const rawCt: string = merged['content-type'] ?? '';
+            if (isErrorContentType(rawCt, defaultMime)) {
+              cancelNow();
+              return len;
+            }
+            const ct: string = resolveSafeMediaContentType(rawCt, defaultMime);
+            headersSent = true;
+            const cr: string = merged['content-range'] ?? '';
+            const cl: string = merged['content-length'] ?? '';
+            const status: string = cr !== '' ? '206 Partial Content' : '200 OK';
+            let resp: string =
+              'HTTP/1.1 ' + status + '\r\n' +
+              'Content-Type: ' + ct + '\r\n' +
+              'Accept-Ranges: bytes\r\n' +
+              'transferMode.dlna.org: Streaming\r\n';
+            if (cr !== '') {
+              resp += 'Content-Range: ' + cr + '\r\n';
+            }
+            if (cl !== '') {
+              resp += 'Content-Length: ' + cl + '\r\n';
+            }
+            resp += 'Connection: close\r\n\r\n';
+            const hb: Uint8Array = enc.encodeInto(resp);
+            enqueue(hb.buffer.slice(hb.byteOffset, hb.byteOffset + hb.byteLength));
           }
-          resp += 'Connection: close\r\n\r\n';
-          const hb: Uint8Array = enc.encodeInto(resp);
-          enqueue(hb.buffer.slice(hb.byteOffset, hb.byteOffset + hb.byteLength));
+          enqueue(data.slice(0));
+          return len;
         }
-        enqueue(data.slice(0));
-        return len;
-      }
-    };
+      };
 
-    req.configuration = {
-      transfer: {
-        autoRedirect: true,
-        timeout: {
-          connectMs: 8000,
-          transferMs: entry.isLiveStream ? 1800000 : 60000,
-          inactivityMs: 25000
+      req.configuration = {
+        transfer: {
+          autoRedirect: false,
+          timeout: {
+            connectMs: 8000,
+            transferMs: entry.isLiveStream ? 1800000 : 60000,
+            inactivityMs: 25000
+          }
+        },
+        tracing: { httpEventsHandler: handler }
+      };
+      try {
+        const resp: rcp.Response = await sess.fetch(req);
+        if (upstreamStatus === 0 && resp.statusCode > 0) {
+          upstreamStatus = resp.statusCode;
         }
-      },
-      tracing: { httpEventsHandler: handler }
-    };
-    try {
-      await sess.fetch(req);
+        this.mergeHeaderMap(merged, this.normalizeHeaders(resp.headers));
+      } catch (_e) {
+      } finally {
+        setCancel(null);
+      }
       await sendChain;
+      if (!headersSent && isRedirectStatusCode(upstreamStatus)) {
+        const nextUrl: string = resolveSafeRedirectUrl(curUrl, merged['location'] ?? '');
+        if (nextUrl === '' || hop === CAST_MAX_REDIRECTS) {
+          return false;
+        }
+        curUrl = nextUrl;
+        continue;
+      }
       return headersSent;
-    } catch (_e) {
-      await sendChain;
-      return headersSent;
-    } finally {
-      setCancel(null);
     }
+    return false;
   }
 
-  private resolveEntryById(idStr: string): ResolvedEntry {
-    const id: number = Number(idStr);
-    let entry: CastMediaEntry | undefined = Number.isFinite(id) ? this.entries.get(id) : undefined;
-    let actualId: number = id;
-    if (entry === undefined && this.order.length > 0) {
-      actualId = this.order[this.order.length - 1];
-      entry = this.entries.get(actualId);
+  private resolveEntryByToken(token: string): CastMediaEntry | undefined {
+    if (token === '') {
+      return undefined;
     }
-    return { id: actualId, entry: entry };
+    return this.entries.get(token);
   }
 
   private async handleRequest(
@@ -1425,11 +1532,9 @@ export class LanStreamProxy {
         }
       }
       let path: string = rawTarget;
-      let query: string = '';
       const q: number = rawTarget.indexOf('?');
       if (q >= 0) {
         path = rawTarget.substring(0, q);
-        query = rawTarget.substring(q + 1);
       }
       let rangeHdr: string = '';
       for (let i = 1; i < lines.length; i++) {
@@ -1439,46 +1544,44 @@ export class LanStreamProxy {
         }
       }
 
-      // 1. HLS 直播子清单或分片代理：/cast_hls_<id>?u=<encodedUpstreamUrl>
+      // 1. HLS 直播子清单或分片代理：仅接受服务端登记的不透明路由 /cast_hls_<token>/<subKey>，彻底禁用 ?u=
       if (path.startsWith('/cast_hls_')) {
-        const idStr: string = path.substring(10);
-        const resolved: ResolvedEntry = this.resolveEntryById(idStr);
-        const targetUrl: string = extractQueryParam(query, 'u');
-        if (resolved.entry === undefined || !/^https?:\/\//i.test(targetUrl)) {
+        const hlsRoute: CastHlsRoute | null = parseCastHlsRoute(path);
+        const entry: CastMediaEntry | undefined = hlsRoute !== null ? this.resolveEntryByToken(hlsRoute.token) : undefined;
+        const targetUrl: string | undefined = (entry !== undefined && hlsRoute !== null)
+          ? entry.hlsKeyToUrl.get(hlsRoute.subKey)
+          : undefined;
+        if (entry === undefined || targetUrl === undefined || !isSafePublicMediaUrl(targetUrl)) {
           await this.sendText(conn, '404 Not Found', 'Invalid HLS segment');
           return;
         }
-        if (targetUrl.toLowerCase().indexOf('.m3u8') >= 0) {
-          await this.handleHlsPlaylist(conn, resolved.id, resolved.entry, targetUrl);
+        const pathNoQuery: string = targetUrl.split('?')[0].split('#')[0].toLowerCase();
+        if (pathNoQuery.endsWith('.m3u8')) {
+          await this.handleHlsPlaylist(conn, entry, targetUrl);
           return;
         }
-        const segMime: string = targetUrl.toLowerCase().indexOf('.m4s') >= 0 ? 'video/mp4' : 'video/mp2t';
-        const ok: boolean = await this.streamPassthrough(conn, targetUrl, resolved.entry, rangeHdr, segMime, isDead, setCancel);
+        const segMime: string = pathNoQuery.endsWith('.m4s') ? 'video/mp4' : 'video/mp2t';
+        const ok: boolean = await this.streamPassthrough(conn, targetUrl, entry, rangeHdr, segMime, isDead, setCancel);
         if (!ok && !isDead()) {
           await this.sendText(conn, '502 Bad Gateway', 'HLS segment failed');
         }
         return;
       }
 
-      // 2. 主媒体代理入口：/cast_<id>.mp4 / .m3u8 / .flv
+      // 2. 主媒体代理入口：仅接受随机令牌路由 /cast_<token>.mp4 / .m3u8 / .flv
       if (path.startsWith('/cast_')) {
-        const dot: number = path.lastIndexOf('.');
-        const idStr: string = dot > 6 ? path.substring(6, dot) : path.substring(6);
-        const resolved: ResolvedEntry = this.resolveEntryById(idStr);
-        if (resolved.entry === undefined) {
+        const token: string = parseCastMediaRoute(path);
+        const entry: CastMediaEntry | undefined = this.resolveEntryByToken(token);
+        if (entry === undefined) {
           await this.sendText(conn, '404 Not Found', 'Cast stream expired');
           return;
         }
-        const entry: CastMediaEntry = resolved.entry;
         if (method === 'OPTIONS') {
           const encOpt: util.TextEncoder = util.TextEncoder.create('utf-8');
           const optHdr: string =
             'HTTP/1.1 200 OK\r\n' +
             'Allow: GET, HEAD, OPTIONS\r\n' +
             'Accept-Ranges: bytes\r\n' +
-            'Access-Control-Allow-Origin: *\r\n' +
-            'Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n' +
-            'Access-Control-Allow-Headers: Range, Content-Type\r\n' +
             'Content-Length: 0\r\n' +
             'Connection: close\r\n\r\n';
           await this.sendChunked(conn, encOpt.encodeInto(optHdr));
@@ -1489,7 +1592,7 @@ export class LanStreamProxy {
           return;
         }
         if (entry.isHls) {
-          await this.handleHlsPlaylist(conn, resolved.id, entry);
+          await this.handleHlsPlaylist(conn, entry);
           return;
         }
         if (!entry.isLiveStream && (rangeHdr === '' || parseHttpRangeHeader(rangeHdr) !== null)) {

@@ -908,6 +908,17 @@ import {
   stripNirvanaUriMarker,
   utf8EncodeBytes
 } from '../entry/src/main/ets/core/cast/BiliCastProtocol.ets';
+import {
+  CAST_TOKEN_BYTES,
+  buildCastUpstreamHeaders,
+  bytesToHexToken,
+  isRedirectStatusCode,
+  isSafePublicMediaUrl,
+  isValidCastToken,
+  parseCastHlsRoute,
+  parseCastMediaRoute,
+  resolveSafeRedirectUrl
+} from '../entry/src/main/ets/core/cast/LanStreamProxySecurity.ets';
 
 import {
   appendBytesField,
@@ -76308,6 +76319,125 @@ describe('Cold-launch cover choreography transition across single/multi-column &
       ['LaunchIconSplashOverlay.ets', overlaySrc],
       ['SettingsAppIconPage.ets', iconPageSrc],
       ['SettingsAppearancePages.ets', appearSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+describe('Suite 403: LanStreamProxy H1 Security Hardening (#25)', () => {
+  it('generates and strictly validates unguessable cast session tokens and opaque routes', () => {
+    const sample = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+    const token = bytesToHexToken(sample, CAST_TOKEN_BYTES);
+    assert.equal(token, 'deadbeef0123456789abcdef');
+    assert.equal(isValidCastToken(token), true);
+    assert.equal(bytesToHexToken(new Uint8Array([1, 2, 3]), CAST_TOKEN_BYTES), '');
+    assert.equal(isValidCastToken('1'), false);
+    assert.equal(isValidCastToken('DEADBEEF0123456789ABCDEF'), false);
+    assert.equal(isValidCastToken('short'), false);
+
+    assert.deepEqual(parseCastHlsRoute(`/cast_hls_${token}/k1`), { token, subKey: 'k1' });
+    assert.deepEqual(parseCastHlsRoute(`/cast_hls_${token}/k512`), { token, subKey: 'k512' });
+    assert.equal(parseCastHlsRoute('/cast_hls_1'), null, 'legacy numeric HLS route must be rejected');
+    assert.equal(parseCastHlsRoute(`/cast_hls_${token}`), null, 'missing opaque subKey must be rejected');
+    assert.equal(parseCastHlsRoute(`/cast_hls_${token}/k0`), null);
+    assert.equal(parseCastHlsRoute(`/cast_hls_${token}/../k1`), null);
+
+    assert.equal(parseCastMediaRoute(`/cast_${token}.mp4`), token);
+    assert.equal(parseCastMediaRoute(`/cast_${token}.m3u8`), token);
+    assert.equal(parseCastMediaRoute(`/cast_${token}.flv`), token);
+    assert.equal(parseCastMediaRoute('/cast_1.mp4'), '', 'sequential numeric cast route must be rejected');
+    assert.equal(parseCastMediaRoute(`/cast_hls_${token}/k1`), '');
+  });
+
+  it('allows public media CDN URLs and blocks SSRF, private IPs, obfuscated IPs, userinfo and unsafe redirects', () => {
+    assert.equal(isSafePublicMediaUrl('https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/12/34/video.mp4?e=1'), true);
+    assert.equal(isSafePublicMediaUrl('https://d1--cn-gotcha01.bilivideo.com/live-bvc/stream.m3u8'), true);
+    assert.equal(isSafePublicMediaUrl('http://cn-zjjh-cm-01-02.bilivideo.com/v.m4s'), true);
+
+    const blocked = [
+      '',
+      'file:///etc/passwd',
+      'ftp://upos.bilivideo.com/a.mp4',
+      'javascript:alert(1)',
+      'https://upos.bilivideo.com@evil.example/steal',
+      'https://upos.bilivideo.com\\@evil.example/steal',
+      'http://localhost/secret',
+      'http://foo.localhost/secret',
+      'http://router.local/admin',
+      'http://metadata.internal/token',
+      'http://127.0.0.1:8080/a.mp4',
+      'http://0.0.0.0/a.mp4',
+      'http://10.0.0.5/a.mp4',
+      'http://172.16.1.1/a.mp4',
+      'http://172.31.255.1/a.mp4',
+      'http://192.168.1.1/a.mp4',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://100.64.0.1/a.mp4',
+      'http://224.0.0.1/a.mp4',
+      'http://2130706433/a.mp4',
+      'http://0x7f000001/a.mp4',
+      'http://0177.0.0.1/a.mp4',
+      'http://[::1]/a.mp4',
+      'http://[::ffff:127.0.0.1]/a.mp4',
+      'http://[fe80::1]/a.mp4',
+      'http://[fd00::1]/a.mp4',
+      'https://upos.bilivideo.com/a\r\nInjected: 1'
+    ];
+    for (const u of blocked) {
+      assert.equal(isSafePublicMediaUrl(u), false, `must reject unsafe URL: ${u}`);
+    }
+
+    assert.equal(isRedirectStatusCode(302), true);
+    assert.equal(isRedirectStatusCode(307), true);
+    assert.equal(isRedirectStatusCode(200), false);
+    assert.equal(
+      resolveSafeRedirectUrl('https://upos-sz-mirrorcos.bilivideo.com/a/b.mp4', '/c/d.mp4'),
+      'https://upos-sz-mirrorcos.bilivideo.com/c/d.mp4'
+    );
+    assert.equal(
+      resolveSafeRedirectUrl('https://upos-sz-mirrorcos.bilivideo.com/a/b.mp4', 'http://127.0.0.1:9999/steal'),
+      ''
+    );
+    assert.equal(
+      resolveSafeRedirectUrl('https://upos-sz-mirrorcos.bilivideo.com/a/b.mp4', 'http://169.254.169.254/meta'),
+      ''
+    );
+    assert.equal(
+      resolveSafeRedirectUrl('https://upos-sz-mirrorcos.bilivideo.com/a/b.mp4', 'file:///data/storage'),
+      ''
+    );
+  });
+
+  it('strips all cookies and enforces static H1 invariants in LanStreamProxy & CastManager', () => {
+    const hdrs = buildCastUpstreamHeaders('', 'https://www.bilibili.com/', 'https://live.bilibili.com', 'UA', 'bytes=0-10');
+    assert.equal(hdrs.cookie, undefined);
+    assert.equal(hdrs.Cookie, undefined);
+    assert.equal(hdrs.authorization, undefined);
+    assert.equal(hdrs.referer, 'https://www.bilibili.com/');
+    assert.equal(hdrs.origin, 'https://live.bilibili.com');
+    assert.equal(hdrs.range, 'bytes=0-10');
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const secSrc = read('entry/src/main/ets/core/cast/LanStreamProxySecurity.ets');
+    const proxySrc = read('entry/src/main/ets/core/cast/LanStreamProxy.ets');
+    const castMgrSrc = read('entry/src/main/ets/core/cast/CastManager.ets');
+
+    assert.equal(proxySrc.includes('cookieHeader'), false, 'LanStreamProxy must never read BiliHttp.cookieHeader');
+    assert.equal(/import\s*\{[^}]*\bBiliHttp\b/.test(proxySrc), false, 'LanStreamProxy must not import BiliHttp class');
+    assert.equal(/\bBiliHttp\./.test(proxySrc), false, 'LanStreamProxy must not call BiliHttp.*');
+    assert.equal(proxySrc.includes('autoRedirect: true'), false, 'LanStreamProxy must disable autoRedirect everywhere');
+    assert.equal(proxySrc.includes('extractQueryParam'), false, 'LanStreamProxy must not read ?u= query target');
+    assert.equal(proxySrc.includes('Access-Control-Allow-Origin: *'), false, 'LanStreamProxy must not emit wildcard CORS');
+    assert.equal(proxySrc.includes('this.order[this.order.length - 1]'), false, 'LanStreamProxy must not fall back to latest entry');
+    assert.equal(proxySrc.includes('revokeAll()'), true);
+    assert.equal(castMgrSrc.includes('LanStreamProxy.shared().revokeAll()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LanStreamProxySecurity.ets', secSrc],
+      ['LanStreamProxy.ets', proxySrc],
+      ['CastManager.ets', castMgrSrc]
     ] as const) {
       assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
     }
