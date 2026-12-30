@@ -989,6 +989,7 @@ import {
 } from '../entry/src/main/ets/core/api/BiliSearchGrpcCodec.ets';
 
 import {
+  BILI_GRPC_IM_CLEAR_UNREAD,
   BILI_GRPC_IM_SEND_MSG,
   BILI_GRPC_IM_SHARE_LIST,
   BILI_IM_GRPC_FALLBACK_BASE,
@@ -998,8 +999,10 @@ import {
   canDecodeImShareListResponse,
   decodeImSendMsgReply,
   decodeImShareListReply,
+  encodeImClearUnreadReq,
   encodeImSendMsgReq,
   encodeImShareListReq,
+  evaluateImClearUnreadResponse,
   evaluateImGrpcSendResponse,
   formatImSendErrorMessage,
   generateImDevId,
@@ -31306,6 +31309,86 @@ describe('Suite 155: Whisper Video Share Resilience, Missing-Trailer Delivery & 
     assert.equal(isGrpcContentType({ 'Content-Type': 'application/grpc; charset=utf-8' }), true);
     assert.equal(isGrpcContentType({ 'content-type': 'application/json' }), false);
     assert.equal(canDecodeImShareListResponse(true, { 'grpc-status': '2', 'content-type': 'application/grpc' }, okBody), false);
+  });
+
+  it('encodes ClearUnread page_type=1 and requires confirmed ack responses with biz unread targets (#26)', () => {
+    assert.equal(BILI_GRPC_IM_CLEAR_UNREAD, '/bilibili.app.im.v1.im/ClearUnread');
+    assert.deepEqual(Array.from(encodeImClearUnreadReq(1)), [0x08, 0x01]);
+    assert.deepEqual(Array.from(encodeImClearUnreadReq()), [0x08, 0x01]);
+    assert.deepEqual(Array.from(encodeImClearUnreadReq(0)), [0x08, 0x01]);
+
+    const normal = evaluateImClearUnreadResponse(
+      true,
+      200,
+      { 'content-type': 'application/grpc', 'grpc-status': '0' },
+      null
+    );
+    assert.equal(normal.ok, true);
+    assert.equal(normal.via, 'grpc');
+    assert.equal(normal.confirmedWithoutTrailer, false);
+
+    const emptyFrame = frameGrpcPayload(new Uint8Array(0));
+    const noTrailer = evaluateImClearUnreadResponse(
+      true,
+      200,
+      { 'content-type': 'application/grpc' },
+      emptyFrame
+    );
+    assert.equal(noTrailer.ok, true);
+    assert.equal(noTrailer.via, 'grpc_body');
+    assert.equal(noTrailer.confirmedWithoutTrailer, true);
+
+    const captive = evaluateImClearUnreadResponse(
+      true,
+      200,
+      { 'content-type': 'text/html' },
+      emptyFrame
+    );
+    assert.equal(captive.ok, false);
+    assert.equal(captive.via, 'grpc_transport');
+
+    const emptyBody = evaluateImClearUnreadResponse(
+      true,
+      200,
+      { 'content-type': 'application/grpc' },
+      null
+    );
+    assert.equal(emptyBody.ok, false);
+
+    const unauth = evaluateImClearUnreadResponse(
+      true,
+      200,
+      { 'content-type': 'application/grpc', 'grpc-status': '16', 'grpc-message': 'UNAUTHENTICATED' },
+      null
+    );
+    assert.equal(unauth.ok, false);
+    assert.equal(unauth.code, 16);
+    assert.equal(unauth.authFailed, true);
+
+    const rejected = evaluateImClearUnreadResponse(
+      true,
+      200,
+      { 'content-type': 'application/grpc', 'grpc-status': '2', 'grpc-message': 'ERR' },
+      null
+    );
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.code, 2);
+    assert.equal(rejected.authFailed, false);
+
+    const msgApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliMessageApi.ets'), 'utf8');
+    assert.equal(msgApiSrc.includes('evaluateImClearUnreadResponse('), true);
+    assert.equal(msgApiSrc.includes("biz_msg_unread_count"), true);
+    assert.equal(msgApiSrc.includes("im_clear_unread_"), true);
+    const userApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUserApi.ets'), 'utf8');
+    assert.equal(userApiSrc.includes('clearWhisperPageUnread(pageType: number = 1)'), true);
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MessagesPage.ets'), 'utf8');
+    const handlerStart = pageSrc.indexOf('private async handleClearHiddenWhisperUnread');
+    const handlerEnd = pageSrc.indexOf('private async reloadWhisperAfterClear', handlerStart);
+    assert.equal(handlerStart > 0 && handlerEnd > handlerStart, true);
+    const handlerSrc = pageSrc.slice(handlerStart, handlerEnd);
+    assert.equal(handlerSrc.includes('BiliUserApi.clearWhisperPageUnread(1)'), true);
+    assert.equal(handlerSrc.includes('reloadWhisperAfterClear()'), true);
+    assert.equal(handlerSrc.includes('this.hiddenWhisperUnread = 0'), false);
   });
 
   it('resolves whisper share card metadata without misclassifying UGC seasons as Bangumi and supports cold-load param fallback (#490)', () => {
@@ -76626,4 +76709,3 @@ describe('Suite 405: Medium Security Hardening (#25 M1-M6)', () => {
     }
   });
 });
-

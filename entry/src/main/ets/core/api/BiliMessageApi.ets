@@ -13,6 +13,7 @@ import { asNum, asObj, asStr } from './BiliApiJson';
 import { BiliAuthApi } from './BiliAuthApi';
 import { BiliEmoteApi } from './BiliEmoteApi';
 import {
+  BILI_GRPC_IM_CLEAR_UNREAD,
   BILI_GRPC_IM_SEND_MSG,
   BILI_GRPC_IM_SHARE_LIST,
   BILI_IM_GRPC_FALLBACK_BASE,
@@ -20,8 +21,10 @@ import {
   buildWhisperVideoCardContent,
   canDecodeImShareListResponse,
   decodeImShareListReply,
+  encodeImClearUnreadReq,
   encodeImSendMsgReq,
   encodeImShareListReq,
+  evaluateImClearUnreadResponse,
   evaluateImGrpcSendResponse,
   formatImSendErrorMessage,
   generateImDevId,
@@ -30,6 +33,7 @@ import {
   IM_MSG_TYPE_TEXT,
   IM_NEW_FACE_VERSION,
   ImEmotionInfo,
+  ImGrpcClearUnreadEvalResult,
   ImGrpcSendEvalResult,
   ImShareSessionRaw,
   isImAuthFailureCode,
@@ -1478,6 +1482,35 @@ export class BiliMessageApi {
     return res.ok;
   }
 
+  /** 调用 App gRPC 整页已读，仅在服务端明确确认后返回 true */
+  static async clearWhisperPageUnread(pageType: number = 1): Promise<boolean> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return false;
+    }
+    const myMid: number = await BiliAuthApi.resolveLoggedInMid();
+    let accessKey: string = await BiliAuthApi.ensureAppAccessKey();
+    if (accessKey === '') {
+      accessKey = await BiliAuthApi.ensureAppAccessKey(true);
+    }
+    if (myMid <= 0 || accessKey === '') {
+      return false;
+    }
+    const reqBytes: Uint8Array = encodeImClearUnreadReq(pageType);
+    let res: HttpBytesResult = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_CLEAR_UNREAD, reqBytes, accessKey, myMid);
+    let evalRes: ImGrpcClearUnreadEvalResult = evaluateImClearUnreadResponse(res.ok, res.statusCode, res.headers, res.data);
+    if (!evalRes.ok && evalRes.authFailed) {
+      BiliAuthApi.invalidateAppAccessKey('im_clear_unread_' + String(evalRes.code));
+      const refreshed: string = await BiliAuthApi.ensureAppAccessKey(true);
+      if (refreshed !== '') {
+        res = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_CLEAR_UNREAD, reqBytes, refreshed, myMid);
+        evalRes = evaluateImClearUnreadResponse(res.ok, res.statusCode, res.headers, res.data);
+      }
+    }
+    hilog.info(0x0000, IM_LOG_TAG, 'im_clear_unread ok=%{public}d via=%{public}s code=%{public}d http=%{public}d',
+      evalRes.ok ? 1 : 0, evalRes.via, evalRes.code, res.statusCode);
+    return evalRes.ok;
+  }
+
   /** 轻量扫描全部未读私信会话（含折叠/未关注/系统通知/粉丝团，供「全部已读」批量清零使用） */
   static async fetchUnreadWhisperTargets(): Promise<UnreadWhisperTarget[]> {
     if (!BiliHttp.hasLoginCookie()) {
@@ -1526,7 +1559,8 @@ export class BiliMessageApi {
         }
         const talkerId: number = asNum(o['talker_id']);
         const unread: number = Math.max(0, Math.floor(asNum(o['unread_count'])));
-        if (talkerId <= 0 || unread <= 0) {
+        const bizUnread: number = Math.max(0, Math.floor(asNum(o['biz_msg_unread_count'], 0)));
+        if (talkerId <= 0 || (unread <= 0 && bizUnread <= 0)) {
           continue;
         }
         const sTypeRaw: number = Math.floor(asNum(o['session_type'], 1));
@@ -1541,8 +1575,8 @@ export class BiliMessageApi {
           targetMap.set(key, {
             talkerId: talkerId,
             sessionType: sType,
-            unreadCount: unread,
-            maxSeqno: bestSeq
+            unreadCount: unread > 0 ? unread : bizUnread,
+            maxSeqno: unread > 0 ? bestSeq : ''
           });
         }
       }

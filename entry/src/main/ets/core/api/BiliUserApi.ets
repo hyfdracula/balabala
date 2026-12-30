@@ -1046,6 +1046,10 @@ export class BiliUserApi {
     return await BiliMessageApi.ackWhisperSession(talkerId, ackSeqno, sessionType);
   }
 
+  static async clearWhisperPageUnread(pageType: number = 1): Promise<boolean> {
+    return await BiliMessageApi.clearWhisperPageUnread(pageType);
+  }
+
   // ===================== Domain Delegates: UP Space & Relations =====================
 
   static async fetchOwnerCardStats(mid: number): Promise<OwnerCardStats | null> {

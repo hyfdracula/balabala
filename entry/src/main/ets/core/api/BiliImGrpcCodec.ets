@@ -31,6 +31,7 @@ export const BILI_IM_GRPC_PRIMARY_BASE: string = 'https://app.bilibili.com';
 export const BILI_IM_GRPC_FALLBACK_BASE: string = 'https://grpc.biliapi.net';
 export const BILI_GRPC_IM_SEND_MSG: string = '/bilibili.im.interface.v1.ImInterface/SendMsg';
 export const BILI_GRPC_IM_SHARE_LIST: string = '/bilibili.im.interface.v1.ImInterface/ShareList';
+export const BILI_GRPC_IM_CLEAR_UNREAD: string = '/bilibili.app.im.v1.im/ClearUnread';
 
 export const IM_MSG_TYPE_TEXT: number = 1;
 export const IM_MSG_TYPE_PIC: number = 2;
@@ -923,6 +924,91 @@ export function evaluateImGrpcSendResponse(
 
 export function isImAuthFailureCode(code: number, grpcStatus: number = -1): boolean {
   return code === -101 || code === -2 || code === -663 || code === 16 || grpcStatus === 16;
+}
+
+/** 编码整页私信已读 `ClearUnread` 请求：字段 1 为 `page_type`（主消息列表为 1）。 */
+export function encodeImClearUnreadReq(pageType: number = 1): Uint8Array {
+  let clean: number = Math.floor(pageType);
+  if (!Number.isFinite(clean) || clean <= 0 || clean > 1000) {
+    clean = 1;
+  }
+  const out: number[] = [];
+  appendIntField(out, 1, clean);
+  return new Uint8Array(out);
+}
+
+/**
+ * `ClearUnread` 返回空响应：优先依据 HTTP/2 trailer 的 `grpc-status`；
+ * trailer 缺失时仅在 HTTP 2xx + `application/grpc` 且能解出合法帧时认定成功。
+ */
+export interface ImGrpcClearUnreadEvalResult {
+  ok: boolean;
+  code: number;
+  grpcStatus: number;
+  bizCode: number;
+  message: string;
+  via: string;
+  authFailed: boolean;
+  confirmedWithoutTrailer: boolean;
+}
+
+export function evaluateImClearUnreadResponse(
+  resOk: boolean,
+  statusCode: number,
+  headers: Record<string, string>,
+  body: ArrayBuffer | Uint8Array | null
+): ImGrpcClearUnreadEvalResult {
+  const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(headers);
+  if (st.grpcStatus === 0 && resOk) {
+    return {
+      ok: true,
+      code: 0,
+      grpcStatus: 0,
+      bizCode: 0,
+      message: '',
+      via: 'grpc',
+      authFailed: false,
+      confirmedWithoutTrailer: false
+    };
+  }
+  if (st.grpcStatus > 0) {
+    const resolvedCode: number = st.bizCode !== 0 ? st.bizCode : st.grpcStatus;
+    return {
+      ok: false,
+      code: resolvedCode,
+      grpcStatus: st.grpcStatus,
+      bizCode: st.bizCode,
+      message: '私信已读同步被服务端拒绝，请稍后重试',
+      via: 'grpc',
+      authFailed: isImAuthFailureCode(resolvedCode, st.grpcStatus),
+      confirmedWithoutTrailer: false
+    };
+  }
+  if (resOk && body !== null && isGrpcContentType(headers)) {
+    const unframed: GrpcUnframeResult = unframeGrpcPayload(body);
+    if (unframed.ok && unframed.payload !== null) {
+      return {
+        ok: true,
+        code: 0,
+        grpcStatus: -1,
+        bizCode: 0,
+        message: '',
+        via: 'grpc_body',
+        authFailed: false,
+        confirmedWithoutTrailer: true
+      };
+    }
+  }
+  return {
+    ok: false,
+    code: statusCode > 0 ? -statusCode : -1,
+    grpcStatus: st.grpcStatus,
+    bizCode: st.bizCode,
+    message: '网络异常，私信已读同步失败，请稍后重试',
+    via: 'grpc_transport',
+    authFailed: false,
+    confirmedWithoutTrailer: false
+  };
 }
 
 /** 判定业务错误码是否为服务端明确拒绝（严禁跨通道盲目重发导致重复发送或遮盖真实原因） */
