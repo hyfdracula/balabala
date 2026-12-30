@@ -35,6 +35,7 @@ import {
   reconcileAlternateIconStateAsync
 } from '../common/LaunchIconResolver';
 import { SafeArea } from '../common/SafeArea';
+import { COLD_START_BG_WARM_DELAY_MS } from '../common/ScrollPerfRules';
 import { runStartupStepSafe } from '../common/StartupResiliencePolicy';
 import { StorageKeys } from '../common/StorageKeys';
 import { WechatShareHelper } from '../common/WechatShareHelper';
@@ -75,6 +76,7 @@ export default class EntryAbility extends UIAbility {
   private windowStageEventCb: ((ev: window.WindowStageEventType) => void) | null = null;
   private incomingLinkSeq: number = 0;
   private shortlinkRetryTimer: number = -1;
+  private coldWarmTimer: number = -1;
   private coldLaunchIncomingPending: boolean = false;
   private mainContentLoaded: boolean = false;
   private windowLoadInFlight: boolean = false;
@@ -85,6 +87,13 @@ export default class EntryAbility extends UIAbility {
     if (this.shortlinkRetryTimer >= 0) {
       clearTimeout(this.shortlinkRetryTimer);
       this.shortlinkRetryTimer = -1;
+    }
+  }
+
+  private clearColdWarmTimer(): void {
+    if (this.coldWarmTimer >= 0) {
+      clearTimeout(this.coldWarmTimer);
+      this.coldWarmTimer = -1;
     }
   }
 
@@ -170,8 +179,12 @@ export default class EntryAbility extends UIAbility {
       }
     });
     this.runInitStep('player_warm', () => {
-      AvPlayerController.warmPool();
-      void LocalMpdServer.shared().warmUp();
+      this.clearColdWarmTimer();
+      this.coldWarmTimer = setTimeout(() => {
+        this.coldWarmTimer = -1;
+        AvPlayerController.warmPool();
+        void LocalMpdServer.shared().warmUp();
+      }, COLD_START_BG_WARM_DELAY_MS);
     });
     this.runInitStep('sleep_timer_bind', () => {
       SleepTimerManager.shared().registerStopHandler('core_av_player', () => {
@@ -951,6 +964,7 @@ export default class EntryAbility extends UIAbility {
     this.windowLoadInFlight = false;
     this.expectSystemPageStackRestore = false;
     this.clearShortlinkRetryTimer();
+    this.clearColdWarmTimer();
     PrefsStore.flushRecentSeenImmediate();
     AudioPlayerManager.shared().flushSnapshotImmediate();
     GlassToastWindowRegistry.dispose();

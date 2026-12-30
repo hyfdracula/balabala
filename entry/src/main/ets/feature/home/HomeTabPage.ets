@@ -2,6 +2,10 @@ import { resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
+import {
+  HOME_NEIGHBOR_PREWARM_DELAY_MS,
+  shouldMountHomeChannelPane
+} from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { resolveTabReselectDecision } from '../../common/TabReselectRefreshPolicy';
 import { Toast } from '../../common/Toast';
@@ -70,6 +74,7 @@ export struct HomeTabPage {
   @State private activeTab: string = 'rcmd';
   @State private homeTabs: HomeTabId[] = DEFAULT_HOME_TABS.slice();
   @State private swiperEpochKey: string = DEFAULT_HOME_TABS_KEY;
+  @State private neighborPrewarmReady: boolean = false;
 
   private tabSwiperCtrl: SwiperController = new SwiperController();
   private tabSwiperInitIdx: number = 0;
@@ -87,6 +92,7 @@ export struct HomeTabPage {
   private dragGuardTimer: number = -1;
   private layoutArmTimer: number = -1;
   private enterPreviewTimer: number = -1;
+  private neighborPrewarmTimer: number = -1;
   private pendingEnterPreview: boolean = false;
   private pendingWinWidthSync: boolean = false;
 
@@ -121,12 +127,30 @@ export struct HomeTabPage {
     this.tabSwiperInitIdx = this.tabIndexOf(this.activeTab);
     this.syncedHomeTab = this.activeTab;
     this.resetDragProgress();
+    this.scheduleNeighborPrewarm();
+  }
+
+  private clearNeighborPrewarmTimer(): void {
+    if (this.neighborPrewarmTimer >= 0) {
+      clearTimeout(this.neighborPrewarmTimer);
+      this.neighborPrewarmTimer = -1;
+    }
+  }
+
+  private scheduleNeighborPrewarm(): void {
+    this.clearNeighborPrewarmTimer();
+    this.neighborPrewarmReady = false;
+    this.neighborPrewarmTimer = setTimeout(() => {
+      this.neighborPrewarmTimer = -1;
+      this.neighborPrewarmReady = true;
+    }, HOME_NEIGHBOR_PREWARM_DELAY_MS);
   }
 
   aboutToDisappear(): void {
     this.resetDragProgress();
     this.clearProgrammaticTimer();
     this.clearDragGuardTimer();
+    this.clearNeighborPrewarmTimer();
     if (this.layoutArmTimer >= 0) {
       clearTimeout(this.layoutArmTimer);
       this.layoutArmTimer = -1;
@@ -196,6 +220,7 @@ export struct HomeTabPage {
       this.syncedHomeTab = nextActive;
     }
     this.swiperEpochKey = nextKey;
+    this.scheduleNeighborPrewarm();
   }
 
   private resetDragProgress(): void {
@@ -537,10 +562,17 @@ export struct HomeTabPage {
       HomeBackgroundView()
       ForEach([this.swiperEpochKey], (_epoch: string) => {
         Swiper(this.tabSwiperCtrl) {
-          ForEach(this.homeTabs, (tabId: HomeTabId) => {
+          ForEach(this.homeTabs, (tabId: HomeTabId, tabIdx: number) => {
             HomeChannelPane({
               tabId: tabId,
               isActive: this.activeTab === tabId,
+              isNearActive: shouldMountHomeChannelPane(
+                false,
+                false,
+                this.neighborPrewarmReady,
+                tabIdx,
+                this.tabIndexOf(this.activeTab)
+              ),
               selectedSubStr: tabId === 'hot' ? this.syncedHotSub : 'popular',
               selectedSubNum: tabId === 'bangumi'
                 ? this.syncedBangumiType

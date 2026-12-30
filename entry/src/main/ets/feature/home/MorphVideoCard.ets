@@ -22,7 +22,11 @@ import { shouldRunMorphPositionAnim } from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
-import { resolveFeedCoverSourceSize } from '../../common/ScrollPerfRules';
+import {
+  resolveFeedCoverSourceSize,
+  resolveHomeLayoutColumns,
+  shouldSyncLoadFeedCardCover
+} from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -381,8 +385,7 @@ export struct MorphVideoCard {
   }
 
   private shouldSyncLoadCover(): boolean {
-    const src: string = this.resolvedCoverSrc();
-    return src.startsWith('file://') && this.currentIndex() < 8 && this.appendOrder < 0 && !HomeRcmdCache.isUserScrolling();
+    return shouldSyncLoadFeedCardCover();
   }
 
   private handleCardTouch(ev: TouchEvent): void {
@@ -1112,7 +1115,12 @@ export struct MorphVideoCard {
             .height('100%')
             .objectFit(ImageFit.Cover)
             .autoResize(true)
-            .sourceSize(resolveFeedCoverSourceSize(this.layoutMode, 1, this.layoutMode === 'large', false))
+            .sourceSize(resolveFeedCoverSourceSize(
+              this.layoutMode,
+              resolveHomeLayoutColumns(this.layoutMode),
+              this.layoutMode === 'large',
+              false
+            ))
             .draggable(false)
             .syncLoad(this.shouldSyncLoadCover())
             .opacity(this.coverVisible ? 1 : 0)

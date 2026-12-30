@@ -210,6 +210,7 @@ export struct DynamicUpFeedPane {
   private fetching: boolean = false;
   private hasLoadedOnce: boolean = false;
   private pageDisposed: boolean = false;
+  private lastExternalScrollActive: boolean = false;
   private lastLayoutRev: number = -1;
   private watchdogTimer: number = -1;
   private postCommitExpandTimer: number = -1;
@@ -1597,7 +1598,10 @@ export struct DynamicUpFeedPane {
         if (!this.isPaneActive()) {
           return;
         }
-        HomeRcmdCache.setExternalScrollActive(this.externalScrollKey(), scrollState !== ScrollState.Idle);
+        if ((scrollState !== ScrollState.Idle) !== this.lastExternalScrollActive) {
+          this.lastExternalScrollActive = scrollState !== ScrollState.Idle;
+          HomeRcmdCache.setExternalScrollActive(this.externalScrollKey(), scrollState !== ScrollState.Idle);
+        }
         const isSc: boolean = y > 10;
         if (isSc !== this.lastReportedScrolled) {
           this.lastReportedScrolled = isSc;
@@ -1645,6 +1649,9 @@ export struct DynamicUpFeedPane {
         return { offsetRemain: offset };
       })
       .onScrollStop(() => {
+        if (this.lastExternalScrollActive) {
+          this.lastExternalScrollActive = false;
+        }
         HomeRcmdCache.setExternalScrollActive(this.externalScrollKey(), false);
         if (!this.isPaneActive()) {
           return;

@@ -9,6 +9,12 @@ import { shouldShowDockActiveBg } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import {
+  FLOATING_GLASS_INVERT_AUTO,
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FLOATING_GLASS_INVERT_OPTIONS,
+  FLOATING_GLASS_INVERT_SMOOTH,
+  FloatingGlassInvertMode,
+  FloatingGlassInvertModeMeta,
   GLASS_INVERT_THRESHOLD,
   GLASS_REGION_COMMENT,
   GLASS_REGION_DOCK,
@@ -34,16 +40,21 @@ import {
   TOP_BAR_MASK_STYLES,
   TopBarMaskStyle,
   TopBarMaskStyleMeta,
+  floatingGlassInvertModeLabel,
+  floatingGlassInvertModeShortLabel,
+  floatingGlassModeInvertAllowed,
   glassRegionToggleToast,
   glassStrengthSummary,
   glassStrengthTierLabel,
   isTopBarMaskPowerHeavy,
+  normalizeFloatingGlassInvertMode,
   normalizeGlassStrength,
   normalizePlayerGlassTier,
   playerGlassTierLabel,
   playerGlassTierShortLabel,
   playerPanelGlassInvertAllowed,
   playerPanelGlassTintAlpha,
+  smoothFloatingGlassTintAlpha,
   summarizeGlassRegionsSubtitle,
   summarizeGlassRegionsValue,
   topBarMaskStyleMeta,
@@ -194,7 +205,7 @@ export struct SettingsAdvancedVisualPage {
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'glassRegions' | 'anim' | 'animSpeed' | 'topMask' | 'playerGlassTier'
+  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'floatingGlassInvert' | 'glassRegions' | 'anim' | 'animSpeed' | 'topMask' | 'playerGlassTier'
   @State private sheetOpen: boolean = false;
   @State private dockGlowSlider: number = GLASS_STRENGTH_DEFAULT;
   private dockGlowSliding: boolean = false;
@@ -399,8 +410,78 @@ export struct SettingsAdvancedVisualPage {
     }
   }
 
+  private currentFloatingGlassInvertMode(): FloatingGlassInvertMode {
+    return normalizeFloatingGlassInvertMode(this.cfg.floatingGlassInvertMode);
+  }
+
+  private floatingGlassInvertRowSubtitle(): string {
+    if (!this.dockGlowActive()) {
+      return '当前为经典实色 / 流畅档，切回「沉浸光感」且非流畅档后生效';
+    }
+    if (this.currentFloatingGlassInvertMode() === FLOATING_GLASS_INVERT_AUTO) {
+      return '原生自动反色：浅色模式下随背景明暗触发系统级黑白反色，保留旧版原味反射效果';
+    }
+    return '柔顺防跳变（默认）：以柔焦液态玻璃随黑白背景滑动连续平滑过渡，消除黑白反色突变';
+  }
+
+  private floatingGlassPreviewCapsuleBg(mode: FloatingGlassInvertMode): string {
+    const s: number = normalizeGlassStrength(this.cfg.dockGlassStrength);
+    if (s < GLASS_INVERT_THRESHOLD) {
+      const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
+      const a: number = Math.round(0x75 + frac * (0xDE - 0x75));
+      const h: string = a.toString(16).toUpperCase().padStart(2, '0');
+      return '#' + h + (this.themeDark ? '141A26' : 'FFFFFF');
+    }
+    if (mode === FLOATING_GLASS_INVERT_SMOOTH) {
+      const alpha: number = smoothFloatingGlassTintAlpha(this.themeDark, s, this.cfg.materialQuality === 'soft');
+      const h: string = Math.max(0, Math.min(255, Math.round(alpha))).toString(16).toUpperCase().padStart(2, '0');
+      return '#' + h + (this.themeDark ? '141A26' : 'FFFFFF');
+    }
+    if (this.themeDark) {
+      const alpha: number = smoothFloatingGlassTintAlpha(true, s, this.cfg.materialQuality === 'soft');
+      const h: string = Math.max(0, Math.min(255, Math.round(alpha))).toString(16).toUpperCase().padStart(2, '0');
+      return '#' + h + '141A26';
+    }
+    const frac: number = (100 - s) / (100 - GLASS_INVERT_THRESHOLD);
+    const a: number = Math.round(0x18 + frac * (0x42 - 0x18));
+    const h: string = a.toString(16).toUpperCase().padStart(2, '0');
+    return '#' + h + '0F172A';
+  }
+
+  private floatingGlassPreviewFg(mode: FloatingGlassInvertMode): string {
+    const s: number = normalizeGlassStrength(this.cfg.dockGlassStrength);
+    if (floatingGlassModeInvertAllowed(this.themeDark, s, false, mode)) {
+      return '#F8FAFC';
+    }
+    return this.themeDark ? '#F2F4F8' : '#18191C';
+  }
+
+  private floatingGlassPreviewBadge(mode: FloatingGlassInvertMode): string {
+    const s: number = normalizeGlassStrength(this.cfg.dockGlassStrength);
+    if (s < GLASS_INVERT_THRESHOLD) {
+      return '低于 60% · 磨砂锁极性';
+    }
+    if (mode === FLOATING_GLASS_INVERT_SMOOTH) {
+      return '柔焦通透 · 黑白连续平滑';
+    }
+    if (this.themeDark) {
+      return '深色模式 · 暗底稳态光感';
+    }
+    return '原生自动反色 · 随底色翻黑/白';
+  }
+
   private dockGlowDescOf(strength: number): string {
     const s: number = normalizeGlassStrength(strength);
+    const smoothMode: boolean = this.currentFloatingGlassInvertMode() === FLOATING_GLASS_INVERT_SMOOTH;
+    if (s >= GLASS_INVERT_THRESHOLD && smoothMode) {
+      if (s >= 95) {
+        return '极致轻透液态玻璃（当前已启用柔顺防跳变），保留原生折射高光且黑白背景滑动连续平滑无闪跳';
+      }
+      if (s >= 80) {
+        return '推荐均衡档（当前已启用柔顺防跳变），顶栏、底栏与悬浮胶囊呈柔焦通透液态玻璃，黑白划过顺滑不突变';
+      }
+      return '清透柔焦液态玻璃（当前已启用柔顺防跳变），兼顾通透折射与黑白背景滑动时的平滑过渡与可读性';
+    }
     for (let i = 0; i < GLASS_STRENGTH_PRESETS.length; i++) {
       if (GLASS_STRENGTH_PRESETS[i].strength === s) {
         return GLASS_STRENGTH_PRESETS[i].desc;
@@ -415,6 +496,11 @@ export struct SettingsAdvancedVisualPage {
   private dockPreviewCapsuleBg(strength: number): string {
     const s: number = normalizeGlassStrength(strength);
     if (s >= GLASS_INVERT_THRESHOLD) {
+      if (this.currentFloatingGlassInvertMode() === FLOATING_GLASS_INVERT_SMOOTH) {
+        const alpha: number = smoothFloatingGlassTintAlpha(this.themeDark, s, this.cfg.materialQuality === 'soft');
+        const h: string = Math.max(0, Math.min(255, Math.round(alpha))).toString(16).toUpperCase().padStart(2, '0');
+        return '#' + h + (this.themeDark ? '141A26' : 'FFFFFF');
+      }
       const frac: number = (100 - s) / (100 - GLASS_INVERT_THRESHOLD);
       const a: number = Math.round(0x28 + frac * (0x4D - 0x28));
       const h: string = a.toString(16).toUpperCase().padStart(2, '0');
@@ -428,7 +514,7 @@ export struct SettingsAdvancedVisualPage {
 
   private dockPreviewOrbBg(strength: number): string {
     const s: number = normalizeGlassStrength(strength);
-    if (s >= GLASS_INVERT_THRESHOLD) {
+    if (s >= GLASS_INVERT_THRESHOLD && this.currentFloatingGlassInvertMode() !== FLOATING_GLASS_INVERT_SMOOTH) {
       const frac: number = (100 - s) / (100 - GLASS_INVERT_THRESHOLD);
       const a: number = Math.round(0x2E + frac * (0x54 - 0x2E));
       const h: string = a.toString(16).toUpperCase().padStart(2, '0');
@@ -446,14 +532,16 @@ export struct SettingsAdvancedVisualPage {
   }
 
   private dockPreviewTabFg(strength: number): string {
-    if (normalizeGlassStrength(strength) >= GLASS_INVERT_THRESHOLD) {
+    const s: number = normalizeGlassStrength(strength);
+    if (s >= GLASS_INVERT_THRESHOLD && this.currentFloatingGlassInvertMode() !== FLOATING_GLASS_INVERT_SMOOTH) {
       return '#F8FAFC';
     }
-    return this.themeDark ? '#DCE2EC' : '#262A33';
+    return this.themeDark ? '#DCE2EC' : '#18191C';
   }
 
   private dockPreviewOrbFg(strength: number): string {
-    if (normalizeGlassStrength(strength) >= GLASS_INVERT_THRESHOLD) {
+    const s: number = normalizeGlassStrength(strength);
+    if (s >= GLASS_INVERT_THRESHOLD && this.currentFloatingGlassInvertMode() !== FLOATING_GLASS_INVERT_SMOOTH) {
       return '#18191C';
     }
     return this.themeDark ? '#F2F4F8' : '#18191C';
@@ -1049,6 +1137,294 @@ export struct SettingsAdvancedVisualPage {
           Toast.ok('已切换至「沉浸光感 · 液态玻璃」皮肤');
         }
       })
+    } else if (this.activeSheet === 'floatingGlassInvert') {
+      Scroll() {
+        Column({ space: 12 }) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text('顶栏与底栏光感反色模式')
+                .fontSize(Tokens.fsSection)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.pal.fg)
+                .maxFontScale(1.15)
+              Text('控制顶栏与底栏液态玻璃在黑白背景滑动切换时的过渡策略')
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(this.pal.dim2)
+                .maxFontScale(1.15)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            if (this.currentFloatingGlassInvertMode() !== FLOATING_GLASS_INVERT_DEFAULT) {
+              Text('恢复默认')
+                .id('floating_glass_invert_reset_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.accent)
+                .maxFontScale(1.15)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.accentSoft)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  Mat.invalidate();
+                  this.save((c: AppSettings) => {
+                    c.floatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
+                  });
+                  Toast.ok('已恢复「柔顺防跳变」默认模式');
+                })
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // 黑白强对比接缝实时对照舞台：模拟视频深黑封面与纯白底色交界处顶/底栏划过的过渡表现
+          Stack({ alignContent: Alignment.Bottom }) {
+            Row() {
+              Column({ space: 5 }) {
+                Row().width('68%').height(9).borderRadius(4.5).backgroundColor('#38FFFFFF')
+                Row().width('46%').height(7).borderRadius(3.5).backgroundColor('#22FFFFFF')
+              }
+              .layoutWeight(50)
+              .height('100%')
+              .padding({ left: 12, top: 48 })
+              .alignItems(HorizontalAlign.Start)
+              .backgroundColor('#090B10')
+
+              Column({ space: 5 }) {
+                Row().width('68%').height(9).borderRadius(4.5).backgroundColor('#260F172A')
+                Row().width('46%').height(7).borderRadius(3.5).backgroundColor('#180F172A')
+              }
+              .layoutWeight(50)
+              .height('100%')
+              .padding({ right: 12, top: 48 })
+              .alignItems(HorizontalAlign.End)
+              .backgroundColor('#F8FAFC')
+            }
+            .width('100%')
+            .height('100%')
+
+            // 顶部模拟跨黑白接缝的悬浮分段胶囊 + 状态徽标
+            Row({ space: 8 }) {
+              Row({ space: 4 }) {
+                Text('推荐')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.pal.accentInk)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.accent)
+                Text('热门')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.floatingGlassPreviewFg(this.currentFloatingGlassInvertMode()))
+                  .padding({ left: 5, right: 5, top: 3, bottom: 3 })
+                Text('番剧')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.floatingGlassPreviewFg(this.currentFloatingGlassInvertMode()))
+                  .padding({ left: 4, right: 6, top: 3, bottom: 3 })
+              }
+              .height(28)
+              .padding({ left: 3, right: 3 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.floatingGlassPreviewCapsuleBg(this.currentFloatingGlassInvertMode()))
+              .backgroundEffect(Mat.glassPreviewEffect(this.themeDark, this.cfg.dockGlassStrength, this.cfg.materialQuality))
+              .border({ width: 0.8, color: '#8CFFFFFF' })
+              .alignItems(VerticalAlign.Center)
+
+              Blank()
+
+              Text(this.floatingGlassPreviewBadge(this.currentFloatingGlassInvertMode()))
+                .id('floating_glass_invert_preview_badge')
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .maxLines(1)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#800F172A')
+            }
+            .width('100%')
+            .position({ x: 0, y: 10 })
+            .padding({ left: 10, right: 10 })
+            .alignItems(VerticalAlign.Center)
+
+            // 底部模拟跨黑白接缝的底栏导航胶囊
+            Row() {
+              Column({ space: 2 }) {
+                SymbolGlyph($r('sys.symbol.house_fill')).fontSize(14).fontColor([this.pal.accent])
+                Text('首页').fontSize(9.5).fontWeight(FontWeight.Bold).fontColor(this.pal.accent)
+              }
+              .layoutWeight(1)
+              .height('100%')
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
+
+              Column({ space: 2 }) {
+                SymbolGlyph($r('sys.symbol.bolt')).fontSize(14).fontColor([this.floatingGlassPreviewFg(this.currentFloatingGlassInvertMode())])
+                Text('动态').fontSize(9.5).fontWeight(FontWeight.Medium).fontColor(this.floatingGlassPreviewFg(this.currentFloatingGlassInvertMode()))
+              }
+              .layoutWeight(1)
+              .height('100%')
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
+
+              Column({ space: 2 }) {
+                SymbolGlyph($r('sys.symbol.person')).fontSize(14).fontColor([this.floatingGlassPreviewFg(this.currentFloatingGlassInvertMode())])
+                Text('我的').fontSize(9.5).fontWeight(FontWeight.Medium).fontColor(this.floatingGlassPreviewFg(this.currentFloatingGlassInvertMode()))
+              }
+              .layoutWeight(1)
+              .height('100%')
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
+            }
+            .width(196)
+            .height(40)
+            .padding({ left: 6, right: 6 })
+            .margin({ bottom: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.floatingGlassPreviewCapsuleBg(this.currentFloatingGlassInvertMode()))
+            .backgroundEffect(Mat.glassPreviewEffect(this.themeDark, this.cfg.dockGlassStrength, this.cfg.materialQuality))
+            .border({ width: 0.8, color: '#8CFFFFFF' })
+          }
+          .width('100%')
+          .height(126)
+          .borderRadius(Tokens.rCard)
+          .border({ width: 0.5, color: this.pal.line })
+          .clip(true)
+
+          if (!this.dockGlowActive()) {
+            Row({ space: 10 }) {
+              Text('当前为经典实色 / 流畅档，切回「沉浸光感」皮肤后即时生效。')
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(this.pal.warn)
+                .layoutWeight(1)
+              Text('立即启用')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.pal.accentInk)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.accent)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  Mat.invalidate();
+                  this.save((c: AppSettings) => {
+                    c.hdsOn = true;
+                    c.materialQuality = 'exquisite';
+                  });
+                  Toast.ok('已切换至「沉浸光感 · 液态玻璃」皮肤');
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.pal.surface2)
+            .alignItems(VerticalAlign.Center)
+          } else if (this.currentFloatingGlassInvertMode() === FLOATING_GLASS_INVERT_AUTO && this.cfg.dockGlassStrength < GLASS_INVERT_THRESHOLD) {
+            Row({ space: 10 }) {
+              Text('当前全局沉浸光感强度为 ' + String(this.cfg.dockGlassStrength) + '%，调至 60% 以上可触发原生自动反色。')
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(this.pal.warn)
+                .layoutWeight(1)
+              Text('调至 80%')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.pal.accentInk)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.accent)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitDockGlassStrength(GLASS_STRENGTH_DEFAULT, true);
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.pal.surface2)
+            .alignItems(VerticalAlign.Center)
+          }
+
+          Column({ space: 8 }) {
+            ForEach(FLOATING_GLASS_INVERT_OPTIONS, (opt: FloatingGlassInvertModeMeta) => {
+              Row({ space: 10 }) {
+                Column({ space: 3 }) {
+                  Row({ space: 6 }) {
+                    Text(opt.label)
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(this.currentFloatingGlassInvertMode() === opt.id ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.currentFloatingGlassInvertMode() === opt.id ? this.pal.accent : this.pal.fg)
+                    Text(opt.badge)
+                      .fontSize(10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.currentFloatingGlassInvertMode() === opt.id ? this.pal.accent : this.pal.dim)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.currentFloatingGlassInvertMode() === opt.id ? this.pal.accentSoft : this.pal.surface)
+                  }
+                  .alignItems(VerticalAlign.Center)
+
+                  Text(opt.desc)
+                    .fontSize(11.5)
+                    .lineHeight(16.5)
+                    .fontColor(this.pal.dim2)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (this.currentFloatingGlassInvertMode() === opt.id) {
+                  SymbolGlyph($r('sys.symbol.checkmark'))
+                    .fontSize(17)
+                    .fontColor([this.pal.accent])
+                    .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+                }
+              }
+              .id('floating_glass_invert_opt_' + opt.id)
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(this.currentFloatingGlassInvertMode() === opt.id ? this.pal.accentSoft : this.pal.surface2)
+              .border({
+                width: this.currentFloatingGlassInvertMode() === opt.id ? 1 : 0,
+                color: this.currentFloatingGlassInvertMode() === opt.id ? this.pal.accent : Color.Transparent
+              })
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .accessibilityText(opt.label + (this.currentFloatingGlassInvertMode() === opt.id ? '，已选中' : ''))
+              .onClick(() => {
+                Haptics.tick();
+                Mat.invalidate();
+                const picked: FloatingGlassInvertMode = opt.id;
+                this.save((c: AppSettings) => {
+                  c.floatingGlassInvertMode = picked;
+                });
+                Toast.ok('顶底栏光感反色模式已切换为「' + floatingGlassInvertModeLabel(picked) + '」');
+              })
+            }, (opt: FloatingGlassInvertModeMeta) => 'fgi_' + opt.id)
+          }
+          .width('100%')
+
+          Text('提示：即时作用于顶栏、底栏导航、平板侧边栏、迷你音频条与全站悬浮胶囊，且与「播放页光感通透与反色档次」相互独立。')
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.pal.dim2)
+            .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 580 })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     } else if (this.activeSheet === 'playerGlassTier') {
       Scroll() {
         Column({ space: 12 }) {
@@ -1439,7 +1815,9 @@ export struct SettingsAdvancedVisualPage {
 
               Blank()
 
-              Text(this.dockGlowSlider >= GLASS_INVERT_THRESHOLD ? '全局自动反色' : '固定高对比磨砂')
+              Text(this.dockGlowSlider < GLASS_INVERT_THRESHOLD
+                ? '固定高对比磨砂'
+                : (this.currentFloatingGlassInvertMode() === FLOATING_GLASS_INVERT_SMOOTH ? '柔顺防跳变' : '原生自动反色'))
                 .fontSize(10)
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#FFFFFF')
@@ -1624,7 +2002,9 @@ export struct SettingsAdvancedVisualPage {
             Row() {
               Text('0% 磨砂').fontSize(11).fontColor(this.pal.dim2).maxFontScale(1.1)
               Blank()
-              Text('60% 开启自动反色')
+              Text(this.currentFloatingGlassInvertMode() === FLOATING_GLASS_INVERT_SMOOTH
+                ? '60% 高通透柔焦'
+                : '60% 开启自动反色')
                 .fontSize(11)
                 .fontColor(this.dockGlowSlider >= GLASS_INVERT_THRESHOLD ? this.pal.accent : this.pal.dim2)
                 .maxFontScale(1.1)
@@ -1801,7 +2181,7 @@ export struct SettingsAdvancedVisualPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.sun_max'),
                 title: '全局沉浸光感强度',
-                subtitle: '统一调节顶栏、底栏、悬浮胶囊、播放浮层与弹窗液态玻璃通透度及自动反色强度',
+                subtitle: '统一调节顶栏、底栏、悬浮胶囊、播放浮层与弹窗液态玻璃通透度及光感强度',
                 valueText: this.dockGlowActive()
                   ? glassStrengthSummary(this.cfg.dockGlassStrength)
                   : '实色模式未启用',
@@ -1810,6 +2190,20 @@ export struct SettingsAdvancedVisualPage {
                 cardDelay: this.cardDelayOf('av_c_skin', 80),
                 onTap: () => { this.openSheet('dockGlass'); }
               })
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.circle_lefthalf_inset_filled'),
+                title: '顶栏与底栏光感反色模式',
+                subtitle: this.floatingGlassInvertRowSubtitle(),
+                valueText: this.dockGlowActive()
+                  ? floatingGlassInvertModeShortLabel(this.cfg.floatingGlassInvertMode)
+                  : '实色模式未启用',
+                showArrow: true,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_skin', 80),
+                onTap: () => { this.openSheet('floatingGlassInvert'); }
+              })
+                .id('settings_av_floating_glass_invert_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.square_grid_2x2'),
@@ -1826,7 +2220,7 @@ export struct SettingsAdvancedVisualPage {
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
             .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'skin' || this.highlightAnchor === 'glass_regions', this.winWidthVp, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'skin' || this.highlightAnchor === 'glass_regions' || this.highlightAnchor === 'floating_glass_invert', this.winWidthVp, this.pal))
             .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -1845,6 +2239,7 @@ export struct SettingsAdvancedVisualPage {
               this.wave.record('av_c_skin', n);
               this.recordAnchor('skin', n);
               this.recordAnchor('glass_regions', n);
+              this.recordAnchor('floating_glass_invert', n);
             })
 
             // 2. 全局与二级界面羽化模糊（功耗相关）

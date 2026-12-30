@@ -316,6 +316,8 @@ import {
 } from '../../common/CommentSendGlassPolicy';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
   GLASS_COMMENT_ON_DEFAULT,
   GLASS_DOCK_ON_DEFAULT,
   GLASS_SHEET_ON_DEFAULT,
@@ -329,6 +331,7 @@ import {
   glassRegionsSignature,
   isValidTopBarMaskStyle,
   normalizeDockGlassStrength,
+  normalizeFloatingGlassInvertMode,
   normalizeGlassRegionFlag,
   normalizePlayerGlassTier,
   normalizeTopBarMaskStyle
@@ -762,6 +765,7 @@ export interface AppSettings extends DockCustomSnapshot {
   upSpaceImmersive: boolean; // 用户主页与账号主页光感效果，强度与全局统一（默认关闭，开启增加渲染功耗）
   playerPanelImmersive: boolean; // 播放页信息区按钮与右下发布键沉浸光感实时反射（可选，默认关闭，开启增加额外功耗）
   playerControlsImmersive: boolean; // 播放界面控制按钮（播放页 & Story 竖屏连刷）沉浸光感（默认关闭即原始黑色模糊，开启增加额外功耗）
+  floatingGlassInvertMode: FloatingGlassInvertMode; // 顶栏与底栏沉浸光感反色模式：'smooth'（默认柔顺防跳变，禁黑白闪跳）| 'auto_invert'（原生自动反色）
   playerGlassTier: PlayerGlassTier; // 播放页光感通透与反色档次：'stable'（默认稳态高对比）| 'balanced'（均衡通透反色）| 'crystal'（极致纯透反色）
   danmakuComposeImmersive: boolean; // 发弹幕界面（视频与直播 / 竖屏连刷）玻璃材质效果，强度与全局光感统一（默认关闭，开启增加额外功耗）
   commentSendImmersive: boolean; // 评论区底部发送按钮、输入栏与播放页右下发评论圆钮沉浸光感适配（默认关闭，保持既有实色样式）
@@ -1221,11 +1225,12 @@ export function defaultAppSettings(): AppSettings {
     topBarGlassMask: false,
     topBarGlassMaskMigratedV2: true,
     bottomBarMaskStyle: BOTTOM_BAR_MASK_DEFAULT,
-    upSpaceImmersive: true,
-    playerPanelImmersive: true,
+    upSpaceImmersive: false,
+    playerPanelImmersive: false,
     playerControlsImmersive: false,
+    floatingGlassInvertMode: FLOATING_GLASS_INVERT_DEFAULT,
     playerGlassTier: PLAYER_GLASS_TIER_DEFAULT,
-    danmakuComposeImmersive: true,
+    danmakuComposeImmersive: false,
     commentSendImmersive: COMMENT_SEND_IMMERSIVE_DEFAULT,
     haptics: true,
     likeHaptics: true,
@@ -2213,6 +2218,9 @@ export class PrefsStore {
         out.upSpaceImmersive = mergeBool('upSpaceImmersive', def.upSpaceImmersive);
         out.playerPanelImmersive = mergeBool('playerPanelImmersive', def.playerPanelImmersive);
         out.playerControlsImmersive = mergeBool('playerControlsImmersive', def.playerControlsImmersive);
+        out.floatingGlassInvertMode = normalizeFloatingGlassInvertMode(
+          mergeStr('floatingGlassInvertMode', def.floatingGlassInvertMode)
+        );
         out.playerGlassTier = normalizePlayerGlassTier(mergeStr('playerGlassTier', def.playerGlassTier));
         out.danmakuComposeImmersive = mergeBool('danmakuComposeImmersive', def.danmakuComposeImmersive);
         out.commentSendImmersive = normalizeCommentSendImmersive(mergeBool('commentSendImmersive', def.commentSendImmersive));
@@ -3170,6 +3178,7 @@ export class PrefsStore {
     next.glassSheetOn = normalizeGlassRegionFlag(next.glassSheetOn, GLASS_SHEET_ON_DEFAULT);
     next.glassStoryRailOn = normalizeGlassRegionFlag(next.glassStoryRailOn, GLASS_STORY_RAIL_ON_DEFAULT);
     next.commentSendImmersive = normalizeCommentSendImmersive(next.commentSendImmersive);
+    next.floatingGlassInvertMode = normalizeFloatingGlassInvertMode(next.floatingGlassInvertMode);
     next.playerGlassTier = normalizePlayerGlassTier(next.playerGlassTier);
     next.dockWidth = normalizeDockWidth(next.dockWidth);
     next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);
@@ -3726,6 +3735,9 @@ export class PrefsStore {
     AppStorage.setOrCreate('upSpaceImmersive', cfg.upSpaceImmersive);
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);
+    const resolvedFloatingGlassInvertMode: FloatingGlassInvertMode =
+      normalizeFloatingGlassInvertMode(cfg.floatingGlassInvertMode);
+    AppStorage.setOrCreate(StorageKeys.FLOATING_GLASS_INVERT_MODE, resolvedFloatingGlassInvertMode);
     const resolvedPlayerGlassTier: PlayerGlassTier = normalizePlayerGlassTier(cfg.playerGlassTier);
     AppStorage.setOrCreate(StorageKeys.PLAYER_GLASS_TIER, resolvedPlayerGlassTier);
     AppStorage.setOrCreate('danmakuComposeImmersive', cfg.danmakuComposeImmersive);
@@ -3937,6 +3949,7 @@ export class PrefsStore {
       darkCoverDim: cfg.darkCoverDim,
       materialQuality: cfg.materialQuality,
       dockGlassStrength: normalizeDockGlassStrength(cfg.dockGlassStrength),
+      floatingGlassInvertMode: resolvedFloatingGlassInvertMode,
       playerGlassTier: resolvedPlayerGlassTier,
       glassRegionsSig: glassRegionsSignature({
         glassDockOn: resolvedGlassDockOn,
@@ -4269,26 +4282,13 @@ export class PrefsStore {
     if (PrefsStore.pref === null) {
       return;
     }
-    if (PrefsStore.isUiBusyForBgFlush()) {
-      PrefsStore.homeSnapDirty = true;
-      if (trimmed.length === 0 || contextKey !== undefined) {
-        PrefsStore.homeSnapWriteCtx = true;
-      }
-      PrefsStore.bgFlushDeferCount = 0;
-      PrefsStore.scheduleCoalescedBgFlush(PREFS_FLUSH_BUSY_DEFER_MS);
-      return;
+    // 统一走后台合并落盘管线（自动避让活跃滚动/转场窗口），消除异步回包瞬间在主线程同步序列化与落盘 XML
+    PrefsStore.homeSnapDirty = true;
+    if (trimmed.length === 0 || contextKey !== undefined) {
+      PrefsStore.homeSnapWriteCtx = true;
     }
-    PrefsStore.homeSnapDirty = false;
-    PrefsStore.homeSnapWriteCtx = false;
-    try {
-      PrefsStore.pref.putSync('home_rcmd_snap', JSON.stringify(trimmed));
-      if (trimmed.length === 0 || contextKey !== undefined) {
-        PrefsStore.pref.putSync('home_rcmd_snap_ctx', nextCtx);
-      }
-      // 异步落盘，避免首页下拉刷新/上滑预拉取期间在 UI 主线程执行阻塞式 flushSync
-      void PrefsStore.pref.flush();
-    } catch (_e) {
-    }
+    PrefsStore.bgFlushDeferCount = 0;
+    PrefsStore.scheduleCoalescedBgFlush(PrefsStore.isUiBusyForBgFlush() ? PREFS_FLUSH_BUSY_DEFER_MS : 900);
   }
 
   // ===================== 搜索历史与屏蔽 =====================
@@ -5708,6 +5708,7 @@ export class PrefsStore {
     const materialChanged: boolean = next.materialQuality !== prev.materialQuality ||
       next.hdsOn !== prev.hdsOn ||
       next.dockGlassStrength !== prev.dockGlassStrength ||
+      next.floatingGlassInvertMode !== prev.floatingGlassInvertMode ||
       next.playerGlassTier !== prev.playerGlassTier ||
       next.topBarMaskStyle !== prev.topBarMaskStyle ||
       next.glassTopBarOn !== prev.glassTopBarOn ||
@@ -6864,16 +6865,11 @@ export class PrefsStore {
       }
       return;
     }
-    if (PrefsStore.isUiBusyForBgFlush()) {
-      PrefsStore.pendingAudioQueueSnapPayload = payload;
-      PrefsStore.audioQueueSnapDirty = true;
-      PrefsStore.bgFlushDeferCount = 0;
-      PrefsStore.scheduleCoalescedBgFlush(PREFS_FLUSH_BUSY_DEFER_MS);
-      return;
-    }
-    PrefsStore.audioQueueSnapDirty = false;
+    // 非退后台同步路径统一合并至后台空闲落盘管线，避免播放页推入/退出瞬间同步触发 SaveXmlFile 掉帧
     PrefsStore.pendingAudioQueueSnapPayload = payload;
-    PrefsStore.putStr('listen_queue_snap_v1', payload);
+    PrefsStore.audioQueueSnapDirty = true;
+    PrefsStore.bgFlushDeferCount = 0;
+    PrefsStore.scheduleCoalescedBgFlush(PrefsStore.isUiBusyForBgFlush() ? PREFS_FLUSH_BUSY_DEFER_MS : 900);
   }
 
   private static liveEmoteUsageStorageKey(identity: string): string {

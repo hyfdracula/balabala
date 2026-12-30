@@ -1,4 +1,5 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { AppCtx } from '../../common/AppCtx';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
@@ -100,12 +101,16 @@ import {
   formatCenterSwipeFsShortLabel,
   isStoryAutoModeActive,
   resolveInlineSearchScrolledOut,
+  resolveSettingsMainSectionIds,
+  resolveSettingsMainSectionScrollIndex,
   resolveSettingsPageBackAction,
   resolveSettingsSearchCloseBtnAction,
   resolveSettingsSearchHitPlan,
   resolveSettingsSearchViewMode,
   resolveStoryAutoModeToggleUpdate,
   SETTINGS_QUICK_GUIDE_CHIPS,
+  SettingsMainSectionId,
+  SettingsMainSectionTarget,
   SettingsPageBackAction,
   SettingsSearchHitPlan,
   shouldConsumeSettingsPageBackAction,
@@ -123,7 +128,6 @@ import {
   PickOption,
   qualityShortName,
   SettingsBottomSpacer,
-  SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
   SettingsLinkRow,
@@ -201,7 +205,7 @@ export struct SettingsPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
-  @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
+  @StorageLink('simpleSettingsMode') @Watch('onSimpleModeStorageChanged') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
   @StorageLink(StorageKeys.SETTINGS_NEW_BADGE_REV) settingsNewBadgeRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
@@ -230,6 +234,9 @@ export struct SettingsPage {
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
+  private searchScroller: Scroller = new Scroller();
+  private readonly sectionSource: ArrayDataSource<SettingsMainSectionId> = new ArrayDataSource<SettingsMainSectionId>();
+  private sectionIds: SettingsMainSectionId[] = [];
   private searchInputCtrl: TextInputController = new TextInputController();
   private readonly shortcutId: string = KeyboardShortcuts.allocId('settings_home');
   private enterTimer: number = -1;
@@ -238,8 +245,6 @@ export struct SettingsPage {
   private lastRev: number = -1;
   private pageDisposed: boolean = false;
   private cacheMeasureSeq: number = 0;
-  private aiGroupY: number = 0;
-  private generalGroupY: number = 0;
 
   private clearBloomSettleTimer(): void {
     if (this.bloomSettleTimer >= 0) {
@@ -356,8 +361,22 @@ export struct SettingsPage {
     this.syncFromStore();
   }
 
+  private onSimpleModeStorageChanged(): void {
+    this.syncMainSections();
+  }
+
+  private syncMainSections(): void {
+    const next: SettingsMainSectionId[] = resolveSettingsMainSectionIds(
+      this.simpleSettingsMode,
+      this.cfg.simpleSettingsVisibleIds
+    );
+    this.sectionIds = next;
+    this.sectionSource.sync(next, (secId: SettingsMainSectionId): string => secId);
+  }
+
   private syncFromStore(): void {
     this.cfg = PrefsStore.settings();
+    this.syncMainSections();
     this.modifiedSettingsCount = PrefsStore.inspectResetDefaults().totalModified;
     this.lastRev = this.settingsRev;
     this.isLoggedIn = BiliHttp.hasLoginCookie();
@@ -387,6 +406,7 @@ export struct SettingsPage {
     PrefsStore.saveSettings(s);
     this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     this.cfg = PrefsStore.settings();
+    this.syncMainSections();
     this.modifiedSettingsCount = PrefsStore.inspectResetDefaults().totalModified;
   }
 
@@ -452,7 +472,10 @@ export struct SettingsPage {
       this.inlineSearchScrolledOut = false;
       this.headerScrolled = false;
     });
-    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    try {
+      this.searchScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    } catch (_e) {
+    }
   }
 
   private openSearchWithQuery(query: string): void {
@@ -465,7 +488,10 @@ export struct SettingsPage {
       this.inlineSearchScrolledOut = false;
       this.headerScrolled = false;
     });
-    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    try {
+      this.searchScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    } catch (_e) {
+    }
   }
 
   private toggleStoryAutoModeQuick(nextEnabled: boolean): void {
@@ -507,7 +533,10 @@ export struct SettingsPage {
       this.inlineSearchScrolledOut = false;
       this.headerScrolled = false;
     }
-    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    try {
+      this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    } catch (_e) {
+    }
   }
 
   private focusOrOpenSearchBar(): void {
@@ -664,16 +693,30 @@ export struct SettingsPage {
     return false;
   }
 
-  private scrollToSelfY(rawY: number, fallbackY: number): void {
+  private scrollToMainSection(target: SettingsMainSectionTarget): void {
     if (this.scrollTimer >= 0) {
       clearTimeout(this.scrollTimer);
     }
     this.scrollTimer = setTimeout(() => {
       this.scrollTimer = -1;
-      const targetY: number = rawY > 0
-        ? Math.max(0, rawY - FloatingBarSpec.contentTopPad(this.topInset, false) - 12)
-        : fallbackY;
-      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+      if (this.pageDisposed) {
+        return;
+      }
+      try {
+        if (target === 'top') {
+          this.scroller.scrollEdge(Edge.Top);
+          return;
+        }
+        if (target === 'bottom') {
+          this.scroller.scrollEdge(Edge.Bottom);
+          return;
+        }
+        const idx: number = resolveSettingsMainSectionScrollIndex(this.sectionIds, target);
+        if (idx >= 0) {
+          this.scroller.scrollToIndex(idx, true, ScrollAlign.START);
+        }
+      } catch (_e) {
+      }
     }, 60);
   }
 
@@ -715,26 +758,8 @@ export struct SettingsPage {
       }
       return;
     }
-    if (plan.mainSectionTarget === 'top') {
-      if (this.scrollTimer >= 0) {
-        clearTimeout(this.scrollTimer);
-      }
-      this.scrollTimer = setTimeout(() => {
-        this.scrollTimer = -1;
-        this.scroller.scrollEdge(Edge.Top);
-      }, 60);
-    } else if (plan.mainSectionTarget === 'ai_group') {
-      this.scrollToSelfY(this.aiGroupY, 640);
-    } else if (plan.mainSectionTarget === 'general_group') {
-      this.scrollToSelfY(this.generalGroupY, 960);
-    } else if (plan.mainSectionTarget === 'bottom') {
-      if (this.scrollTimer >= 0) {
-        clearTimeout(this.scrollTimer);
-      }
-      this.scrollTimer = setTimeout(() => {
-        this.scrollTimer = -1;
-        this.scroller.scrollEdge(Edge.Bottom);
-      }, 60);
+    if (plan.mainSectionTarget !== 'none') {
+      this.scrollToMainSection(plan.mainSectionTarget);
     }
   }
 
@@ -1267,11 +1292,20 @@ export struct SettingsPage {
     })
   }
 
+  @Builder
+  rowDivider() {
+    Row()
+      .width('100%')
+      .height(0.5)
+      .backgroundColor(this.pal.lineSoft)
+  }
+
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
-        Scroll(this.scroller) {
-          if (resolveSettingsSearchViewMode(this.searchOpen, this.searchQuery) === 'results') {
+        if (resolveSettingsSearchViewMode(this.searchOpen, this.searchQuery) !== 'main') {
+          Scroll(this.searchScroller) {
+            if (resolveSettingsSearchViewMode(this.searchOpen, this.searchQuery) === 'results') {
             Column({ space: 8 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
@@ -1279,7 +1313,7 @@ export struct SettingsPage {
                 Column() {
                   ForEach(this.filteredSearchItems(), (it: SearchableSettingItem, idx: number) => {
                     if (idx > 0) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     if (it.id === 'sr_story_auto_vertical') {
                       SettingsSplitToggleRow({
@@ -1596,7 +1630,7 @@ export struct SettingsPage {
                   }
                 })
                   .id('settings_guide_story_auto_row')
-                SettingsDivider()
+                this.rowDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '下拉 / 上滑全屏（中区竖滑进退全屏）',
@@ -1609,7 +1643,7 @@ export struct SettingsPage {
                   }
                 })
                   .id('settings_guide_center_swipe_fs_row')
-                SettingsDivider()
+                this.rowDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.hand_tap'),
                   title: '手势方案（含 PiliPlus 下拉全屏等 9 套预设）',
@@ -1622,7 +1656,7 @@ export struct SettingsPage {
                   }
                 })
                   .id('settings_guide_gesture_preset_row')
-                SettingsDivider()
+                this.rowDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.play_video'),
                   title: '默认画质与音质',
@@ -1635,7 +1669,7 @@ export struct SettingsPage {
                   }
                 })
                   .id('settings_guide_quality_row')
-                SettingsDivider()
+                this.rowDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.message_fill'),
                   title: '弹幕显示位置与样式设置',
@@ -1648,7 +1682,7 @@ export struct SettingsPage {
                   }
                 })
                   .id('settings_guide_danmaku_row')
-                SettingsDivider()
+                this.rowDivider()
                 SettingsSplitToggleRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '简洁模式（精简设置项）',
@@ -1695,8 +1729,20 @@ export struct SettingsPage {
               right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
               top: 2
             })
-          } else {
-            Column({ space: settingsGroupGap(this.playerInfoBoxStyle, 9) }) {
+          }
+          }
+          .width('100%')
+          .height('100%')
+          .align(Alignment.Top)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+        } else {
+          List({ space: settingsGroupGap(this.playerInfoBoxStyle, 9), scroller: this.scroller }) {
+            LazyForEach(this.sectionSource, (secId: SettingsMainSectionId) => {
+              ListItem() {
+                Column() {
+                  Column({ space: settingsGroupGap(this.playerInfoBoxStyle, 9) }) {
+                    if (secId === 'sec_top') {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
               // 0.0 精简单一搜索入口（#690）：页顶仅展示一枚清爽搜索胶囊（移除框内冗余「搜索」按钮及主列表重复「常用」条），
@@ -1828,7 +1874,7 @@ export struct SettingsPage {
                 Haptics.tap();
                 this.stack.pushPathByName('xiaoxing_assistant', null);
               })
-
+                    } else if (secId === 'sec_appear') {
               // 1. 外观与显示
               if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon', 'desktop_widget'])) {
                 SettingsGroupTitle({
@@ -1858,7 +1904,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('advanced_visual')) {
                     if (this.anyRowVis(['appearance'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.sun_max'),
@@ -1876,7 +1922,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('app_icon')) {
                     if (this.anyRowVis(['appearance', 'advanced_visual'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.paintbrush'),
@@ -1894,7 +1940,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('desktop_widget')) {
                     if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.square_grid_2x2'),
@@ -1932,7 +1978,7 @@ export struct SettingsPage {
                   : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_appear', n); })
               }
-
+                    } else if (secId === 'sec_play') {
               // 2. 播放与手势
               if (this.anyRowVis(['play_settings', 'danmaku', 'gesture', 'sponsor'])) {
                 SettingsGroupTitle({
@@ -1962,7 +2008,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('danmaku')) {
                     if (this.anyRowVis(['play_settings'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.message_fill'),
@@ -1982,7 +2028,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('gesture')) {
                     if (this.anyRowVis(['play_settings', 'danmaku'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.hand_tap'),
@@ -2000,7 +2046,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('sponsor')) {
                     if (this.anyRowVis(['play_settings', 'danmaku', 'gesture'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.paperplane_fill'),
@@ -2037,7 +2083,7 @@ export struct SettingsPage {
                   : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_play', n); })
               }
-
+                    } else if (secId === 'sec_home') {
               // 3. 首页与动态（收敛原一级页平铺的 17 项首页/搜索杂项，层级均衡）
               if (this.anyRowVis(['home_feed', 'dyn_comment', 'search_prefs'])) {
                 SettingsGroupTitle({
@@ -2065,7 +2111,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('dyn_comment')) {
                     if (this.anyRowVis(['home_feed'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.message_fill'),
@@ -2083,7 +2129,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('search_prefs')) {
                     if (this.anyRowVis(['home_feed', 'dyn_comment'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.magnifyingglass'),
@@ -2120,7 +2166,7 @@ export struct SettingsPage {
                   : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_home', n); })
               }
-
+                    } else if (secId === 'sec_ai') {
               // 4. AI 与效率（将原分散在「搜索与过滤」的 AI 总结与转写模型合二为一并归入直觉分组）
               if (this.anyRowVis(['ai_summary', 'ai_content_label'])) {
                 SettingsGroupTitle({
@@ -2150,7 +2196,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('ai_content_label')) {
                     if (this.anyRowVis(['ai_summary'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsToggleRow({
                       icon: $r('sys.symbol.bolt_fill'),
@@ -2185,7 +2231,7 @@ export struct SettingsPage {
                   : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_ai', n); })
               }
-
+                    } else if (secId === 'sec_filter') {
               // 5. 过滤与屏蔽（首页筛选 / 大肥鱼 Pro / 黑白名单与备注，单一真相源）
               if (this.anyRowVis(['home_filter', 'dafeiyu', 'blacklist'])) {
                 SettingsGroupTitle({
@@ -2213,7 +2259,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('dafeiyu')) {
                     if (this.anyRowVis(['home_filter'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.lock_shield_fill'),
@@ -2231,7 +2277,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('blacklist')) {
                     if (this.anyRowVis(['home_filter', 'dafeiyu'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.nosign'),
@@ -2267,7 +2313,7 @@ export struct SettingsPage {
                   : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_filter', n); })
               }
-
+                    } else if (secId === 'sec_general') {
               // 6. 同步与通用
               if (this.anyRowVis([
                 'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card',
@@ -2301,7 +2347,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('mine_modules')) {
                     if (this.anyRowVis(['webdav'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.slider_horizontal_2'),
@@ -2319,7 +2365,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('incognito')) {
                     if (this.anyRowVis(['webdav', 'mine_modules'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsToggleRow({
                       icon: $r('sys.symbol.eye_slash'),
@@ -2336,7 +2382,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('open_bili_links')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsSplitToggleRow({
                       icon: $r('sys.symbol.link'),
@@ -2357,7 +2403,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('wechat_share_card')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.message_on_message'),
@@ -2382,7 +2428,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('wifi_download')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsToggleRow({
                       icon: $r('sys.symbol.arrow_down_circle'),
@@ -2397,7 +2443,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('bg_offline_download')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsToggleRow({
                       icon: $r('sys.symbol.cloud_and_arrow_down'),
@@ -2418,7 +2464,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('cache_quality')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.play_square'),
@@ -2436,7 +2482,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('cache_save_gallery')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsToggleRow({
                       icon: $r('sys.symbol.picture_on_square'),
@@ -2456,7 +2502,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('offline_play_list')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsToggleRow({
                       icon: $r('sys.symbol.list_bullet'),
@@ -2474,7 +2520,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('image_save_location')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.folder'),
@@ -2492,7 +2538,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('quick_fav')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsToggleRow({
                       icon: $r('sys.symbol.star_fill'),
@@ -2508,7 +2554,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('exit_confirm')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.exclamationmark_circle_fill'),
@@ -2526,7 +2572,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('clear_cache')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.trash'),
@@ -2545,7 +2591,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('reset_defaults')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.arrow_counterclockwise'),
@@ -2582,7 +2628,7 @@ export struct SettingsPage {
                   : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_general', n); })
               }
-
+                    } else if (secId === 'sec_about') {
               // 7. 关于
               if (this.anyRowVis(['about', 'privacy', 'feedback', 'qq_group'])) {
                 SettingsGroupTitle({
@@ -2604,7 +2650,7 @@ export struct SettingsPage {
                         this.aboutSheetOpen = true;
                       }
                     })
-                    SettingsDivider()
+                    this.rowDivider()
                     SettingsSplitToggleRow({
                       icon: $r('sys.symbol.arrow_down_circle'),
                       title: formatUpdateCheckRowTitle(
@@ -2631,7 +2677,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('privacy')) {
                     if (this.anyRowVis(['about'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.lock_shield_fill'),
@@ -2647,7 +2693,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('feedback')) {
                     if (this.anyRowVis(['about', 'privacy'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.message_fill'),
@@ -2662,7 +2708,7 @@ export struct SettingsPage {
                   }
                   if (this.isRowVis('qq_group')) {
                     if (this.anyRowVis(['about', 'privacy', 'feedback'])) {
-                      SettingsDivider()
+                      this.rowDivider()
                     }
                     SettingsLinkRow({
                       icon: $r('sys.symbol.person_2'),
@@ -2699,7 +2745,7 @@ export struct SettingsPage {
                   : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_about', n); })
               }
-
+                    } else if (secId === 'sec_footer') {
               // 8. 显示模式（底部固定入口：简洁模式 | 完整模式显眼双态分段切换 + 自定义显示项）
               SettingsGroupTitle({
                 label: '显示模式',
@@ -2778,32 +2824,38 @@ export struct SettingsPage {
                 .padding({ top: 4, bottom: 6 })
 
               SettingsBottomSpacer()
+                    }
+                  }
+                  .width('100%')
+                  .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+                  .padding({
+                    left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
+                    right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
+                    top: secId === 'sec_top' ? 2 : 0
+                  })
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Center)
+              }
+            }, (secId: SettingsMainSectionId): string => secId)
+          }
+          .width('100%')
+          .height('100%')
+          .cachedCount(1)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .onScrollStart(() => {
+            if (!this.bloomSettled) {
+              this.settleBloomImmediately();
             }
-            .width('100%')
-            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({
-              left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
-              right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
-              top: 2
-            })
-          }
+          })
+          .onDidScroll(() => {
+            this.syncInlineSearchScrollState();
+          })
+          .onScrollStop(() => {
+            this.syncInlineSearchScrollState();
+          })
         }
-        .width('100%')
-        .height('100%')
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .onScrollStart(() => {
-          if (!this.bloomSettled) {
-            this.settleBloomImmediately();
-          }
-        })
-        .onDidScroll(() => {
-          this.syncInlineSearchScrollState();
-        })
-        .onScrollStop(() => {
-          this.syncInlineSearchScrollState();
-        })
 
         // 独立 0x0 锚点隔离挂载多个 bindSheet，杜绝同节点互相覆盖
         Row()
@@ -2882,6 +2934,8 @@ export struct SettingsPage {
       }
     })
     .onWillDisappear(() => {
+      this.wave.cancelEnter();
+      this.clearBloomSettleTimer();
       this.unregisterShortcutHandlers();
     })
     .onBackPressed(() => {

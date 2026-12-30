@@ -14,7 +14,14 @@ import {
 } from '../../common/DockConfig';
 import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
-import { GLASS_DOCK_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
+import {
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
+  GLASS_DOCK_ON_DEFAULT,
+  GLASS_STRENGTH_DEFAULT,
+  Mat,
+  resolveRegionGlassActive
+} from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
@@ -106,6 +113,7 @@ export struct AudioMiniBar {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_DOCK_ON) glassDockOn: boolean = GLASS_DOCK_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
@@ -719,7 +727,7 @@ export struct AudioMiniBar {
           .fontSize(this.barGeo().titleFontSizeVp)
           .maxFontScale(1.14)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
@@ -728,7 +736,7 @@ export struct AudioMiniBar {
           .maxFontScale(1.12)
           .fontColor(this.audioError !== ''
             ? Tokens.err
-            : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+            : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
@@ -797,7 +805,7 @@ export struct AudioMiniBar {
           SymbolGlyph($r('sys.symbol.music_note_list'))
             .fontSize(this.barGeo().actionIconSizeVp)
             .maxFontScale(1.12)
-            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
         }
         .id('audio_mini_playlist_btn')
         .width(this.barGeo().actionBtnSizeVp)
@@ -815,7 +823,7 @@ export struct AudioMiniBar {
             SymbolGlyph($r('sys.symbol.forward_end_fill'))
               .fontSize(this.barGeo().actionIconSizeVp - 1.5)
               .maxFontScale(1.12)
-              .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
           }
           .id('audio_mini_next_btn')
           .width(this.barGeo().actionBtnSizeVp)
@@ -833,7 +841,7 @@ export struct AudioMiniBar {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(this.barGeo().closeIconSizeVp)
             .maxFontScale(1.12)
-            .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+            .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
         }
         .id('audio_mini_close_btn')
         .width(this.barGeo().closeBtnSizeVp)
@@ -860,7 +868,7 @@ export struct AudioMiniBar {
     .backgroundEffect(Mat.floatingEffect(this.isDockGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
     .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, this.floatingGlassInvertMode))
     .onClick(() => {
       if (this.swipeMoved) {
         return;
@@ -1001,7 +1009,7 @@ export struct AudioMiniBar {
     .backgroundEffect(Mat.floatingEffect(this.isDockGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
     .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, this.floatingGlassInvertMode))
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -1048,7 +1056,7 @@ export struct AudioMiniBar {
             .fontSize(12.5)
             .maxFontScale(1.14)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -1057,7 +1065,7 @@ export struct AudioMiniBar {
             .maxFontScale(1.12)
             .fontColor(this.audioError !== ''
               ? Tokens.err
-              : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+              : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -1139,7 +1147,7 @@ export struct AudioMiniBar {
           SymbolGlyph($r('sys.symbol.music_note_list'))
             .fontSize(15)
             .maxFontScale(1.12)
-            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
         }
         .id('audio_mini_right_playlist_btn')
         .width(26)
@@ -1156,7 +1164,7 @@ export struct AudioMiniBar {
           SymbolGlyph($r('sys.symbol.forward_end_fill'))
             .fontSize(14)
             .maxFontScale(1.12)
-            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
         }
         .width(26)
         .height(26)
@@ -1173,7 +1181,7 @@ export struct AudioMiniBar {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(11.5)
             .maxFontScale(1.12)
-            .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+            .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
         }
         .id('audio_mini_right_close_btn')
         .width(24)
@@ -1192,7 +1200,7 @@ export struct AudioMiniBar {
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(12)
             .maxFontScale(1.12)
-            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
         }
         .id('audio_mini_collapse_btn')
         .width(24)
@@ -1219,7 +1227,7 @@ export struct AudioMiniBar {
     .backgroundEffect(Mat.floatingEffect(this.isDockGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
     .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, this.floatingGlassInvertMode))
     .gesture(
       GestureGroup(
         GestureMode.Exclusive,

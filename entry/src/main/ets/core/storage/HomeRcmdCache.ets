@@ -183,6 +183,7 @@ export class HomeRcmdCache {
   private static scrollIdleTimer: number = -1;
   private static externalScrollSources: Set<string> = new Set<string>();
   private static externalScrollIdleTimer: number = -1;
+  private static externalScrollCooldownActive: boolean = false;
 
   private static hashUrl(url: string): string {
     const cached: string | undefined = HomeRcmdCache.urlToHashCache.get(url);
@@ -238,6 +239,7 @@ export class HomeRcmdCache {
         clearTimeout(HomeRcmdCache.externalScrollIdleTimer);
         HomeRcmdCache.externalScrollIdleTimer = -1;
       }
+      HomeRcmdCache.externalScrollCooldownActive = false;
       HomeRcmdCache.externalScrollSources.add(key);
       return;
     }
@@ -249,8 +251,10 @@ export class HomeRcmdCache {
       if (HomeRcmdCache.externalScrollIdleTimer >= 0) {
         clearTimeout(HomeRcmdCache.externalScrollIdleTimer);
       }
+      HomeRcmdCache.externalScrollCooldownActive = true;
       HomeRcmdCache.externalScrollIdleTimer = setTimeout(() => {
         HomeRcmdCache.externalScrollIdleTimer = -1;
+        HomeRcmdCache.externalScrollCooldownActive = false;
         if (HomeRcmdCache.isUserScrolling()) {
           return;
         }
@@ -262,12 +266,14 @@ export class HomeRcmdCache {
           HomeRcmdCache.refillDeferredByScroll = false;
           HomeRcmdCache.scheduleRefill(HomeRcmdCache.refillPageSize);
         }
-      }, 400);
+      }, 450);
     }
   }
 
   static isUserScrolling(): boolean {
-    return HomeRcmdCache.userScrolling || HomeRcmdCache.externalScrollSources.size > 0;
+    return HomeRcmdCache.userScrolling ||
+      HomeRcmdCache.externalScrollSources.size > 0 ||
+      HomeRcmdCache.externalScrollCooldownActive;
   }
 
   private static isPlayerRouteActive(): boolean {

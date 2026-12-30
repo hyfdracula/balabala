@@ -325,6 +325,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'advanced_visual'
   },
   {
+    id: 'sr_floating_glass_invert',
+    title: '顶栏与底栏光感反色模式（柔顺防跳变 / 原生自动反色）',
+    simpleTitle: '顶栏与底栏光感反色模式（防黑白闪跳）',
+    subtitle: '外观与显示 → 高级视觉与光感 → 皮肤与光感档位',
+    keywords: '顶栏 底栏 沉浸光感 反色 反色模式 自动反色 原生自动反色 柔顺防跳变 防跳变 黑白 黑白变化 黑白突变 黑白跳变 闪跳 跳变 生硬 不顺滑 顺滑 平滑 过渡 光感特效 液态玻璃 侧边栏 迷你音频条',
+    group: '外观与显示',
+    route: 'settings_advanced_visual',
+    anchorId: 'floating_glass_invert',
+    basic: false,
+    simpleId: 'advanced_visual'
+  },
+  {
     id: 'sr_topbar_blur',
     title: '顶部栏与底部栏安全区遮罩样式（含纯色安全区防遮挡）、搜索结果页与主页光感',
     subtitle: '外观与显示 → 高级视觉与光感 → 顶栏与二级界面羽化模糊',

@@ -145,3 +145,69 @@ export function canBuildDanmakuSpriteInFrame(
     : DANMAKU_SPRITE_MAX_BUILDS_PER_FRAME;
   return safeBuilt < safeBudget;
 }
+
+export interface DanmakuDirtyBand {
+  y: number;
+  h: number;
+}
+
+/**
+ * 采信 `DisplaySync` 预测呈现时间戳 `targetTimestamp`，消除主线程回调调度抖动造成的弹幕微抖；
+ * 若不可用或回退异常则优雅退回 `timestamp`。
+ */
+export function resolveDanmakuFrameTimestampNs(
+  timestampNs: number,
+  targetTimestampNs: number | undefined,
+  lastFrameNs: number
+): number {
+  if (targetTimestampNs !== undefined && Number.isFinite(targetTimestampNs) && targetTimestampNs > 0) {
+    if (lastFrameNs <= 0 || targetTimestampNs >= lastFrameNs) {
+      return targetTimestampNs;
+    }
+  }
+  return Number.isFinite(timestampNs) && timestampNs > 0 ? timestampNs : lastFrameNs;
+}
+
+/**
+ * 计算弹幕画布当帧与上一帧的并集垂直脏区条带：
+ * 典型 25% 区域弹幕仅需清屏顶部 ~28% 像素而非全屏 `clearRect(0, 0, W, H)`，大幅降低大屏/高刷屏每帧像素填充带宽。
+ */
+export function resolveDanmakuDirtyBand(
+  canvasH: number,
+  curMinY: number,
+  curMaxY: number,
+  prevMinY: number,
+  prevMaxY: number
+): DanmakuDirtyBand {
+  const safeH: number = Number.isFinite(canvasH) && canvasH > 0 ? canvasH : 0;
+  if (safeH <= 0) {
+    return { y: 0, h: 0 };
+  }
+  const hasCur: boolean = Number.isFinite(curMaxY) && curMaxY > curMinY && curMaxY > 0;
+  const hasPrev: boolean = Number.isFinite(prevMaxY) && prevMaxY > prevMinY && prevMaxY > 0;
+  if (!hasCur && !hasPrev) {
+    return { y: 0, h: safeH };
+  }
+  let top: number = safeH;
+  let bot: number = 0;
+  if (hasCur) {
+    if (curMinY < top) {
+      top = curMinY;
+    }
+    if (curMaxY > bot) {
+      bot = curMaxY;
+    }
+  }
+  if (hasPrev) {
+    if (prevMinY < top) {
+      top = prevMinY;
+    }
+    if (prevMaxY > bot) {
+      bot = prevMaxY;
+    }
+  }
+  const clampedY: number = Math.max(0, Math.floor(top - 4));
+  const clampedBot: number = Math.min(safeH, Math.ceil(bot + 4));
+  const h: number = Math.max(0, clampedBot - clampedY);
+  return h > 0 ? { y: clampedY, h: h } : { y: 0, h: safeH };
+}

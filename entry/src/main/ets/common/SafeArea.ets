@@ -31,6 +31,10 @@ import {
   resolveScreenBrightnessDetail
 } from './ScreenBrightnessRules';
 import { isMultiWindowStatusCode, WindowStatusCache } from './WindowStatusCache';
+import {
+  PREFS_FLUSH_BUSY_DEFER_MS,
+  shouldDeferPrefsFlushForBusyUi
+} from './ScrollPerfRules';
 import { StorageKeys } from './StorageKeys';
 import { extractDisplayColorSpaceLabels } from '../core/player/VideoColorRules';
 import {
@@ -208,6 +212,8 @@ export class SafeArea {
   private static gravitySampleSeen: boolean = false;
   private static gravityFallbackTimer: number = -1;
   private static persistInsetsTimer: number = -1;
+  private static persistInsetsDeferCount: number = 0;
+  private static persistBusyChecker: (() => boolean) | null = null;
   private static pendingPersistTop: number = -1;
   private static pendingPersistBot: number = -1;
   private static pendingPersistSysBar: number = -1;
@@ -952,18 +958,32 @@ export class SafeArea {
     }
   }
 
-  private static persistInsets(topVp: number, bottomVp: number, sysBarVp: number): void {
-    if ((SafeArea.lastPersistedTop === topVp && SafeArea.lastPersistedBot === bottomVp && SafeArea.lastPersistedSysBar === sysBarVp) ||
-      (SafeArea.pendingPersistTop === topVp && SafeArea.pendingPersistBot === bottomVp && SafeArea.pendingPersistSysBar === sysBarVp)) {
-      return;
+  static setPersistBusyChecker(checker: (() => boolean) | null): void {
+    SafeArea.persistBusyChecker = checker;
+  }
+
+  private static isUiBusyForInsetPersist(): boolean {
+    if (SafeArea.persistBusyChecker === null) {
+      return false;
     }
-    SafeArea.pendingPersistTop = topVp;
-    SafeArea.pendingPersistBot = bottomVp;
-    SafeArea.pendingPersistSysBar = sysBarVp;
+    try {
+      return SafeArea.persistBusyChecker();
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  private static schedulePersistInsetsFlush(delayMs: number): void {
     SafeArea.clearPersistInsetsTimer();
-    // 延后落盘，避免横竖屏旋转帧在主线程同步调用 preferences.getPreferencesSync / putSync / flush 导致掉帧
+    // 延后落盘，避免横竖屏旋转帧或页面转场窗口在主线程同步调用 preferences.getPreferencesSync / putSync / flush 导致掉帧
     SafeArea.persistInsetsTimer = setTimeout(() => {
       SafeArea.persistInsetsTimer = -1;
+      if (shouldDeferPrefsFlushForBusyUi(SafeArea.isUiBusyForInsetPersist(), SafeArea.persistInsetsDeferCount)) {
+        SafeArea.persistInsetsDeferCount += 1;
+        SafeArea.schedulePersistInsetsFlush(PREFS_FLUSH_BUSY_DEFER_MS);
+        return;
+      }
+      SafeArea.persistInsetsDeferCount = 0;
       const saveTop: number = SafeArea.pendingPersistTop;
       const saveBot: number = SafeArea.pendingPersistBot;
       const saveSysBar: number = SafeArea.pendingPersistSysBar;
@@ -996,7 +1016,19 @@ export class SafeArea {
         }
       } catch (_e) {
       }
-    }, 600);
+    }, delayMs);
+  }
+
+  private static persistInsets(topVp: number, bottomVp: number, sysBarVp: number): void {
+    if ((SafeArea.lastPersistedTop === topVp && SafeArea.lastPersistedBot === bottomVp && SafeArea.lastPersistedSysBar === sysBarVp) ||
+      (SafeArea.pendingPersistTop === topVp && SafeArea.pendingPersistBot === bottomVp && SafeArea.pendingPersistSysBar === sysBarVp)) {
+      return;
+    }
+    SafeArea.pendingPersistTop = topVp;
+    SafeArea.pendingPersistBot = bottomVp;
+    SafeArea.pendingPersistSysBar = sysBarVp;
+    SafeArea.persistInsetsDeferCount = 0;
+    SafeArea.schedulePersistInsetsFlush(600);
   }
 
   private static clearRotationGuardTimer(): void {

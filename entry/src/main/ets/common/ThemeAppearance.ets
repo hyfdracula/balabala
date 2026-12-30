@@ -1,10 +1,13 @@
 import {
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
   GLASS_STRENGTH_DEFAULT,
   Mat,
   PLAYER_GLASS_TIER_DEFAULT,
   PlayerGlassTier,
   TOP_BAR_MASK_DEFAULT,
   TopBarMaskStyle,
+  normalizeFloatingGlassInvertMode,
   normalizeGlassStrength,
   normalizePlayerGlassTier,
   normalizeTopBarMaskStyle
@@ -35,6 +38,7 @@ export interface ThemeAppearanceSnapshot {
   hdsOn: boolean;
   materialQuality: string;
   dockGlassStrength: number;
+  floatingGlassInvertMode: FloatingGlassInvertMode;
   playerGlassTier: PlayerGlassTier;
   glassRegionsSig: string;
   accentId: string;
@@ -52,6 +56,7 @@ export interface ThemeAppearanceInput {
   darkCoverDim?: boolean;
   materialQuality?: string;
   dockGlassStrength?: number;
+  floatingGlassInvertMode?: FloatingGlassInvertMode;
   playerGlassTier?: PlayerGlassTier;
   glassRegionsSig?: string;
   accentId?: string;
@@ -92,6 +97,9 @@ export function buildThemeAppearanceSnapshot(
   const baseDarkCoverDim: boolean = prev !== null ? prev.darkCoverDim : true;
   const baseQuality: string = prev !== null ? prev.materialQuality : 'exquisite';
   const baseGlass: number = prev !== null ? prev.dockGlassStrength : GLASS_STRENGTH_DEFAULT;
+  const baseFloatingGlassInvertMode: FloatingGlassInvertMode = prev !== null
+    ? prev.floatingGlassInvertMode
+    : FLOATING_GLASS_INVERT_DEFAULT;
   const basePlayerGlassTier: PlayerGlassTier = prev !== null ? prev.playerGlassTier : PLAYER_GLASS_TIER_DEFAULT;
   const baseGlassRegionsSig: string = prev !== null
     ? prev.glassRegionsSig
@@ -115,6 +123,9 @@ export function buildThemeAppearanceSnapshot(
   const dockGlassStrength: number = patch.dockGlassStrength !== undefined
     ? normalizeGlassStrength(patch.dockGlassStrength)
     : baseGlass;
+  const floatingGlassInvertMode: FloatingGlassInvertMode = patch.floatingGlassInvertMode !== undefined
+    ? normalizeFloatingGlassInvertMode(patch.floatingGlassInvertMode)
+    : baseFloatingGlassInvertMode;
   const playerGlassTier: PlayerGlassTier = patch.playerGlassTier !== undefined
     ? normalizePlayerGlassTier(patch.playerGlassTier)
     : basePlayerGlassTier;
@@ -145,6 +156,7 @@ export function buildThemeAppearanceSnapshot(
     prev.hdsOn !== hdsOn ||
     prev.materialQuality !== materialQuality ||
     prev.dockGlassStrength !== dockGlassStrength ||
+    prev.floatingGlassInvertMode !== floatingGlassInvertMode ||
     prev.playerGlassTier !== playerGlassTier ||
     prev.glassRegionsSig !== glassRegionsSig ||
     prev.accentId !== accentId ||
@@ -161,6 +173,7 @@ export function buildThemeAppearanceSnapshot(
     hdsOn: hdsOn,
     materialQuality: materialQuality,
     dockGlassStrength: dockGlassStrength,
+    floatingGlassInvertMode: floatingGlassInvertMode,
     playerGlassTier: playerGlassTier,
     glassRegionsSig: glassRegionsSig,
     accentId: accentId,
@@ -183,6 +196,7 @@ export function themeAppearanceEqual(a: ThemeAppearanceSnapshot | null, b: Theme
     a.hdsOn === b.hdsOn &&
     a.materialQuality === b.materialQuality &&
     a.dockGlassStrength === b.dockGlassStrength &&
+    a.floatingGlassInvertMode === b.floatingGlassInvertMode &&
     a.playerGlassTier === b.playerGlassTier &&
     a.glassRegionsSig === b.glassRegionsSig &&
     a.accentId === b.accentId &&
@@ -249,6 +263,7 @@ export function publishThemeAppearancePatch(patch: ThemeAppearanceInput): boolea
       prev.materialQuality !== next.materialQuality ||
       prev.hdsOn !== next.hdsOn ||
       prev.dockGlassStrength !== next.dockGlassStrength ||
+      prev.floatingGlassInvertMode !== next.floatingGlassInvertMode ||
       prev.playerGlassTier !== next.playerGlassTier ||
       prev.glassRegionsSig !== next.glassRegionsSig
     )) {

@@ -10,6 +10,7 @@ import { UploadedDynPic } from './Types';
 import { BiliUserApi } from '../core/api/BiliUserApi';
 import { BiliHttp } from '../core/net/BiliHttp';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import { resolveCommentThumbSourceSize } from './ScrollPerfRules';
 import { resolveCommentThumbRadius } from '../feature/player/PlayerInfoBoxStylePolicy';
 
 /**
@@ -98,6 +99,7 @@ export struct CommentPicStrip {
                 .borderRadius(this.thumbRadius())
                 .objectFit(ImageFit.Cover)
                 .autoResize(true)
+                .sourceSize(resolveCommentThumbSourceSize(60))
                 .orientation(Format.imageOrientation(pic.imgSrc))
                 .backgroundColor(this.pal.surface2)
                 .draggable(false)
@@ -264,6 +266,7 @@ export struct CommentImageStrip {
               .borderRadius(this.thumbRadius())
               .objectFit(ImageFit.Cover)
               .autoResize(true)
+              .sourceSize(resolveCommentThumbSourceSize(this.thumbSize))
               .orientation(Format.imageOrientation(imgUrl))
               .backgroundColor(this.pal.surface2)
               .draggable(false)

@@ -301,6 +301,7 @@ import {
   formatDolbyVisionDowngradeToast,
   formatDolbyVisionSwitchSuccessToast
 } from '../../core/player/DolbyVisionPolicy';
+import { shouldDeferAvPlayerCreateOnPush } from '../../common/ScrollPerfRules';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import {
   OFFLINE_CACHED_SUBTITLE_TRACK_ID,
@@ -878,7 +879,9 @@ import {
   resolveVideoCollapseSettleBaseMs,
   resolveVideoCollapseSettleCurveSpec,
   shouldAutoExpandCollapsedOnCommentScroll,
+  shouldEnableVideoCollapsePanelRenderGroup,
   shouldExpandHalfDockedOnStageTap,
+  shouldPausePlayerProgressUiDuringStageMotion,
   VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
   VideoCollapseBounds,
   VideoCollapseCompositorPose,
@@ -2623,8 +2626,10 @@ export struct PlayerPage {
         if (!this.audioOnlyMode) {
           this.dmHitBridge.setTimeMs(ms);
         }
-        // 转场与横竖屏旋转窗口内跳过 10Hz @State currentMs 刷新与 Canvas 重绘，过渡落定后自动补齐
-        if (this.heroActive || this.navPushTransitionActive || this.isOrientationTransitioning || this.windowRotating || SafeArea.isRotationInProgress()) {
+        // 转场、横竖屏旋转与舞台 GPU 伸缩/收起期间跳过 10Hz @State currentMs 刷新与 Canvas 重绘，过渡落定后自动补齐
+        if (this.heroActive || this.navPushTransitionActive || this.isOrientationTransitioning || this.windowRotating ||
+          shouldPausePlayerProgressUiDuringStageMotion(this.isStageGpuCompositing(), this.videoCollapsed) ||
+          SafeArea.isRotationInProgress()) {
           return;
         }
         if (!this.isDraggingSlider) {
@@ -3085,7 +3090,8 @@ export struct PlayerPage {
       SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
     }
     if (!adoptedOk && this.avCtrl !== null) {
-      if (shouldDeferAvPlayerCreateOnHeroPush(this.heroActive, adoptedOk)) {
+      if (shouldDeferAvPlayerCreateOnHeroPush(this.heroActive, adoptedOk) ||
+        shouldDeferAvPlayerCreateOnPush(this.heroActive, this.navPushTransitionActive, adoptedOk)) {
         this.sessionScope.schedulePage('hero.avWarm', 32, () => {
           if (!this.pageDisposed && !this.popCommitted && this.avCtrl !== null) {
             void this.avCtrl.ensureCreated();
@@ -5988,9 +5994,6 @@ export struct PlayerPage {
       portraitStageExpanded: this.portraitStageExpanded,
       portraitStageExpandEnabled: this.portraitVideoPullExpand,
       commentSwipeCollapseEnabled: this.playerCommentSwipeCollapse,
-      videoCollapseProgress: (!this.videoCollapseCompositing && !this.videoCollapsed && this.videoCollapseProgress > 0.001)
-        ? this.videoCollapseProgress
-        : undefined,
       audioOnlyMode: this.audioOnlyMode,
       bottomDualPanel: this.panelMetrics.bottomDual,
       aspectMode: this.aspectMode,
@@ -6003,11 +6006,23 @@ export struct PlayerPage {
     return vp;
   }
 
+  /** 仅静息舞台高度与下方双栏分割区消费离散静息半停靠进度，彻底切断全页 500+ layoutVp 调用点对 120Hz videoCollapseProgress 的粘性订阅 */
+  private layoutVpWithRestingCollapse(): PlayerViewport {
+    const vp: PlayerViewport = this.layoutVp();
+    if (!this.videoCollapseCompositing && !this.videoCollapsed && this.videoCollapseHost.restingDockedProgress > 0.001) {
+      vp.videoCollapseProgress = this.videoCollapseHost.restingDockedProgress;
+    }
+    return vp;
+  }
+
   private stageTopSpacerHeight(): number {
     return geoPlayerStageTopSpacerHeight(this.layoutVp());
   }
 
   private collapsedStageBarTopPad(): number {
+    if (this.videoCollapseCompositing) {
+      return this.videoCollapseHost.compCollapsedBarTopPad;
+    }
     const vp: PlayerViewport = this.layoutVp();
     return vp.collapsedBarTopPadVp !== undefined && vp.collapsedBarTopPadVp > 0 ? vp.collapsedBarTopPadVp : 0;
   }
@@ -6167,8 +6182,11 @@ export struct PlayerPage {
   }
 
   private canOpenFsCommentDrawerNow(): boolean {
+    if (!this.isFullscreen) {
+      return false;
+    }
     return playerCanOpenFsCommentDrawer({
-      isFullscreen: this.isFullscreen,
+      isFullscreen: true,
       winW: this.winWidthVp,
       winH: this.winHeightVp,
       isLive: this.param.isLive === true,
@@ -6895,11 +6913,11 @@ export struct PlayerPage {
   }
 
   private dualSplitAreaTop(): number {
-    return geoBottomDualAreaTop(this.layoutVp(), this.videoCollapsed);
+    return geoBottomDualAreaTop(this.layoutVpWithRestingCollapse(), this.videoCollapsed);
   }
 
   private dualSplitAreaHeight(): number {
-    return geoBottomDualAreaHeight(this.layoutVp(), this.videoCollapsed);
+    return geoBottomDualAreaHeight(this.layoutVpWithRestingCollapse(), this.videoCollapsed);
   }
 
   private dualSplitHandleTopSafe(): number {
@@ -7055,19 +7073,20 @@ export struct PlayerPage {
 
   private isPanelVideoCollapseToggleExpandState(): boolean {
     return !this.panelMetrics.wideSplit && this.param.isLive !== true &&
-      (this.videoCollapsed || this.videoCollapseProgress >= 0.5);
+      this.videoCollapseHost.resolveToggleExpandedDisplay(this.videoCollapsed);
   }
 
   private isPanelVideoCollapseTransitionActive(): boolean {
     return !this.panelMetrics.wideSplit && this.param.isLive !== true &&
-      (this.videoCollapseCompositing || this.videoCollapseDragging || this.videoCollapseSettling || this.videoCollapseProgress > 0.001);
+      (this.videoCollapseCompositing || this.videoCollapseDragging || this.videoCollapseSettling ||
+        this.videoCollapseHost.restingDockedProgress > 0.001);
   }
 
   private canManualToggleVideoCollapse(): boolean {
     return !this.isFullscreen && this.canShowVideoCollapseToggle();
   }
 
-  private activePortraitStageHeight(): number { return geoActivePortraitStageHeight(this.layoutVp(), this.videoCollapsed); }
+  private activePortraitStageHeight(): number { return geoActivePortraitStageHeight(this.layoutVpWithRestingCollapse(), this.videoCollapsed); }
   private videoCollapseBounds(): VideoCollapseBounds { return geoVideoCollapseBounds(this.layoutVp()); }
   private manualVideoCollapseBounds(): VideoCollapseBounds { return geoManualVideoCollapseBounds(this.layoutVp()); }
   private isStageGpuCompositing(): boolean { return this.portraitExpandCompositing || this.videoCollapseCompositing; }
@@ -7106,7 +7125,7 @@ export struct PlayerPage {
   private videoCollapseCollapsedBarVisibility(): Visibility {
     return this.videoCollapseHost.shouldHideCollapsedBar(this.videoCollapseCompositing, this.videoCollapseDragging, this.videoCollapseSettling, this.videoCollapseProgress) ? Visibility.Hidden : Visibility.Visible;
   }
-  private shouldRenderGroupPanelSwiper(): boolean { return this.videoCollapseCompositing && !this.commentsLoading; }
+  private shouldRenderGroupPanelSwiper(): boolean { return shouldEnableVideoCollapsePanelRenderGroup(); }
   private willShowPanelTopHandleWhenExpanded(): boolean {
     if (this.shouldShowPanelTopHandle()) { return true; }
     if (playerShouldShowPortraitExpandHandle({
@@ -7154,7 +7173,8 @@ export struct PlayerPage {
     const mountedHandleH: number = !wasCompositing && this.shouldShowPanelTopHandle() ? this.panelTopHandleDisplayHeight() : 0;
     const expandTargetHandleH: number = !wasCompositing && this.willShowPanelTopHandleWhenExpanded() ? PORTRAIT_EXPAND_HANDLE_HEIGHT_VP : 0;
     const frozenDmPad: number = !wasCompositing ? this.danmakuTopSafePad() : this.videoCollapseHost.compDanmakuTopSafePad;
-    this.videoCollapseHost.captureCompositor(wasCompositing, bounds, totalH, this.stageTopSpacerHeight(), mountedHandleH, expandTargetHandleH, frozenDmPad);
+    const frozenBarTopPad: number = !wasCompositing ? this.collapsedStageBarTopPad() : this.videoCollapseHost.compCollapsedBarTopPad;
+    this.videoCollapseHost.captureCompositor(wasCompositing, bounds, totalH, this.stageTopSpacerHeight(), mountedHandleH, expandTargetHandleH, frozenDmPad, frozenBarTopPad);
     Motion.beginTransitionPriority('video_collapse', 1800);
     const clampedP: number = startProgress <= 0 ? 0 : (startProgress >= 1 ? 1 : startProgress);
     if (interruptingSettle) {
@@ -7185,6 +7205,7 @@ export struct PlayerPage {
       : (targetProgress !== undefined && targetProgress > 0.001 && targetProgress < 0.999
           ? clampVideoCollapseProgress(targetProgress)
           : 0);
+    this.videoCollapseHost.syncRestingProgress(finalCollapsed, finalProgress);
     this.commitZeroDurationFrame(() => {
       this.videoCollapseCompositing = false;
       this.videoCollapseDragging = false;
@@ -7230,6 +7251,7 @@ export struct PlayerPage {
     } else {
       this.videoCollapseProgress = this.videoCollapsed ? 1 : 0;
     }
+    this.videoCollapseHost.syncRestingProgress(this.videoCollapsed, this.videoCollapseProgress);
   }
   private resetVideoCollapseImmediate(): void {
     this.suppressControlsOnCollapseExpand = false;
@@ -8916,7 +8938,7 @@ export struct PlayerPage {
       isOffline: this.isCurrentOfflineSession(),
       hasValidBvid: this.currentBvid.trim() !== '',
       audioOnlyMode: this.audioOnlyMode,
-      videoCollapsed: this.isVideoCollapsedActive(),
+      videoCollapsed: forSwipeGesture ? this.isVideoCollapsedActive() : false,
       forSwipeGesture: forSwipeGesture
     });
   }
@@ -9928,7 +9950,7 @@ export struct PlayerPage {
     return resolveOnlinePillPlacement(
       this.shouldShowOnlineWatching(),
       this.isFullscreen || this.isWideSplitLayout(),
-      this.pickedDanmaku !== null || this.shouldShowAutoNextOverlay(),
+      this.pickedDanmaku !== null || this.shouldShowAutoNextOverlay(true),
       this.showOnlinePillInlineInTopBar(),
       this.playerLayout()
     );
@@ -11770,9 +11792,9 @@ export struct PlayerPage {
     if (this.isVideoCollapsedActive() && toastText !== '') { Toast.playerInfo(toastText); }
   }
 
-  private shouldShowAutoNextOverlay(): boolean {
+  private shouldShowAutoNextOverlay(ignoreCollapse: boolean = false): boolean {
     return this.autoNextBanner !== null && !shouldSuppressAutoNextOverlay(
-      this.screenLocked, this.isVideoCollapsedActive(), this.playError,
+      this.screenLocked, ignoreCollapse ? false : this.isVideoCollapsedActive(), this.playError,
       this.isUiPlaying(), this.isBuffering, this.dataSaverHold, this.cellularConfirmHold
     );
   }
@@ -26666,7 +26688,8 @@ export struct PlayerPage {
             topInset: this.playerDualLeftTopMaskSpec().topInset,
             doubleRow: this.playerDualLeftTopMaskSpec().doubleRow,
             immersive: false,
-            edgeOnly: this.playerDualLeftTopMaskSpec().edgeOnly
+            edgeOnly: this.playerDualLeftTopMaskSpec().edgeOnly,
+            suppressHeavyBlur: this.isStageGpuCompositing()
           })
             .zIndex(2)
             .hitTestBehavior(HitTestMode.None)
@@ -26797,7 +26820,8 @@ export struct PlayerPage {
             topInset: this.playerPanelTopMaskSpec().topInset,
             doubleRow: this.playerPanelTopMaskSpec().doubleRow,
             immersive: false,
-            edgeOnly: this.playerPanelTopMaskSpec().edgeOnly
+            edgeOnly: this.playerPanelTopMaskSpec().edgeOnly,
+            suppressHeavyBlur: this.isStageGpuCompositing()
           })
             .zIndex(2)
             .hitTestBehavior(HitTestMode.None)

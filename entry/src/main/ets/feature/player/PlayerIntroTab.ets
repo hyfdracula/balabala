@@ -1801,6 +1801,8 @@ export struct PlayerIntroTabView {
                           .height(66)
                           .borderRadius(this.introSecStyle().chapterCoverRadius)
                           .objectFit(ImageFit.Cover)
+                          .autoResize(true)
+                          .sourceSize({ width: 360, height: 198 })
                           .backgroundColor(this.pal.surface3)
                         Row({ space: 4 }) {
                           Text(Format.duration(entry.vp.fromSec))
@@ -2140,6 +2142,8 @@ export struct PlayerIntroTabView {
                             .width('100%')
                             .height('100%')
                             .objectFit(ImageFit.Cover)
+                            .autoResize(true)
+                            .sourceSize({ width: 360, height: 224 })
                             .backgroundColor(this.pal.surface2)
                         } else {
                           Stack({ alignContent: Alignment.Center }) {

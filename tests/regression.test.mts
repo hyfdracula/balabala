@@ -586,7 +586,9 @@ import {
   DANMAKU_SPRITE_MAX_BUILDS_PER_FRAME,
   DANMAKU_SPRITE_MAX_HEIGHT_VP,
   DANMAKU_SPRITE_MAX_WIDTH_VP,
+  resolveDanmakuDirtyBand,
   resolveDanmakuDisplaySyncFrameRate,
+  resolveDanmakuFrameTimestampNs,
   shouldCacheDanmakuSprite,
   shouldRebuildDanmakuSpritesOnStyleChange
 } from '../entry/src/main/ets/core/danmaku/DanmakuRenderCacheRules.ets';
@@ -1433,7 +1435,17 @@ import { HeroTransition } from '../entry/src/main/ets/common/HeroTransition.ets'
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion, MOTION_CLASSIC, MOTION_VIVID } from '../entry/src/main/ets/common/Motion.ets';
 import {
   darkFloatingGlassTintAlpha,
+  FLOATING_GLASS_INVERT_AUTO,
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FLOATING_GLASS_INVERT_OPTIONS,
+  FLOATING_GLASS_INVERT_SMOOTH,
   floatingGlassInvertAllowed,
+  floatingGlassInvertModeLabel,
+  floatingGlassInvertModeMeta,
+  floatingGlassInvertModeShortLabel,
+  floatingGlassModeInvertAllowed,
+  floatingGlassUsesThinDiffusion,
+  normalizeFloatingGlassInvertMode,
   normalizePlayerGlassTier,
   PLAYER_GLASS_TIER_BALANCED,
   PLAYER_GLASS_TIER_CRYSTAL,
@@ -1445,6 +1457,7 @@ import {
   playerPanelGlassInvertAllowed,
   playerPanelGlassTintAlpha,
   playerPanelGlassUsesStablePolarity,
+  smoothFloatingGlassTintAlpha,
   stableFloatingGlassTintAlpha,
   videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
@@ -3139,7 +3152,9 @@ import {
   resolveVideoCollapseStageHeight,
   resolveVideoCollapseVisuals,
   shouldAutoExpandCollapsedOnCommentScroll,
+  shouldEnableVideoCollapsePanelRenderGroup,
   shouldExpandHalfDockedOnStageTap,
+  shouldPausePlayerProgressUiDuringStageMotion,
   VIDEO_COLLAPSE_COLLAPSED_BAR_INTERACTIVE_PROGRESS,
   VIDEO_COLLAPSE_POST_DRAG_FLING_GUARD_MS,
   VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
@@ -3293,6 +3308,8 @@ import {
   SETTINGS_HEADER_SEARCH_HIDE_SCROLL_Y,
   SETTINGS_HEADER_SEARCH_SHOW_SCROLL_Y,
   resolveInlineSearchScrolledOut,
+  resolveSettingsMainSectionIds,
+  resolveSettingsMainSectionScrollIndex,
   shouldConsumeSettingsPageBackAction,
   shouldShowSettingsHeaderSearchBtn
 } from '../entry/src/main/ets/feature/settings/SettingsSearchRules.ets';
@@ -3777,11 +3794,14 @@ import {
   resolveBloomCoordinatedDelayMs,
   resolveHeroPushHandoffSpec,
   resolveHeroSpringSpec,
+  resolveNavInterceptDidShowHoldMs,
   resolveNavPageChoreography,
+  resolveNavPopSpringSettleMs,
   resolveNavTransitionPriorityHoldMs,
   resolveShellTabChoreography,
   resolveSwiperSpringSpec,
   resolveTransitionSettleWaitCapMs,
+  shouldDeferForegroundResumeHydration,
   shouldEnableHeroContainerRenderGroup,
   shouldEnableTransitionRenderGroup,
   shouldMaskVideoStageDuringHeroFlight,
@@ -3896,23 +3916,41 @@ import {
   shouldShowCommentFoldToggle
 } from '../entry/src/main/ets/core/comment/CommentFoldPolicy.ets';
 import {
+  AVPLAYER_WARM_POOL_MAX_DEFERS,
+  AVPLAYER_WARM_POOL_RETRY_MS,
+  COLD_START_BG_WARM_DELAY_MS,
+  HOME_COLD_START_EXPAND_DELAY_MS,
+  HOME_COLD_START_STEP_ROWS,
+  HOME_NEIGHBOR_PREWARM_DELAY_MS,
   HOME_WINDOW_SYNC_MIN_DELTA_VP,
   PREFS_FLUSH_BUSY_DEFER_MS,
   PREFS_FLUSH_MAX_BUSY_DEFERS,
   TOUCH_PREWARM_CONFIRM_DELAY_MS,
+  markHomeSubVisitedMask,
   resolveCommentThumbSourceSize,
   resolveDynamicMediaSourceSize,
   resolveFeedCoverSourceSize,
+  resolveHomeLayoutColumns,
   resolveHomeWindowOverscanVp,
+  resolveInitialColdStartWindowEnd,
   resolveRichTextRenderMode,
+  resolveTcpWriterYieldBudgetSlices,
   shouldArmTouchPrewarmOnDown,
   shouldAttachRichTextEditMenu,
+  shouldDeferAvPlayerCreateOnPush,
+  shouldDeferAvPlayerWarmPool,
   shouldDeferHomeSnapshotDuringScroll,
   shouldDeferPrefsFlushForBusyUi,
   shouldFlushTouchPrewarmOnUp,
+  shouldMountHomeChannelPane,
+  shouldMountHomeSubCanvas,
   shouldNotifyPlayerIntroScroll,
+  shouldPaceRollingReadAheadForUiBusy,
   shouldRunHomeWindowSyncOnScroll,
-  stepDynamicWindowGradually
+  shouldSyncLoadFeedCardCover,
+  shouldWarmAvPlayerDuringTouchPrewarm,
+  stepDynamicWindowGradually,
+  stepHomeViewportWindow
 } from '../entry/src/main/ets/common/ScrollPerfRules.ets';
 import {
   PLAYER_INTRO_COLLAPSE_CHAPTERS_DEFAULT,
@@ -51025,11 +51063,11 @@ describe('Suite 263: Global Frame-Drop & Scroll/Transition Jank Fixes (#643)', (
       assert.equal(shouldEnableTransitionRenderGroup(liveRoute, false, true), false);
     }
 
-    // Settings bloom pages: PUSH toSurface runs per-card bloom -> no renderGroup; POP fromSurface is static -> renderGroup on
+    // Settings bloom pages: PUSH runs per-card bloom & POP triggers 105-455ms Rosen FBO spike on blur/shadow tree (#806) -> disable renderGroup on both PUSH & POP
     assert.equal(shouldEnableTransitionRenderGroup('settings', true, false), false);
     assert.equal(shouldEnableTransitionRenderGroup('settings_player', true, false), false);
-    assert.equal(shouldEnableTransitionRenderGroup('settings', false, true), true);
-    assert.equal(shouldEnableTransitionRenderGroup('settings_player', false, true), true);
+    assert.equal(shouldEnableTransitionRenderGroup('settings', false, true), false);
+    assert.equal(shouldEnableTransitionRenderGroup('settings_player', false, true), false);
 
     // Blur-heavy dynamic roots ('', 'dynamic_detail', 'article_detail') disable renderGroup per #661 Rosen A/B proof (avoiding 148ms POP spike), while static routes ('up_space') retain renderGroup
     assert.equal(shouldEnableTransitionRenderGroup('', true, true), false);
@@ -51039,11 +51077,11 @@ describe('Suite 263: Global Frame-Drop & Scroll/Transition Jank Fixes (#643)', (
     assert.equal(shouldEnableTransitionRenderGroup('article_detail', true, false), false);
     assert.equal(shouldEnableTransitionRenderGroup('up_space', true, false), true);
 
-    // Dark video stages and blur-heavy detail pages use opaque slide-only transitions (no scale drift/ghosting, #773)
-    for (const slideOnlyRoute of ['player', 'story', 'live', 'dynamic_detail', 'article_detail']) {
+    // Dark video stages, blur-heavy detail pages & settings routes use opaque slide-only transitions (no scale drift/ghosting/NavBar glass scaling, #773/#806)
+    for (const slideOnlyRoute of ['player', 'story', 'live', 'dynamic_detail', 'article_detail', 'settings', 'settings_player']) {
       assert.equal(isSlideOnlyNavRoute(slideOnlyRoute), true, `${slideOnlyRoute} must use slide-only transition`);
     }
-    for (const scaledRoute of ['', 'settings', 'up_space', 'search']) {
+    for (const scaledRoute of ['', 'up_space', 'search']) {
       assert.equal(isSlideOnlyNavRoute(scaledRoute), false, `${scaledRoute} must keep depth scale transition`);
     }
 
@@ -58196,11 +58234,11 @@ describe('Suite 304: Dock Story Unselected Neutral Foreground & Outline Symbol P
     assert.equal(shellPageSrc.includes("shouldAccentDockItemIcon('story', false)"), true);
     assert.equal(shellPageSrc.includes("(this.active || this.itemId === 'story')"), false);
     assert.equal(shellPageSrc.includes(".fontColor([id === 'story'"), false);
-    assert.equal(shellPageSrc.includes('Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)'), true);
+    assert.equal(shellPageSrc.includes('Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode)'), true);
 
     assert.equal(sideRailSrc.includes('shouldAccentDockItemIcon(id, this.isItemActive(id))'), true);
     assert.equal(sideRailSrc.includes("(this.isItemActive(id) || id === 'story')"), false);
-    assert.equal(sideRailSrc.includes('Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)'), true);
+    assert.equal(sideRailSrc.includes('Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode)'), true);
 
     assert.equal(
       topBarSrc.includes('accentTint: shouldAccentDockItemIcon(id, isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),'),
@@ -68359,7 +68397,7 @@ describe('Suite 361: Vertical Story Back/Comment Jank, Video/Live Return Handoff
     assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must keep zero raw timers');
 
     // PageTransitionEngine darkPopSurface spring tail settlement & SafeArea leaveImmersiveBars + leaveStatusBarHidden fast-paths
-    assert.equal(navEngineSrc.includes('const darkPopSettleMs: number = Math.min('), true);
+    assert.equal(navEngineSrc.includes('const popSettleMs: number = resolveNavPopSpringSettleMs(stepSpec);'), true);
     assert.equal(safeAreaSrc.includes("const hadToken: boolean = token !== '' ? SafeArea.immersiveBarTokens.delete(token) : true;"), true);
     assert.equal(safeAreaSrc.includes("const hadToken: boolean = token !== '' ? SafeArea.statusBarHiddenTokens.delete(token) : true;"), true);
 
@@ -68573,9 +68611,9 @@ describe('Suite 362: Silent Prefs Telemetry Engine & Bottom Simple/Full Mode Swi
     assert.equal(def.pureBlackDark, true);
     assert.equal(def.darkCoverDim, true);
     assert.equal(def.dockAutoHide, true);
-    assert.equal(def.playerPanelImmersive, true);
-    assert.equal(def.danmakuComposeImmersive, true);
-    assert.equal(def.upSpaceImmersive, true);
+    assert.equal(def.playerPanelImmersive, false);
+    assert.equal(def.danmakuComposeImmersive, false);
+    assert.equal(def.upSpaceImmersive, false);
     assert.equal(def.searchResultImmersive, true);
   });
 });
@@ -72207,7 +72245,7 @@ describe('Suite 381: Paused Portrait Video Collapse Half-Dock / Free-Stop & Smoo
     assert.equal(playerSrc.includes('shouldExpandHalfDockedOnStageTap('), true);
     assert.equal(playerSrc.includes('this.videoCollapseHost.syncRestingBounds(nextBounds);'), true);
     assert.equal(playerSrc.includes('.height(this.panelTopHandleDisplayHeight())'), true);
-    assert.equal(playerSrc.includes('videoCollapseProgress: (!this.videoCollapseCompositing && !this.videoCollapsed && this.videoCollapseProgress > 0.001)'), true);
+    assert.equal(playerSrc.includes('if (!this.videoCollapseCompositing && !this.videoCollapsed && this.videoCollapseHost.restingDockedProgress > 0.001)'), true);
   });
 });
 
@@ -74376,3 +74414,580 @@ describe('Suite 393: Cross-Issue Synthesis & Sibling Elevation Regression (#761 
     assert.equal(moreSrc.includes('自动与手动起播均保持纯净画面'), true);
   });
 });
+
+describe('Suite 394: Post-v1.8.17 Deep Smoothness & Frame-Drop Elimination (#822)', () => {
+  it('preserves Home viewport hysteresis & 1-row gradual stepping with or without refresh divider and resolves layout columns', () => {
+    assert.equal(resolveHomeLayoutColumns('list'), 1);
+    assert.equal(resolveHomeLayoutColumns('large'), 1);
+    assert.equal(resolveHomeLayoutColumns('grid2'), 2);
+    assert.equal(resolveHomeLayoutColumns('grid3'), 3);
+    assert.deepEqual(resolveFeedCoverSourceSize('grid2', resolveHomeLayoutColumns('grid2'), false, false), { width: 520, height: 320 });
+    assert.deepEqual(resolveFeedCoverSourceSize('grid3', resolveHomeLayoutColumns('grid3'), false, false), { width: 360, height: 240 });
+
+    // With dividerAfterIdx = 20 (post pull-to-refresh under keepOldRcmdOnRefresh + homeRefreshDivider),
+    // scrolling inside the overscan buffer must early-return changed=false (hysteresis intact)
+    const stay = stepHomeViewportWindow({
+      relY: 400,
+      viewportH: 780,
+      rowStep: 200,
+      cols: 2,
+      gridLen: 60,
+      curStart: 0,
+      curEnd: 24,
+      targetStart: 2,
+      targetEnd: 30,
+      dividerAfterIdx: 20,
+      dividerHeightVp: 52,
+      gapY: 10
+    });
+    assert.equal(stay.changed, false);
+    assert.equal(stay.start, 0);
+    assert.equal(stay.end, 24);
+
+    // When visible viewport nears bottom edge of cached window, advance strictly by 1 visual row (2 items in grid2)
+    const stepOne = stepHomeViewportWindow({
+      relY: 1500,
+      viewportH: 780,
+      rowStep: 200,
+      cols: 2,
+      gridLen: 60,
+      curStart: 0,
+      curEnd: 24,
+      targetStart: 10,
+      targetEnd: 36,
+      dividerAfterIdx: 20,
+      dividerHeightVp: 52,
+      gapY: 10
+    });
+    assert.equal(stepOne.changed, true);
+    assert.equal(stepOne.start, 2);
+    assert.equal(stepOne.end, 26);
+
+    // Extreme fast fling jumping past cached window must snap immediately to target to prevent blank gaps
+    const snapFast = stepHomeViewportWindow({
+      relY: 4200,
+      viewportH: 780,
+      rowStep: 200,
+      cols: 2,
+      gridLen: 60,
+      curStart: 0,
+      curEnd: 24,
+      targetStart: 36,
+      targetEnd: 56,
+      dividerAfterIdx: 20,
+      dividerHeightVp: 52,
+      gapY: 10
+    });
+    assert.equal(snapFast.changed, true);
+    assert.equal(snapFast.start, 36);
+    assert.equal(snapFast.end, 56);
+  });
+
+  it('enforces AVPlayer warmPool busy deferral, touch-down no-create guard, non-Hero push deferral & TCP loopback yield rules', () => {
+    assert.ok(AVPLAYER_WARM_POOL_RETRY_MS >= 300 && AVPLAYER_WARM_POOL_MAX_DEFERS >= 4);
+    assert.equal(shouldDeferAvPlayerWarmPool(false, 0), false);
+    assert.equal(shouldDeferAvPlayerWarmPool(true, 0), true);
+    assert.equal(shouldDeferAvPlayerWarmPool(true, AVPLAYER_WARM_POOL_MAX_DEFERS - 1), true);
+    assert.equal(shouldDeferAvPlayerWarmPool(true, AVPLAYER_WARM_POOL_MAX_DEFERS), false);
+
+    assert.equal(shouldWarmAvPlayerDuringTouchPrewarm(true), false, 'speculative TouchDown must not spawn OS_AVPlayerNapi on UI thread');
+    assert.equal(shouldWarmAvPlayerDuringTouchPrewarm(false), true, 'confirmed click may replenish warm AVPlayer pool');
+
+    assert.equal(shouldDeferAvPlayerCreateOnPush(true, false, false), true);
+    assert.equal(shouldDeferAvPlayerCreateOnPush(false, true, false), true, 'non-Hero nav push must also defer AVPlayer creation');
+    assert.equal(shouldDeferAvPlayerCreateOnPush(false, false, false), false);
+    assert.equal(shouldDeferAvPlayerCreateOnPush(false, true, true), false);
+
+    assert.equal(resolveTcpWriterYieldBudgetSlices(true) < resolveTcpWriterYieldBudgetSlices(false), true);
+    assert.equal(resolveTcpWriterYieldBudgetSlices(true), 3);
+    assert.equal(resolveTcpWriterYieldBudgetSlices(false), 8);
+
+    assert.equal(shouldPaceRollingReadAheadForUiBusy(false, 2 * 1024 * 1024, 640 * 1024), false);
+    assert.equal(shouldPaceRollingReadAheadForUiBusy(true, 128 * 1024, 640 * 1024), false, 'never pace read-ahead when buffer is below 1 chunk');
+    assert.equal(shouldPaceRollingReadAheadForUiBusy(true, 640 * 1024, 640 * 1024), true);
+
+    assert.ok(HOME_COLD_START_EXPAND_DELAY_MS >= 32 && HOME_COLD_START_EXPAND_DELAY_MS <= 100);
+    assert.ok(HOME_COLD_START_STEP_ROWS >= 2 && HOME_COLD_START_STEP_ROWS <= 4);
+    assert.ok(HOME_NEIGHBOR_PREWARM_DELAY_MS >= 150 && HOME_NEIGHBOR_PREWARM_DELAY_MS <= 400);
+    assert.ok(COLD_START_BG_WARM_DELAY_MS >= 300 && COLD_START_BG_WARM_DELAY_MS <= 800);
+
+    assert.equal(resolveInitialColdStartWindowEnd('grid2', 2, 822, 195, 24), 8, 'phone grid2 Frame-0 must fill first screen without building all 24 cards');
+    assert.equal(resolveInitialColdStartWindowEnd('grid2', 2, 822, 195, 5), 5, 'must clamp to actual gridLen');
+    assert.equal(resolveInitialColdStartWindowEnd('list', 1, 822, 112, 24), 7);
+    assert.equal(resolveInitialColdStartWindowEnd('large', 1, 822, 290, 24), 3);
+    assert.equal(resolveInitialColdStartWindowEnd('grid3', 3, 822, 165, 30), 15);
+    assert.equal(resolveInitialColdStartWindowEnd('grid2', 4, 900, 195, 40), 16, 'tablet 4-col fills visible rows cleanly');
+
+    assert.equal(shouldMountHomeChannelPane(true, false, false, 0, 0), true, 'active tab mounts immediately on Frame 0');
+    assert.equal(shouldMountHomeChannelPane(false, false, false, 1, 0), false, 'neighbor stays unmounted on Frame 0 before prewarm');
+    assert.equal(shouldMountHomeChannelPane(false, false, true, 1, 0), true, 'direct neighbor prewarms after Frame 0');
+    assert.equal(shouldMountHomeChannelPane(false, false, true, 2, 0), false, 'non-adjacent tabs remain unmounted until approached');
+    assert.equal(shouldMountHomeChannelPane(false, true, false, 4, 0), true, 'previously mounted tab stays alive');
+
+    const mask0 = markHomeSubVisitedMask(0, 0);
+    assert.equal(shouldMountHomeSubCanvas(0, 0, mask0), true);
+    assert.equal(shouldMountHomeSubCanvas(1, 0, mask0), false, 'unvisited sub-channel stays unmounted');
+    assert.equal(shouldMountHomeSubCanvas(3, 3, mask0), true, 'active sub-channel always mounts');
+    const mask03 = markHomeSubVisitedMask(mask0, 3);
+    assert.equal(shouldMountHomeSubCanvas(3, 0, mask03), true, 'visited sub-channel stays alive');
+    assert.equal(shouldMountHomeSubCanvas(7, 0, mask03), false);
+
+    assert.equal(shouldSyncLoadFeedCardCover(), false, 'feed covers must not synchronously decode on main thread');
+  });
+
+  it('wires #822 smoothness fixes across Index, EntryAbility, ShellPage, HomeTabPage, PrefsStore, SafeArea, HomeRcmdCache, Player, Proxy, Dynamic, Home & Comment with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const touchedFiles = [
+      'entry/src/main/ets/common/ScrollPerfRules.ets',
+      'entry/src/main/ets/common/SafeArea.ets',
+      'entry/src/main/ets/common/Mat.ets',
+      'entry/src/main/ets/common/CommentPicHelper.ets',
+      'entry/src/main/ets/common/CoverViewCountPolicy.ets',
+      'entry/src/main/ets/core/storage/HomeRcmdCache.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/player/AvPlayerController.ets',
+      'entry/src/main/ets/core/player/PlayPreloadCache.ets',
+      'entry/src/main/ets/core/player/DashMpdBuilder.ets',
+      'entry/src/main/ets/entryability/EntryAbility.ets',
+      'entry/src/main/ets/feature/shell/ShellPage.ets',
+      'entry/src/main/ets/feature/home/HomeTabPage.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/home/MorphVideoCard.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicCardView.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets',
+      'entry/src/main/ets/feature/player/PlayerIntroTab.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/pages/Index.ets'
+    ];
+    for (const rel of touchedFiles) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    assert.equal(indexSrc.includes('PageTransitionEngine.isTransitionInFlight()'), true);
+    assert.equal(indexSrc.includes('SafeArea.setPersistBusyChecker(uiBusyChecker)'), true);
+    assert.equal(indexSrc.includes('AvPlayerController.setWarmPoolBusyChecker(uiBusyChecker)'), true);
+    assert.equal(indexSrc.includes('LocalMpdServer.setUiBusyChecker(uiBusyChecker)'), true);
+
+    const abilitySrc = read('entry/src/main/ets/entryability/EntryAbility.ets');
+    assert.equal(abilitySrc.includes('COLD_START_BG_WARM_DELAY_MS'), true);
+    assert.equal(abilitySrc.includes('this.clearColdWarmTimer();'), true);
+
+    const shellSrc = read('entry/src/main/ets/feature/shell/ShellPage.ets');
+    assert.equal(shellSrc.includes('if (this.visitedMine || this.tabIdx === 2)'), true, 'MineTabPage must be lazy-mounted on cold start');
+    assert.equal(shellSrc.includes('if (this.visitedHome || this.tabIdx === 0)'), true, 'HomeTabPage must support lazy mount when defaultStartTab != 0');
+
+    const homeTabSrc = read('entry/src/main/ets/feature/home/HomeTabPage.ets');
+    assert.equal(homeTabSrc.includes('HOME_NEIGHBOR_PREWARM_DELAY_MS'), true);
+    assert.equal(homeTabSrc.includes('shouldMountHomeChannelPane('), true);
+
+    const homeCacheSrc = read('entry/src/main/ets/core/storage/HomeRcmdCache.ets');
+    assert.equal(homeCacheSrc.includes('externalScrollCooldownActive'), true);
+
+    const safeAreaSrc = read('entry/src/main/ets/common/SafeArea.ets');
+    assert.equal(safeAreaSrc.includes('shouldDeferPrefsFlushForBusyUi(SafeArea.isUiBusyForInsetPersist()'), true);
+
+    const avSrc = read('entry/src/main/ets/core/player/AvPlayerController.ets');
+    assert.equal(avSrc.includes('shouldDeferAvPlayerWarmPool(AvPlayerController.isUiBusyForWarmPool()'), true);
+
+    const preloadSrc = read('entry/src/main/ets/core/player/PlayPreloadCache.ets');
+    assert.equal(preloadSrc.includes('shouldWarmAvPlayerDuringTouchPrewarm(true)'), true);
+    assert.equal(preloadSrc.includes('shouldWarmAvPlayerDuringTouchPrewarm(fromTouch)'), true);
+
+    const proxySrc = read('entry/src/main/ets/core/player/DashMpdBuilder.ets');
+    assert.equal(proxySrc.includes('resolveTcpWriterYieldBudgetSlices(LocalMpdServer.isUiBusy())'), true);
+    assert.equal(proxySrc.includes('shouldPaceRollingReadAheadForUiBusy(true, readyAheadBytes, plan.chunkBytes)'), true);
+
+    const homeCanvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    assert.equal(homeCanvasSrc.includes('stepHomeViewportWindow({'), true);
+    assert.equal(homeCanvasSrc.includes('resolveInitialColdStartWindowEnd('), true);
+    assert.equal(homeCanvasSrc.includes('shouldMountHomeSubCanvas(idx, this.activeSubIdx, this.mountedSubMask)'), true);
+    assert.equal(homeCanvasSrc.includes('if (this.paneMounted || this.isActive)'), true);
+
+    const morphSrc = read('entry/src/main/ets/feature/home/MorphVideoCard.ets');
+    assert.equal(morphSrc.includes('resolveHomeLayoutColumns(this.layoutMode)'), true);
+    assert.equal(morphSrc.includes('shouldSyncLoadFeedCardCover()'), true);
+
+    const dynCardSrc = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
+    const dynImgs = (dynCardSrc.match(/^\s*Image\(/gm) || []).length;
+    const dynSrcSizes = (dynCardSrc.match(/\.sourceSize\(resolveDynamicMediaSourceSize\(/g) || []).length;
+    assert.ok(dynImgs >= 20 && dynSrcSizes === dynImgs, 'every media Image in DynamicCardView must declare sourceSize');
+
+    const cmtPicSrc = read('entry/src/main/ets/common/CommentPicHelper.ets');
+    assert.equal(cmtPicSrc.includes('.sourceSize(resolveCommentThumbSourceSize(this.thumbSize))'), true);
+
+    const coverBadgeSrc = read('entry/src/main/ets/common/CoverViewCountPolicy.ets');
+    assert.equal(coverBadgeSrc.includes('@Reusable\n@Component\nexport struct CoverViewCountBadge') || coverBadgeSrc.includes('@Reusable\r\n@Component\r\nexport struct CoverViewCountBadge'), true);
+
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    assert.equal(playerSrc.includes('shouldDeferAvPlayerCreateOnPush(this.heroActive, this.navPushTransitionActive, adoptedOk)'), true);
+  });
+});
+
+describe('Suite 395: Settings Exit -> MineTabPage POP Smoothness, Lazy Virtualization & ListenTabPage List Virtualization (#806)', () => {
+  it('enforces opaque slide-only POP, zero renderGroup FBO spike, crisp spring tail settle & didShow priority bridge (#806)', () => {
+    for (const settingsRoute of ['settings', 'settings_appearance', 'settings_player', 'settings_mine_display', 'settings_simple_mode']) {
+      assert.equal(shouldEnableTransitionRenderGroup(settingsRoute, true, false), false);
+      assert.equal(shouldEnableTransitionRenderGroup(settingsRoute, false, true), false);
+      assert.equal(isSlideOnlyNavRoute(settingsRoute), true);
+    }
+    assert.equal(isSlideOnlyNavRoute(''), false);
+    assert.equal(shouldEnableTransitionRenderGroup('up_space', true, false), true);
+
+    const balancedPop = resolveNavPageChoreography(PAGE_SPEED_BALANCED, PAGE_MOTION_VIVID, false).pop;
+    const fastPop = resolveNavPageChoreography(PAGE_SPEED_FAST, PAGE_MOTION_VIVID, false).pop;
+    const elegantPop = resolveNavPageChoreography(PAGE_SPEED_ELEGANT, PAGE_MOTION_VIVID, false).pop;
+    const balSettle = resolveNavPopSpringSettleMs(balancedPop);
+    const fastSettle = resolveNavPopSpringSettleMs(fastPop);
+    const elegSettle = resolveNavPopSpringSettleMs(elegantPop);
+    assert.ok(balSettle >= balancedPop.nominalMs + 48 && balSettle < balancedPop.fallbackMs);
+    assert.ok(fastSettle < balSettle && balSettle < elegSettle);
+    assert.ok(elegSettle <= elegantPop.fallbackMs);
+
+    assert.equal(resolveNavInterceptDidShowHoldMs(true), 180);
+    assert.equal(resolveNavInterceptDidShowHoldMs(false), 0);
+
+    assert.equal(shouldDeferForegroundResumeHydration(true, false), true);
+    assert.equal(shouldDeferForegroundResumeHydration(false, true), true);
+    assert.equal(shouldDeferForegroundResumeHydration(true, true), true);
+    assert.equal(shouldDeferForegroundResumeHydration(false, false), false);
+  });
+
+  it('resolves SettingsPage lazy main section list and scroll indices in full & simple modes (#806)', () => {
+    const full = resolveSettingsMainSectionIds(false, []);
+    assert.deepEqual(full, [
+      'sec_top', 'sec_appear', 'sec_play', 'sec_home',
+      'sec_ai', 'sec_filter', 'sec_general', 'sec_about', 'sec_footer'
+    ]);
+    assert.equal(resolveSettingsMainSectionScrollIndex(full, 'top'), 0);
+    assert.equal(resolveSettingsMainSectionScrollIndex(full, 'ai_group'), 4);
+    assert.equal(resolveSettingsMainSectionScrollIndex(full, 'general_group'), 6);
+    assert.equal(resolveSettingsMainSectionScrollIndex(full, 'bottom'), 8);
+    assert.equal(resolveSettingsMainSectionScrollIndex(full, 'none'), -1);
+
+    const simple = resolveSettingsMainSectionIds(true, ['appearance', 'play_settings', 'clear_cache']);
+    assert.deepEqual(simple, ['sec_top', 'sec_appear', 'sec_play', 'sec_general', 'sec_footer']);
+    assert.equal(resolveSettingsMainSectionScrollIndex(simple, 'ai_group'), -1);
+    assert.equal(resolveSettingsMainSectionScrollIndex(simple, 'general_group'), 3);
+    assert.equal(resolveSettingsMainSectionScrollIndex(simple, 'bottom'), 4);
+  });
+
+  it('guards #806 wiring across PageTransitionEngine, Index, MineTabPage, SettingsPage, Widgets, MotionWidgets & ListenTabPage with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const engineSrc = read('entry/src/main/ets/common/PageTransitionEngine.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const mineSrc = read('entry/src/main/ets/feature/mine/MineTabPage.ets');
+    const mineCardSrc = read('entry/src/main/ets/feature/mine/MineHistoryCard.ets');
+    const mineShortcutSrc = read('entry/src/main/ets/feature/mine/MineShortcutComponents.ets');
+    const settingsSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
+    const widgetsSrc = read('entry/src/main/ets/feature/settings/SettingsWidgets.ets');
+    const motionWidgetsSrc = read('entry/src/main/ets/common/MotionWidgets.ets');
+    const listenSrc = read('entry/src/main/ets/feature/listen/ListenTabPage.ets');
+
+    // PageTransitionEngine & Index didShow priority bridge + unified spring POP tail settlement
+    assert.equal(engineSrc.includes("Motion.endTransitionPriority('nav_intercept');"), true);
+    assert.equal((engineSrc.match(/resolveNavPopSpringSettleMs\(stepSpec\)/g) || []).length >= 2, true);
+    assert.equal(indexSrc.includes('resolveNavInterceptDidShowHoldMs(isAnimated)'), true);
+
+    // MineTabPage deferred POP hydration, zero unused @State historyItems, list-change guard & lighter shadow
+    assert.equal(mineSrc.includes('shouldDeferForegroundResumeHydration('), true);
+    assert.equal(mineSrc.includes('@State private historyItems'), false);
+    assert.equal(mineSrc.includes('let listChanged: boolean = nextEntries.length !== this.historyEntries.length;'), true);
+    assert.equal(mineSrc.includes('Mat.cardShadow('), false);
+    assert.equal(mineShortcutSrc.includes('Mat.cardShadow('), false);
+    assert.equal(mineCardSrc.includes('updateFrom(next: VideoCardItem): boolean'), true);
+
+    // SettingsPage List + LazyForEach section virtualization, zero SettingsDivider() instances & preserved QuietStart update row
+    assert.equal(settingsSrc.includes('LazyForEach(this.sectionSource,'), true);
+    assert.equal(settingsSrc.includes('.cachedCount(1)'), true);
+    assert.equal(settingsSrc.includes('SettingsDivider()'), false);
+    assert.equal(settingsSrc.includes('this.rowDivider()'), true);
+    assert.equal(settingsSrc.includes(".id('settings_check_update_row')"), true);
+    assert.equal(settingsSrc.includes('this.wave.cancelEnter();'), true);
+
+    // Dead @StorageLink cleanup in SettingsWidgets & MotionWidgets
+    for (const structName of ['SettingsLinkRow', 'SettingsToggleRow', 'SettingsSplitToggleRow', 'SettingsReorderToggleRow']) {
+      const idx = widgetsSrc.indexOf('export struct ' + structName);
+      assert.ok(idx >= 0);
+      const block = widgetsSrc.slice(idx, idx + 850);
+      assert.equal(block.includes("@StorageLink('themeDark')"), false, structName + ' must not keep dead themeDark StorageLink');
+      assert.equal(block.includes("@StorageLink('accentRev')"), false, structName + ' must not keep dead accentRev StorageLink');
+    }
+    assert.equal(motionWidgetsSrc.includes("@StorageLink('themeDark')"), false);
+    assert.equal(motionWidgetsSrc.includes("@StorageLink('accentRev')"), false);
+
+    // ListenTabPage music feed List + LazyForEach virtualization (eliminates 97-item eager Grid THREAD_BLOCK_3S)
+    assert.equal(listenSrc.includes('LazyForEach(this.musicSource,'), true);
+    assert.equal(listenSrc.includes(".id('listen_music_list')"), true);
+    assert.equal(listenSrc.includes('.cachedCount(4)'), true);
+    assert.equal(listenSrc.includes('this.musicSource.sync('), true);
+    assert.equal(listenSrc.includes('ForEach(this.musicItems,'), false);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of [
+      'entry/src/main/ets/common/PageTransitionPolicy.ets',
+      'entry/src/main/ets/common/PageTransitionEngine.ets',
+      'entry/src/main/ets/common/MotionWidgets.ets',
+      'entry/src/main/ets/pages/Index.ets',
+      'entry/src/main/ets/feature/mine/MineTabPage.ets',
+      'entry/src/main/ets/feature/mine/MineHistoryCard.ets',
+      'entry/src/main/ets/feature/mine/MineShortcutComponents.ets',
+      'entry/src/main/ets/feature/settings/SettingsSearchRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsWidgets.ets',
+      'entry/src/main/ets/feature/listen/ListenTabPage.ets'
+    ]) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+describe('Suite 396: Smooth Floating Glass Anti-Jump Mode & Dual-Mode Top/Bottom Bar Immersion (#780)', () => {
+  it('defaults to smooth anti-jump mode and normalizes options, labels, and metadata safely', () => {
+    assert.equal(FLOATING_GLASS_INVERT_DEFAULT, FLOATING_GLASS_INVERT_SMOOTH);
+    assert.equal(defaultAppSettings().floatingGlassInvertMode, FLOATING_GLASS_INVERT_SMOOTH);
+    assert.equal(normalizeFloatingGlassInvertMode(undefined), FLOATING_GLASS_INVERT_SMOOTH);
+    assert.equal(normalizeFloatingGlassInvertMode(''), FLOATING_GLASS_INVERT_SMOOTH);
+    assert.equal(normalizeFloatingGlassInvertMode('unknown'), FLOATING_GLASS_INVERT_SMOOTH);
+    assert.equal(normalizeFloatingGlassInvertMode('smooth'), FLOATING_GLASS_INVERT_SMOOTH);
+    assert.equal(normalizeFloatingGlassInvertMode('auto_invert'), FLOATING_GLASS_INVERT_AUTO);
+    assert.equal(normalizeFloatingGlassInvertMode(' AUTO_INVERT '), FLOATING_GLASS_INVERT_AUTO);
+
+    assert.equal(FLOATING_GLASS_INVERT_OPTIONS.length, 2);
+    assert.equal(FLOATING_GLASS_INVERT_OPTIONS[0].id, FLOATING_GLASS_INVERT_SMOOTH);
+    assert.equal(FLOATING_GLASS_INVERT_OPTIONS[1].id, FLOATING_GLASS_INVERT_AUTO);
+    assert.equal(floatingGlassInvertModeLabel('smooth'), '柔顺防跳变');
+    assert.equal(floatingGlassInvertModeShortLabel('smooth'), '柔顺防跳变');
+    assert.equal(floatingGlassInvertModeLabel('auto_invert'), '原生自动反色');
+    assert.equal(floatingGlassInvertModeShortLabel('auto_invert'), '原生反色');
+    assert.equal(floatingGlassInvertModeMeta('invalid').id, FLOATING_GLASS_INVERT_SMOOTH);
+  });
+
+  it('disables binary RenderService colorInvert in smooth mode while keeping 100% legacy auto_invert parity', () => {
+    for (const dark of [false, true]) {
+      for (const lowCompute of [false, true]) {
+        for (const s of [0, 30, 59, 60, 80, 90, 100]) {
+          assert.equal(
+            floatingGlassModeInvertAllowed(dark, s, lowCompute, FLOATING_GLASS_INVERT_SMOOTH),
+            false,
+            `smooth mode must never trigger binary colorInvert (dark=${dark}, s=${s}, lowCompute=${lowCompute})`
+          );
+          assert.equal(
+            floatingGlassModeInvertAllowed(dark, s, lowCompute, FLOATING_GLASS_INVERT_AUTO),
+            floatingGlassInvertAllowed(dark, s, lowCompute),
+            `auto_invert mode must match legacy floatingGlassInvertAllowed (dark=${dark}, s=${s}, lowCompute=${lowCompute})`
+          );
+        }
+      }
+    }
+    // Sanity check: light mode auto_invert still enables invert at >= 60% when compute allows
+    assert.equal(floatingGlassModeInvertAllowed(false, 80, false, FLOATING_GLASS_INVERT_AUTO), true);
+    assert.equal(floatingGlassModeInvertAllowed(false, 59, false, FLOATING_GLASS_INVERT_AUTO), false);
+    assert.equal(floatingGlassModeInvertAllowed(true, 80, false, FLOATING_GLASS_INVERT_AUTO), false);
+  });
+
+  it('provides continuous light-mode frosted veil alpha with seamless 60% join and THIN diffusion in smooth mode', () => {
+    // Seamless boundary join at s = 60% (below-60 branch approaches 0x64)
+    assert.equal(smoothFloatingGlassTintAlpha(false, 60, false), 0x64);
+    assert.equal(smoothFloatingGlassTintAlpha(false, 80, false), 0x52);
+    assert.equal(smoothFloatingGlassTintAlpha(false, 100, false), 0x40);
+
+    // Strictly monotonic thinning as strength increases from 60 -> 100
+    let prev = 256;
+    for (const s of [60, 70, 80, 90, 100]) {
+      const a = smoothFloatingGlassTintAlpha(false, s, false);
+      assert.ok(a < prev, `light tint alpha must monotonically thin at s=${s} (got ${a}, prev ${prev})`);
+      prev = a;
+    }
+
+    // Soft quality boosts veil slightly and stays capped <= 0x78
+    assert.equal(smoothFloatingGlassTintAlpha(false, 60, true), 0x70);
+    assert.equal(smoothFloatingGlassTintAlpha(false, 80, true), 0x5E);
+    assert.equal(smoothFloatingGlassTintAlpha(false, 100, true), 0x4C);
+    assert.ok(smoothFloatingGlassTintAlpha(false, 60, true) <= 0x78);
+
+    // Dark mode delegates cleanly to darkFloatingGlassTintAlpha
+    for (const isSoft of [false, true]) {
+      for (const s of [60, 80, 100]) {
+        assert.equal(
+          smoothFloatingGlassTintAlpha(true, s, isSoft),
+          darkFloatingGlassTintAlpha(s, isSoft)
+        );
+      }
+    }
+
+    // Diffusion style selection: smooth uses THIN in [75..89], ULTRA_THIN at >=90; auto_invert keeps legacy isSoft && s < 90
+    assert.equal(floatingGlassUsesThinDiffusion(false, 80, FLOATING_GLASS_INVERT_SMOOTH), true);
+    assert.equal(floatingGlassUsesThinDiffusion(false, 89, FLOATING_GLASS_INVERT_SMOOTH), true);
+    assert.equal(floatingGlassUsesThinDiffusion(false, 90, FLOATING_GLASS_INVERT_SMOOTH), false);
+    assert.equal(floatingGlassUsesThinDiffusion(false, 100, FLOATING_GLASS_INVERT_SMOOTH), false);
+    assert.equal(floatingGlassUsesThinDiffusion(false, 80, FLOATING_GLASS_INVERT_AUTO), false);
+    assert.equal(floatingGlassUsesThinDiffusion(true, 80, FLOATING_GLASS_INVERT_AUTO), true);
+    assert.equal(floatingGlassUsesThinDiffusion(true, 90, FLOATING_GLASS_INVERT_AUTO), false);
+  });
+
+  it('isolates floatingGlassInvertMode to appearance domain, telemetry, reset, and SettingsRegistry search', () => {
+    const a = defaultAppSettings();
+    const b = defaultAppSettings();
+    b.floatingGlassInvertMode = FLOATING_GLASS_INVERT_AUTO;
+    const ch = computeChangedPrefsDomains(a, b);
+    assert.equal(ch.appearance, true);
+    assert.equal(ch.playback, false);
+    assert.equal(ch.danmaku, false);
+    assert.equal(ch.filter, false);
+    assert.equal(ch.general, false);
+    assert.equal(ch.upRemarks, false);
+
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('floatingGlassInvertMode'), true);
+    const resetSummary = summarizeResetImpact(b, a);
+    assert.equal(resetSummary.appearanceModified, 1);
+    assert.equal(buildResetAppSettings(b, a).floatingGlassInvertMode, FLOATING_GLASS_INVERT_SMOOTH);
+
+    const entry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_floating_glass_invert');
+    assert.ok(entry !== undefined, 'sr_floating_glass_invert must exist in SettingsRegistry');
+    assert.equal(entry!.route, 'settings_advanced_visual');
+    assert.equal(entry!.anchorId, 'floating_glass_invert');
+    for (const q of ['黑白 跳变', '柔顺防跳变', '原生自动反色', '不顺滑', '顶栏 底栏 反色']) {
+      assert.ok(matchSettingsSearchRank(entry!, q, false, true) > 0, `sr_floating_glass_invert must match "${q}"`);
+    }
+  });
+
+  it('locks down full-repo closed-loop wiring and zero literal Emoji across all #780 files', () => {
+    const relPaths: string[] = [
+      'entry/src/main/ets/common/GlassPolicy.ets',
+      'entry/src/main/ets/common/Mat.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/common/ThemeAppearance.ets',
+      'entry/src/main/ets/common/DiagLog.ets',
+      'entry/src/main/ets/common/Chrome.ets',
+      'entry/src/main/ets/common/SlidingSegment.ets',
+      'entry/src/main/ets/common/GlassToastHost.ets',
+      'entry/src/main/ets/common/DafeiyuCommentBanner.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/shell/ShellPage.ets',
+      'entry/src/main/ets/feature/shell/ShellSideNavRail.ets',
+      'entry/src/main/ets/feature/listen/AudioMiniBar.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsWidgets.ets',
+      'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets'
+    ];
+    const byName = new Map<string, string>();
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of relPaths) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      byName.set(path.basename(rel), src);
+    }
+
+    // Policy & Mat engine
+    assert.equal(byName.get('Mat.ets')!.includes('cachedFloatingInvertMode'), true);
+    assert.equal(byName.get('Mat.ets')!.includes('resolveFloatingGlassInvertMode'), true);
+    assert.equal(byName.get('Mat.ets')!.includes('floatingGlassModeInvertAllowed('), true);
+    assert.equal(byName.get('Mat.ets')!.includes('smoothFloatingGlassTintAlpha('), true);
+    assert.equal(byName.get('Mat.ets')!.includes('floatingGlassUsesThinDiffusion('), true);
+    // Keep PlayerPanel isolation (#461) intact
+    assert.equal(byName.get('Mat.ets')!.includes('playerPanelGlassInvertAllowed('), true);
+
+    // Closed-loop persistence & snapshot
+    assert.equal(byName.get('StorageKeys.ets')!.includes("FLOATING_GLASS_INVERT_MODE: string = 'floatingGlassInvertMode'"), true);
+    assert.equal(byName.get('ThemeAppearance.ets')!.includes('floatingGlassInvertMode: FloatingGlassInvertMode'), true);
+    assert.equal(byName.get('PrefsStore.ets')!.includes('out.floatingGlassInvertMode = normalizeFloatingGlassInvertMode('), true);
+    assert.equal(byName.get('PrefsStore.ets')!.includes('AppStorage.setOrCreate(StorageKeys.FLOATING_GLASS_INVERT_MODE, resolvedFloatingGlassInvertMode)'), true);
+    assert.equal(byName.get('PrefsBackupHelper.ets')!.includes("'floatingGlassInvertMode'"), true);
+    assert.equal(byName.get('DiagLog.ets')!.includes("'/fgi=' + s.floatingGlassInvertMode"), true);
+
+    // Reactive chrome consumers
+    for (const name of ['ShellPage.ets', 'ShellSideNavRail.ets', 'Chrome.ets', 'SlidingSegment.ets', 'AudioMiniBar.ets', 'GlassToastHost.ets', 'DafeiyuCommentBanner.ets', 'DynamicTabPage.ets', 'SettingsWidgets.ets']) {
+      assert.equal(
+        byName.get(name)!.includes('@StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE)'),
+        true,
+        name + ' must reactively subscribe to FLOATING_GLASS_INVERT_MODE'
+      );
+    }
+    // SlidingSegment keeps playerPanel stableGlass isolated from floatingGlassInvertMode
+    assert.equal(
+      byName.get('SlidingSegment.ets')!.includes('this.stableGlass ? undefined : this.floatingGlassInvertMode'),
+      true
+    );
+
+    // Settings UI & IDs
+    const avSrc = byName.get('SettingsAdvancedVisualPage.ets')!;
+    assert.equal(avSrc.includes(".id('settings_av_floating_glass_invert_row')"), true);
+    assert.equal(avSrc.includes("this.activeSheet === 'floatingGlassInvert'"), true);
+    assert.equal(avSrc.includes(".id('floating_glass_invert_opt_' + opt.id)"), true);
+    assert.equal(avSrc.includes(".id('floating_glass_invert_reset_btn')"), true);
+    assert.equal(avSrc.includes("this.recordAnchor('floating_glass_invert', n)"), true);
+  });
+});
+
+// ============================================================================
+// Suite 397: Player Video Collapse Reactivity Decoupling (#825), Danmaku Dirty-Band Clear & 120Hz Glass Defaults
+// ============================================================================
+describe('Suite 397: Player Video Collapse Reactivity Decoupling (#825), Danmaku Dirty-Band Clear & 120Hz Glass Defaults', () => {
+  it('disables scrollable Swiper renderGroup FBO thrashing, pauses UI progress during stage motion, and tracks discrete resting collapse progress (#825)', () => {
+    assert.equal(shouldEnableVideoCollapsePanelRenderGroup(), false);
+    assert.equal(shouldPausePlayerProgressUiDuringStageMotion(true, false), true);
+    assert.equal(shouldPausePlayerProgressUiDuringStageMotion(false, true), true);
+    assert.equal(shouldPausePlayerProgressUiDuringStageMotion(false, false), false);
+
+    const host = new VideoCollapseHostState();
+    assert.equal(host.restingDockedProgress, 0);
+    assert.equal(host.resolveToggleExpandedDisplay(false), false);
+    assert.equal(host.resolveToggleExpandedDisplay(true), true);
+
+    host.syncRestingProgress(false, 0.62);
+    assert.equal(host.restingDockedProgress, 0.62);
+    assert.equal(host.resolveToggleExpandedDisplay(false), true);
+
+    host.markSettleStart(1000, 220, 0.62, 0.0);
+    assert.equal(host.resolveToggleExpandedDisplay(false), false);
+    host.clearSettleTracking();
+    host.syncRestingProgress(false, 0);
+    assert.equal(host.restingDockedProgress, 0);
+    assert.equal(host.resolveToggleExpandedDisplay(false), false);
+
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const layoutVpIdx = playerSrc.indexOf('private layoutVp(): PlayerViewport {');
+    const restingIdx = playerSrc.indexOf('private layoutVpWithRestingCollapse(): PlayerViewport {');
+    assert.ok(layoutVpIdx > 0 && restingIdx > layoutVpIdx);
+    const layoutVpBody = playerSrc.slice(layoutVpIdx, restingIdx);
+    assert.equal(layoutVpBody.includes('this.videoCollapse'), false, 'layoutVp() must have zero dependency on this.videoCollapse*');
+    assert.equal(playerSrc.includes('if (!this.isFullscreen) {'), true);
+    assert.equal(playerSrc.includes('videoCollapsed: forSwipeGesture ? this.isVideoCollapsedActive() : false,'), true);
+    assert.equal((playerSrc.match(/suppressHeavyBlur: this\.isStageGpuCompositing\(\)/g) || []).length, 3);
+  });
+
+  it('computes tight Danmaku vertical dirty-band union and prefers DisplaySync targetTimestamp', () => {
+    assert.equal(resolveDanmakuFrameTimestampNs(100, 108, 92), 108);
+    assert.equal(resolveDanmakuFrameTimestampNs(100, undefined, 92), 100);
+    assert.equal(resolveDanmakuFrameTimestampNs(100, 80, 92), 100);
+
+    const bandTop = resolveDanmakuDirtyBand(1080, 24, 240, 20, 236);
+    assert.deepEqual(bandTop, { y: 16, h: 228 });
+    assert.ok(bandTop.h < 1080 * 0.25);
+
+    const bandIdle = resolveDanmakuDirtyBand(1080, 0, 0, 18, 180);
+    assert.deepEqual(bandIdle, { y: 14, h: 170 });
+
+    const dmSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'), 'utf8');
+    assert.equal(dmSrc.includes('resolveDanmakuDirtyBand('), true);
+    assert.equal(dmSrc.includes('resolveDanmakuFrameTimestampNs('), true);
+  });
+
+  it('enforces 120Hz smoothness-first glass defaults (hdsOn + smooth floating glass + opt-in local power glass)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.hdsOn, true);
+    assert.equal(def.floatingGlassInvertMode, FLOATING_GLASS_INVERT_SMOOTH);
+    assert.equal(def.playerPanelImmersive, false);
+    assert.equal(def.upSpaceImmersive, false);
+    assert.equal(def.danmakuComposeImmersive, false);
+    assert.equal(def.playerControlsImmersive, false);
+  });
+});
+

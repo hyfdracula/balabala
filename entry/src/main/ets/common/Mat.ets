@@ -3,12 +3,24 @@ import { hdsMaterial } from '@kit.UIDesignKit';
 import { BREAKPOINT_SM_END } from './Adaptive';
 import {
   darkFloatingGlassTintAlpha,
+  FLOATING_GLASS_INVERT_AUTO,
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FLOATING_GLASS_INVERT_OPTIONS,
+  FLOATING_GLASS_INVERT_SMOOTH,
+  FloatingGlassInvertMode,
+  FloatingGlassInvertModeMeta,
   floatingGlassInvertAllowed,
+  floatingGlassInvertModeLabel,
+  floatingGlassInvertModeMeta,
+  floatingGlassInvertModeShortLabel,
+  floatingGlassModeInvertAllowed,
+  floatingGlassUsesThinDiffusion,
   GLASS_INVERT_THRESHOLD,
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
   immersiveMaterialLightEffectAllowed,
+  normalizeFloatingGlassInvertMode,
   normalizePlayerGlassTier,
   PLAYER_GLASS_TIER_BALANCED,
   PLAYER_GLASS_TIER_CRYSTAL,
@@ -24,6 +36,7 @@ import {
   playerPanelGlassTintAlpha,
   playerPanelGlassUsesStablePolarity,
   resolveImmersiveLightEffectColor,
+  smoothFloatingGlassTintAlpha,
   stableFloatingGlassTintAlpha,
   videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
@@ -93,12 +106,24 @@ export {
 
 export {
   darkFloatingGlassTintAlpha,
+  FLOATING_GLASS_INVERT_AUTO,
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FLOATING_GLASS_INVERT_OPTIONS,
+  FLOATING_GLASS_INVERT_SMOOTH,
+  FloatingGlassInvertMode,
+  FloatingGlassInvertModeMeta,
   floatingGlassInvertAllowed,
+  floatingGlassInvertModeLabel,
+  floatingGlassInvertModeMeta,
+  floatingGlassInvertModeShortLabel,
+  floatingGlassModeInvertAllowed,
+  floatingGlassUsesThinDiffusion,
   GLASS_INVERT_THRESHOLD,
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
   immersiveMaterialLightEffectAllowed,
+  normalizeFloatingGlassInvertMode,
   normalizePlayerGlassTier,
   PLAYER_GLASS_TIER_BALANCED,
   PLAYER_GLASS_TIER_CRYSTAL,
@@ -114,6 +139,7 @@ export {
   playerPanelGlassTintAlpha,
   playerPanelGlassUsesStablePolarity,
   resolveImmersiveLightEffectColor,
+  smoothFloatingGlassTintAlpha,
   stableFloatingGlassTintAlpha,
   videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
@@ -334,6 +360,7 @@ export class Mat {
   private static cachedDark: boolean = false;
   private static cachedGlassStrength: number = -1;
   private static cachedPlayerGlassTier: string = '';
+  private static cachedFloatingInvertMode: string = '';
 
   private static hwImmersive: boolean | undefined = undefined;
   private static hwMaterial: boolean | undefined = undefined;
@@ -356,6 +383,7 @@ export class Mat {
     Mat.cachedQuality = '';
     Mat.cachedGlassStrength = -1;
     Mat.cachedPlayerGlassTier = '';
+    Mat.cachedFloatingInvertMode = '';
   }
 
   private static hexAlpha(alpha: number): string {
@@ -384,6 +412,14 @@ export class Mat {
     return normalizePlayerGlassTier(stored);
   }
 
+  static resolveFloatingGlassInvertMode(mode?: string): FloatingGlassInvertMode {
+    if (mode !== undefined && mode !== '') {
+      return normalizeFloatingGlassInvertMode(mode);
+    }
+    const stored: string | undefined = AppStorage.get<string>(StorageKeys.FLOATING_GLASS_INVERT_MODE);
+    return normalizeFloatingGlassInvertMode(stored);
+  }
+
   private static resolveQuality(quality: string = ''): string {
     return quality !== '' ? quality : (AppStorage.get<string>('materialQuality') ?? 'exquisite');
   }
@@ -392,16 +428,19 @@ export class Mat {
     dark: boolean = Tokens.isDark,
     quality: string = '',
     strength?: number,
-    playerTier?: string
+    playerTier?: string,
+    floatingInvertMode?: string
   ): string {
     const q: string = Mat.resolveQuality(quality);
     const s: number = Mat.resolveGlassStrength(strength);
     const pt: PlayerGlassTier = Mat.resolvePlayerGlassTier(playerTier);
+    const fm: FloatingGlassInvertMode = Mat.resolveFloatingGlassInvertMode(floatingInvertMode);
     if (
       q !== Mat.cachedQuality ||
       dark !== Mat.cachedDark ||
       s !== Mat.cachedGlassStrength ||
-      pt !== Mat.cachedPlayerGlassTier
+      pt !== Mat.cachedPlayerGlassTier ||
+      fm !== Mat.cachedFloatingInvertMode
     ) {
       Mat.barCache = undefined;
       Mat.capsuleCache = undefined;
@@ -420,6 +459,7 @@ export class Mat {
       Mat.cachedDark = dark;
       Mat.cachedGlassStrength = s;
       Mat.cachedPlayerGlassTier = pt;
+      Mat.cachedFloatingInvertMode = fm;
     }
     return q;
   }
@@ -547,7 +587,20 @@ export class Mat {
     return uiMaterial.ImmersiveStyle.THICK;
   }
 
-  /** 全局统一的悬浮胶囊/圆钮/标题胶囊原生沉浸光感材质构造器（0%~100% 实时响应强度，播放页信息区按 playerGlassTier 分档控制通透与反色） */
+  private static resolveFloatingGlassStyle(
+    isSoft: boolean,
+    s: number,
+    floatingMode: FloatingGlassInvertMode
+  ): uiMaterial.ImmersiveStyle {
+    if (s >= 75) {
+      return floatingGlassUsesThinDiffusion(isSoft, s, floatingMode)
+        ? uiMaterial.ImmersiveStyle.THIN
+        : uiMaterial.ImmersiveStyle.ULTRA_THIN;
+    }
+    return Mat.resolveGlassStyle(isSoft, s);
+  }
+
+  /** 全局统一的悬浮胶囊/圆钮/标题胶囊原生沉浸光感材质构造器（0%~100% 实时响应强度；全局顶底栏遵循 floatingGlassInvertMode 柔顺防跳变策略，播放页信息区按 playerGlassTier 分档控制） */
   private static makeFloatingGlass(
     dark: boolean,
     isSoft: boolean,
@@ -555,17 +608,23 @@ export class Mat {
     interactive: boolean,
     lightScale: number = 1.0,
     allowInvert: boolean = true,
-    playerPanelTier?: PlayerGlassTier
+    playerPanelTier?: PlayerGlassTier,
+    floatingInvertMode?: FloatingGlassInvertMode
   ): uiMaterial.Material {
     const lowCompute: boolean = Mat.isLowComputeLevel();
     const isPlayerPanel: boolean = !allowInvert;
     const resolvedPanelTier: PlayerGlassTier = playerPanelTier !== undefined
       ? normalizePlayerGlassTier(playerPanelTier)
       : Mat.resolvePlayerGlassTier();
+    const resolvedFloatingMode: FloatingGlassInvertMode = floatingInvertMode !== undefined
+      ? normalizeFloatingGlassInvertMode(floatingInvertMode)
+      : Mat.resolveFloatingGlassInvertMode();
     const invert: boolean = isPlayerPanel
       ? playerPanelGlassInvertAllowed(dark, s, lowCompute, resolvedPanelTier)
-      : floatingGlassInvertAllowed(dark, s, lowCompute);
-    const style: uiMaterial.ImmersiveStyle = Mat.resolveGlassStyle(isSoft, s);
+      : floatingGlassModeInvertAllowed(dark, s, lowCompute, resolvedFloatingMode);
+    const style: uiMaterial.ImmersiveStyle = isPlayerPanel
+      ? Mat.resolveGlassStyle(isSoft, s)
+      : Mat.resolveFloatingGlassStyle(isSoft, s, resolvedFloatingMode);
 
     let tint: string | undefined = undefined;
     if (lowCompute) {
@@ -580,7 +639,7 @@ export class Mat {
         tint = '#' + Mat.hexAlpha(panelAlpha) + (dark ? '141A26' : 'FFFFFF');
       }
     } else if (!invert && s >= GLASS_INVERT_THRESHOLD) {
-      tint = '#' + Mat.hexAlpha(stableFloatingGlassTintAlpha(dark, s, isSoft)) + (dark ? '141A26' : 'FFFFFF');
+      tint = '#' + Mat.hexAlpha(smoothFloatingGlassTintAlpha(dark, s, isSoft)) + (dark ? '141A26' : 'FFFFFF');
     } else if (s < 95) {
       if (s >= GLASS_INVERT_THRESHOLD) {
         const frac: number = (95 - s) / 35;
@@ -709,7 +768,7 @@ export class Mat {
     return Mat.glassEffect(true, true, dark, q, strength);
   }
 
-  /** 当前悬浮胶囊/圆钮/底栏是否启用原生随底色自动变深反色（播放页信息区 stablePolarity=true 时按 playerGlassTier 分档决策） */
+  /** 当前悬浮胶囊/圆钮/底栏是否启用原生随底色自动变深反色（播放页信息区 stablePolarity=true 时按 playerGlassTier 分档决策，其余全局顶底栏遵循 floatingGlassInvertMode） */
   static floatingUsesColorInvert(
     on: boolean,
     inScope: boolean = true,
@@ -717,7 +776,8 @@ export class Mat {
     strength?: number,
     dark: boolean = Tokens.isDark,
     stablePolarity: boolean = false,
-    playerTier?: string
+    playerTier?: string,
+    floatingInvertMode?: string
   ): boolean {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return false;
@@ -727,7 +787,7 @@ export class Mat {
     if (stablePolarity) {
       return playerPanelGlassInvertAllowed(dark, s, lowCompute, Mat.resolvePlayerGlassTier(playerTier));
     }
-    return floatingGlassInvertAllowed(dark, s, lowCompute);
+    return floatingGlassModeInvertAllowed(dark, s, lowCompute, Mat.resolveFloatingGlassInvertMode(floatingInvertMode));
   }
 
   /** 视频舞台浮层（Story 圆钮 / 播放控制按钮 / 手势 HUD）是否启用原生反色：统一交由 videoStageGlassInvertAllowed 决策 */
@@ -758,12 +818,13 @@ export class Mat {
     quality: string = '',
     strength?: number,
     stablePolarity: boolean = false,
-    playerTier?: string
+    playerTier?: string,
+    floatingInvertMode?: string
   ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality, strength, playerTier);
+    const q: string = Mat.syncCache(dark, quality, strength, playerTier, floatingInvertMode);
     if (stablePolarity) {
       if (Mat.stableCapsuleCache === undefined) {
         const s: number = Mat.resolveGlassStrength(strength);
@@ -781,65 +842,95 @@ export class Mat {
     }
     if (Mat.capsuleCache === undefined) {
       const s: number = Mat.resolveGlassStrength(strength);
-      Mat.capsuleCache = Mat.makeFloatingGlass(dark, q === 'soft', s, true, 1.0, true);
+      Mat.capsuleCache = Mat.makeFloatingGlass(
+        dark,
+        q === 'soft',
+        s,
+        true,
+        1.0,
+        true,
+        undefined,
+        Mat.resolveFloatingGlassInvertMode(floatingInvertMode)
+      );
     }
     return Mat.capsuleCache as uiMaterial.Material;
   }
 
-  /** 顶部非交互/展示型悬浮标题胶囊（统一响应 0%~100% 全局光感强度与自动反色阈值） */
+  /** 顶部非交互/展示型悬浮标题胶囊（统一响应 0%~100% 全局光感强度与反色模式） */
   static titlePill(
     on: boolean,
     interactive: boolean = false,
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    floatingInvertMode?: string
   ): uiMaterial.Material {
     if (interactive) {
-      return Mat.capsule(on, inScope, dark, quality, strength);
+      return Mat.capsule(on, inScope, dark, quality, strength, false, undefined, floatingInvertMode);
     }
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality, strength);
+    const q: string = Mat.syncCache(dark, quality, strength, undefined, floatingInvertMode);
     if (Mat.titlePillCache === undefined) {
       const s: number = Mat.resolveGlassStrength(strength);
-      Mat.titlePillCache = Mat.makeFloatingGlass(dark, q === 'soft', s, false, 0.94);
+      Mat.titlePillCache = Mat.makeFloatingGlass(
+        dark,
+        q === 'soft',
+        s,
+        false,
+        0.94,
+        true,
+        undefined,
+        Mat.resolveFloatingGlassInvertMode(floatingInvertMode)
+      );
     }
     return Mat.titlePillCache as uiMaterial.Material;
   }
 
-  /** 当前底部 Dock 栏是否启用原生随底色自动变深反色（与全局悬浮胶囊共享阈值与算力判定） */
+  /** 当前底部 Dock 栏是否启用原生随底色自动变深反色（与全局悬浮胶囊共享模式、阈值与算力判定） */
   static dockUsesColorInvert(
     on: boolean,
     inScope: boolean = true,
     quality: string = '',
     strength?: number,
-    dark: boolean = Tokens.isDark
+    dark: boolean = Tokens.isDark,
+    floatingInvertMode?: string
   ): boolean {
-    return Mat.floatingUsesColorInvert(on, inScope, quality, strength, dark);
+    return Mat.floatingUsesColorInvert(on, inScope, quality, strength, dark, false, undefined, floatingInvertMode);
   }
 
   /**
    * 底部悬浮主导航胶囊与底栏快捷圆钮（横向 Tabs BarPosition.End TabBar 作用域内原生折射光感）：
-   * - 统一响应 0%~100% 全局沉浸光感强度实时无级调节；
-   * - ≥ 60%（默认 80%）：ULTRA_THIN/THIN 超薄液态玻璃 + 极轻/零赋色 + 系统自动随底色变深反色（100% 还原零赋色纯原生折射）；
-   * - < 60%：渐进增强半透明磨砂底衬并固定高对比前景色，兼顾可读性与防异质封面反色干扰。
+   * - 统一响应 0%~100% 全局沉浸光感强度与顶底栏反色模式（默认柔顺防跳变，可选旧版原生自动反色）；
+   * - 默认柔顺防跳变下保留原生液态玻璃折射、高光与按压形变，并以柔焦薄纱实现黑白背景划过时的连续平滑过渡；
+   * - < 60%：渐进增强半透明磨砂底衬并固定高对比前景色，兼顾可读性与防异质封面干扰。
    */
   static dockCapsule(
     on: boolean,
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    floatingInvertMode?: string
   ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality, strength);
+    const q: string = Mat.syncCache(dark, quality, strength, undefined, floatingInvertMode);
     if (Mat.dockCapsuleCache === undefined) {
       const s: number = Mat.resolveGlassStrength(strength);
-      Mat.dockCapsuleCache = Mat.makeFloatingGlass(dark, q === 'soft', s, true, 1.0);
+      Mat.dockCapsuleCache = Mat.makeFloatingGlass(
+        dark,
+        q === 'soft',
+        s,
+        true,
+        1.0,
+        true,
+        undefined,
+        Mat.resolveFloatingGlassInvertMode(floatingInvertMode)
+      );
     }
     return Mat.dockCapsuleCache as uiMaterial.Material;
   }
@@ -1361,7 +1452,7 @@ export class Mat {
     return built;
   }
 
-  /** 悬浮胶囊/圆钮主文字色：高强度原生光感开启自动反色时返回系统反色资源，低强度磨砂/实色下固定高对比主题纯色 */
+  /** 悬浮胶囊/圆钮主文字色：高强度原生光感开启自动反色时返回系统反色资源，柔顺防跳变/低强度/实色下固定高对比主题纯色 */
   static floatingFg(
     glass: boolean,
     inScope: boolean = true,
@@ -1369,15 +1460,16 @@ export class Mat {
     quality: string = '',
     strength?: number,
     stablePolarity: boolean = false,
-    playerTier?: string
+    playerTier?: string,
+    floatingInvertMode?: string
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier, floatingInvertMode)) {
       return $r('sys.color.font_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
   }
 
-  /** 悬浮胶囊/圆钮次级文字色：高强度原生光感开启自动反色时返回系统反色资源，低强度下固定高对比次级色 */
+  /** 悬浮胶囊/圆钮次级文字色：高强度原生光感开启自动反色时返回系统反色资源，柔顺防跳变/低强度下固定高对比次级色 */
   static floatingSubFg(
     glass: boolean,
     inScope: boolean = true,
@@ -1385,15 +1477,16 @@ export class Mat {
     quality: string = '',
     strength?: number,
     stablePolarity: boolean = false,
-    playerTier?: string
+    playerTier?: string,
+    floatingInvertMode?: string
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier, floatingInvertMode)) {
       return $r('sys.color.font_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';
   }
 
-  /** 悬浮胶囊/圆钮主图标色：高强度原生光感开启自动反色时返回系统反色资源，低强度下固定高对比主题纯色 */
+  /** 悬浮胶囊/圆钮主图标色：高强度原生光感开启自动反色时返回系统反色资源，柔顺防跳变/低强度下固定高对比主题纯色 */
   static floatingIcon(
     glass: boolean,
     inScope: boolean = true,
@@ -1401,15 +1494,16 @@ export class Mat {
     quality: string = '',
     strength?: number,
     stablePolarity: boolean = false,
-    playerTier?: string
+    playerTier?: string,
+    floatingInvertMode?: string
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier, floatingInvertMode)) {
       return $r('sys.color.icon_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
   }
 
-  /** 悬浮胶囊/圆钮次级图标色：高强度原生光感开启自动反色时返回系统反色资源，低强度下固定高对比次级色 */
+  /** 悬浮胶囊/圆钮次级图标色：高强度原生光感开启自动反色时返回系统反色资源，柔顺防跳变/低强度下固定高对比次级色 */
   static floatingSubIcon(
     glass: boolean,
     inScope: boolean = true,
@@ -1417,48 +1511,52 @@ export class Mat {
     quality: string = '',
     strength?: number,
     stablePolarity: boolean = false,
-    playerTier?: string
+    playerTier?: string,
+    floatingInvertMode?: string
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier, floatingInvertMode)) {
       return $r('sys.color.icon_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';
   }
 
-  /** 底部 Dock 栏主图标色：高强度原生光感开启自动反色时跟随系统反色资源，低强度磨砂/实色下固定高对比主题纯色 */
+  /** 底部 Dock 栏主图标色：高强度原生光感开启自动反色时跟随系统反色资源，柔顺防跳变/低强度/实色下固定高对比主题纯色 */
   static dockIcon(
     dark: boolean = Tokens.isDark,
     glass: boolean = true,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    floatingInvertMode?: string
   ): ResourceColor {
-    if (Mat.dockUsesColorInvert(glass, true, quality, strength, dark)) {
+    if (Mat.dockUsesColorInvert(glass, true, quality, strength, dark, floatingInvertMode)) {
       return $r('sys.color.icon_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
   }
 
-  /** 底部 Dock 栏未选中页签图标色：高强度自动反色下采用高辨识 primary 反色资源，低强度下采用固定高对比色 */
+  /** 底部 Dock 栏未选中页签图标色：高强度自动反色下采用高辨识 primary 反色资源，柔顺防跳变/低强度下采用固定高对比色 */
   static dockTabIcon(
     dark: boolean = Tokens.isDark,
     glass: boolean = true,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    floatingInvertMode?: string
   ): ResourceColor {
-    if (Mat.dockUsesColorInvert(glass, true, quality, strength, dark)) {
+    if (Mat.dockUsesColorInvert(glass, true, quality, strength, dark, floatingInvertMode)) {
       return $r('sys.color.icon_primary');
     }
     return dark ? '#DCE2EC' : '#262A33';
   }
 
-  /** 底部 Dock 栏未选中页签文字色：高强度自动反色下采用高辨识 primary 反色资源，低强度下采用固定高对比色 */
+  /** 底部 Dock 栏未选中页签文字色：高强度自动反色下采用高辨识 primary 反色资源，柔顺防跳变/低强度下采用固定高对比色 */
   static dockTabFg(
     dark: boolean = Tokens.isDark,
     glass: boolean = true,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    floatingInvertMode?: string
   ): ResourceColor {
-    if (Mat.dockUsesColorInvert(glass, true, quality, strength, dark)) {
+    if (Mat.dockUsesColorInvert(glass, true, quality, strength, dark, floatingInvertMode)) {
       return $r('sys.color.font_primary');
     }
     return dark ? '#DCE2EC' : '#262A33';
@@ -1733,20 +1831,26 @@ export class Mat {
     return empty;
   }
 
-  /** 高密度滚动视频流卡片轻量化阴影：缩减高斯阴影采样半径 75%，兼顾层次感与 120Hz 滚动帧率 */
-  static feedCardShadow(glass: boolean, pal?: ThemePalette): ShadowOptions {
-    if (glass) {
-      const dark: boolean = pal !== undefined ? pal.isDark : Tokens.isDark;
-      const s: ShadowOptions = {
-        radius: 8,
-        color: dark ? '#30000000' : '#121C2C4D',
-        offsetX: 0,
-        offsetY: 2.5
-      };
-      return s;
+  /** 高密度滚动视频流卡片轻量化阴影：暗色/流畅档/关闭光感时零阴影节点，浅色态收窄采样半径显著减轻 RenderService 离屏阴影负载 */
+  static feedCardShadow(glass: boolean, pal?: ThemePalette): ShadowOptions | undefined {
+    if (!glass) {
+      return undefined;
     }
-    const empty: ShadowOptions = { radius: 0, color: Color.Transparent };
-    return empty;
+    const q: string = Mat.resolveQuality('');
+    if (q === 'smooth') {
+      return undefined;
+    }
+    const dark: boolean = pal !== undefined ? pal.isDark : Tokens.isDark;
+    if (dark) {
+      return undefined;
+    }
+    const s: ShadowOptions = {
+      radius: 4,
+      color: '#0E1C2C4D',
+      offsetX: 0,
+      offsetY: 1.5
+    };
+    return s;
   }
 
   static floatShadow(glass: boolean, dark: boolean = Tokens.isDark): ShadowOptions {

@@ -4,6 +4,10 @@ import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { DiagLog } from '../../common/DiagLog';
 import { SafeArea } from '../../common/SafeArea';
+import {
+  resolveTcpWriterYieldBudgetSlices,
+  shouldPaceRollingReadAheadForUiBusy
+} from '../../common/ScrollPerfRules';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
 import { DownloadPoolPartition, partitionDownloadPool } from '../net/MediaDownloadRules';
@@ -567,6 +571,20 @@ class CoalescedTcpWriter {
 
   private async runFlush(): Promise<void> {
     try {
+      let slicesSinceYield: number = 0;
+      const maybeYieldToUi = async (hasMoreWork: boolean): Promise<void> => {
+        if (!hasMoreWork || this.errored || this.isDead()) {
+          return;
+        }
+        slicesSinceYield += 1;
+        const budget: number = resolveTcpWriterYieldBudgetSlices(LocalMpdServer.isUiBusy());
+        if (slicesSinceYield >= budget) {
+          slicesSinceYield = 0;
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, 0);
+          });
+        }
+      };
       while (this.queue.length > 0 && !this.errored && !this.isDead()) {
         const first: Uint8Array = this.queue[0];
         if (first.byteLength > this.sendSliceBytes) {
@@ -581,6 +599,7 @@ class CoalescedTcpWriter {
             if (this.queuedBytes <= this.lowWaterBytes) {
               this.wakeDrainWaiters();
             }
+            await maybeYieldToUi(off < first.byteLength || this.queue.length > 0);
           }
           continue;
         }
@@ -591,6 +610,7 @@ class CoalescedTcpWriter {
           if (this.queuedBytes <= this.lowWaterBytes) {
             this.wakeDrainWaiters();
           }
+          await maybeYieldToUi(this.queue.length > 0);
           continue;
         }
         let batchBytes: number = 0;
@@ -617,6 +637,7 @@ class CoalescedTcpWriter {
         if (this.queuedBytes <= this.lowWaterBytes) {
           this.wakeDrainWaiters();
         }
+        await maybeYieldToUi(this.queue.length > 0);
       }
     } catch (se) {
       this.errored = true;
@@ -668,6 +689,7 @@ interface ActiveLoopbackConn {
 
 export class LocalMpdServer {
   private static instance: LocalMpdServer | null = null;
+  private static uiBusyChecker: (() => boolean) | null = null;
   private server: socket.TCPSocketServer | null = null;
   private mediaSessionHolder: RefCountedRcpSession | null = null;
   private port: number = 0;
@@ -693,6 +715,21 @@ export class LocalMpdServer {
       LocalMpdServer.instance = new LocalMpdServer();
     }
     return LocalMpdServer.instance;
+  }
+
+  static setUiBusyChecker(checker: (() => boolean) | null): void {
+    LocalMpdServer.uiBusyChecker = checker;
+  }
+
+  static isUiBusy(): boolean {
+    if (LocalMpdServer.uiBusyChecker === null) {
+      return false;
+    }
+    try {
+      return LocalMpdServer.uiBusyChecker();
+    } catch (_e) {
+      return false;
+    }
   }
 
   lastSessionId(): number {
@@ -3604,6 +3641,27 @@ export class LocalMpdServer {
     const slotsLeft: number = plan.maxConcurrentWorkers - activeCount;
     if (slotsLeft <= 0) {
       return;
+    }
+    if (LocalMpdServer.isUiBusy()) {
+      let readyAheadBytes: number = 0;
+      for (let i = 0; i < target.rollingBlocks.length; i++) {
+        const b: RollingCacheBlock = target.rollingBlocks[i];
+        if (!b.failed && !b.aborted && b.receivedBytes > 0) {
+          const blockAvailEnd: number = b.start + b.receivedBytes;
+          if (blockAvailEnd > anchorOffset) {
+            readyAheadBytes += Math.max(0, blockAvailEnd - Math.max(anchorOffset, b.start));
+          }
+        }
+      }
+      if (shouldPaceRollingReadAheadForUiBusy(true, readyAheadBytes, plan.chunkBytes)) {
+        setTimeout(() => {
+          if (this.sessions.get(sid) === sess && target.totalSize > 0 && target.readAheadAnchor > 0 &&
+            target.readAheadAnchor < target.totalSize) {
+            this.pumpRollingReadAhead(sid, sess, target, target.readAheadAnchor);
+          }
+        }, 240);
+        return;
+      }
     }
     const spans: ByteSpan[] = planReadAheadSpans(
       this.toRollingMetas(target.rollingBlocks),

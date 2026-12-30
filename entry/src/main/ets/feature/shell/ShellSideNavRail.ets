@@ -10,7 +10,14 @@ import {
   shouldShowDockActiveBg
 } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
-import { DOCK_GLASS_STRENGTH_DEFAULT, GLASS_DOCK_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
+import {
+  DOCK_GLASS_STRENGTH_DEFAULT,
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
+  GLASS_DOCK_ON_DEFAULT,
+  Mat,
+  resolveRegionGlassActive
+} from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import {
@@ -61,6 +68,7 @@ export struct ShellSideNavRail {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') dockGlassStrength: number = DOCK_GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_DOCK_ON) glassDockOn: boolean = GLASS_DOCK_ON_DEFAULT;
   @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -145,7 +153,7 @@ export struct ShellSideNavRail {
               .fontColor([
                 shouldAccentDockItemIcon(id, this.isItemActive(id))
                   ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                  : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)
+                  : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode)
               ])
               .symbolEffect(Motion.replaceEffect(), isDockPrimaryId(id) ? this.tabSwitchTick : -1)
 
@@ -201,7 +209,7 @@ export struct ShellSideNavRail {
               .fontWeight(this.isItemActive(id) ? FontWeight.Bold : FontWeight.Medium)
               .fontColor(this.isItemActive(id)
                 ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : Mat.dockTabFg(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength))
+                : Mat.dockTabFg(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode))
           }
         }
         .id(this.itemNodeId(id))
@@ -249,7 +257,7 @@ export struct ShellSideNavRail {
         SymbolGlyph(this.isRightSide() ? $r('sys.symbol.chevron_right') : $r('sys.symbol.chevron_left'))
           .fontSize(15)
           .maxFontScale(1.1)
-          .fontColor([Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
+          .fontColor([Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode)])
       }
       .id('shell_side_rail_collapse_btn')
       .width('100%')
@@ -270,7 +278,7 @@ export struct ShellSideNavRail {
     .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode))
     .alignItems(HorizontalAlign.Center)
     .gesture(
       PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
@@ -299,7 +307,7 @@ export struct ShellSideNavRail {
     .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode))
     .accessibilityText('展开侧边导航栏')
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
     .onClick(() => {

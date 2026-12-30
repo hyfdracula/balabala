@@ -16,6 +16,7 @@ export class StorageKeys {
   static readonly ANIMATION_SPEED: string = 'animationSpeed';
   static readonly ITEM_ENTER_ANIM: string = 'itemEnterAnim';
   static readonly DOCK_GLASS_STRENGTH: string = 'dockGlassStrength';
+  static readonly FLOATING_GLASS_INVERT_MODE: string = 'floatingGlassInvertMode';
   static readonly PLAYER_GLASS_TIER: string = 'playerGlassTier';
   static readonly GLASS_DOCK_ON: string = 'glassDockOn';
   static readonly GLASS_TOP_BAR_ON: string = 'glassTopBarOn';

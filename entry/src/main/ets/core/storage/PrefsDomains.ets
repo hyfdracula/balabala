@@ -30,6 +30,7 @@ const APPEARANCE_FIELDS: Set<string> = new Set<string>([
   'hdsOn',
   'materialQuality',
   'dockGlassStrength',
+  'floatingGlassInvertMode',
   'glassDockOn',
   'glassTopBarOn',
   'glassCommentOn',

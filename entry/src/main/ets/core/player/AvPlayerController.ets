@@ -8,6 +8,10 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppCtx } from '../../common/AppCtx';
 import { DiagLog } from '../../common/DiagLog';
 import { SafeArea } from '../../common/SafeArea';
+import {
+  AVPLAYER_WARM_POOL_RETRY_MS,
+  shouldDeferAvPlayerWarmPool
+} from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrTrack } from '../api/BiliVideoApi';
@@ -187,6 +191,9 @@ export class AvPlayerController implements SystemMediaHost {
   private static pooledPlayer: media.AVPlayer | null = null;
   private static pooledPlayerLastHdr: number = AVPLAYER_HDR_MODE_VIRGIN;
   private static poolWarming: boolean = false;
+  private static warmPoolBusyChecker: (() => boolean) | null = null;
+  private static warmPoolRetryTimer: number = -1;
+  private static warmPoolDeferCount: number = 0;
   private static appInBackground: boolean = false;
   private static bridgeBound: boolean = false;
 
@@ -433,11 +440,46 @@ export class AvPlayerController implements SystemMediaHost {
     return true;
   }
 
+  static setWarmPoolBusyChecker(checker: (() => boolean) | null): void {
+    AvPlayerController.warmPoolBusyChecker = checker;
+    if (checker === null && AvPlayerController.warmPoolRetryTimer >= 0) {
+      clearTimeout(AvPlayerController.warmPoolRetryTimer);
+      AvPlayerController.warmPoolRetryTimer = -1;
+      AvPlayerController.warmPoolDeferCount = 0;
+    }
+  }
+
+  private static isUiBusyForWarmPool(): boolean {
+    if (AvPlayerController.warmPoolBusyChecker === null) {
+      return false;
+    }
+    try {
+      return AvPlayerController.warmPoolBusyChecker();
+    } catch (_e) {
+      return false;
+    }
+  }
+
   static warmPool(): void {
     void LocalMpdServer.shared().warmUp();
     if (AvPlayerController.pooledPlayer !== null || AvPlayerController.poolWarming) {
       return;
     }
+    if (shouldDeferAvPlayerWarmPool(AvPlayerController.isUiBusyForWarmPool(), AvPlayerController.warmPoolDeferCount)) {
+      if (AvPlayerController.warmPoolRetryTimer < 0) {
+        AvPlayerController.warmPoolDeferCount += 1;
+        AvPlayerController.warmPoolRetryTimer = setTimeout(() => {
+          AvPlayerController.warmPoolRetryTimer = -1;
+          AvPlayerController.warmPool();
+        }, AVPLAYER_WARM_POOL_RETRY_MS);
+      }
+      return;
+    }
+    if (AvPlayerController.warmPoolRetryTimer >= 0) {
+      clearTimeout(AvPlayerController.warmPoolRetryTimer);
+      AvPlayerController.warmPoolRetryTimer = -1;
+    }
+    AvPlayerController.warmPoolDeferCount = 0;
     AvPlayerController.poolWarming = true;
     void media.createAVPlayer().then((av: media.AVPlayer) => {
       if (AvPlayerController.pooledPlayer === null) {
@@ -3335,7 +3377,14 @@ export class AvPlayerController implements SystemMediaHost {
     this.currentState = 'idle';
     this.hadFatalError = false;
     this.bindEvents(freshAv);
-    AvPlayerController.warmPool();
+    // 避开切集/换实例首帧建流与滑屏尖峰，延后并在空闲窗口再补齐热池备用 AVPlayer
+    if (AvPlayerController.pooledPlayer === null) {
+      setTimeout(() => {
+        if (!this.disposed) {
+          AvPlayerController.warmPool();
+        }
+      }, 650);
+    }
     return freshAv;
   }
 

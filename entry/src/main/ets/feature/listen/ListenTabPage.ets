@@ -1,4 +1,5 @@
 import { ComponentContent } from '@kit.ArkUI';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import {
   columnsTemplateOf,
   resolveFolderColumns,
@@ -185,12 +186,16 @@ export struct ListenTabPage {
   @State private menuTrack: AudioTrackItem | null = null;
 
   private mainScroller: Scroller = new Scroller();
+  private musicScroller: Scroller = new Scroller();
+  private readonly musicSource: ArrayDataSource<VideoCardItem> = new ArrayDataSource<VideoCardItem>();
   private pullRefreshCtrl: FloatingRefreshController = new FloatingRefreshController();
   private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
   private topTracker: TopBarScrollTracker = new TopBarScrollTracker();
   private scrollViewportH: number = 0;
   private scrollContentH: number = 0;
   private musicLoadedRid: number = -1;
+  private musicLoadSeq: number = 0;
+  private pageDisposed: boolean = false;
   private favLoadedOnce: boolean = false;
   private favFoldersLoadSeq: number = 0;
   private wlLoadedOnce: boolean = false;
@@ -223,6 +228,7 @@ export struct ListenTabPage {
   }
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     this.hiddenRefreshContent = createHiddenRefreshContent(this.getUIContext());
     this.appliedWinWidthVp = this.winWidthVp;
     this.isLoggedIn = BiliHttp.hasLoginCookie();
@@ -240,6 +246,7 @@ export struct ListenTabPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
     this.listenPlaylistDetailOpen = false;
     this.pullRefreshCtrl.reset();
     disposeHiddenRefreshContent(this.hiddenRefreshContent);
@@ -314,7 +321,11 @@ export struct ListenTabPage {
       return;
     }
     try {
-      this.mainScroller.scrollEdge(Edge.Top);
+      if (this.listenActiveSub === 'music') {
+        this.musicScroller.scrollEdge(Edge.Top);
+      } else {
+        this.mainScroller.scrollEdge(Edge.Top);
+      }
     } catch (_e) {
     }
     this.topTracker.reset(0);
@@ -422,25 +433,35 @@ export struct ListenTabPage {
 
   private async loadMusicPartition(rid: number): Promise<void> {
     this.activeRid = rid;
+    const seq: number = ++this.musicLoadSeq;
     this.musicLoading = true;
     this.musicError = '';
     try {
       const res: FeedResult = await BiliFeedApi.fetchRanking(rid);
-      if (this.activeRid !== rid) {
+      if (Motion.isTransitionPriorityActive()) {
+        await Motion.awaitTransitionSettle(420);
+      }
+      if (this.pageDisposed || seq !== this.musicLoadSeq || this.activeRid !== rid) {
         return;
       }
       if (res.items.length > 0) {
         this.musicItems = res.items;
+        this.musicSource.sync(res.items, (it: VideoCardItem): string => 'm_' + it.id);
         this.musicLoadedRid = rid;
       } else {
         this.musicItems = [];
+        this.musicSource.sync([], (it: VideoCardItem): string => 'm_' + it.id);
         this.musicError = res.error !== '' ? res.error : '暂未获取到音频推荐';
       }
     } catch (_e) {
-      this.musicError = '加载音乐排行失败，请稍后重试';
+      if (!this.pageDisposed && seq === this.musicLoadSeq) {
+        this.musicError = '加载音乐排行失败，请稍后重试';
+      }
     } finally {
-      this.musicLoading = false;
-      this.musicRefreshing = false;
+      if (!this.pageDisposed && seq === this.musicLoadSeq) {
+        this.musicLoading = false;
+        this.musicRefreshing = false;
+      }
     }
   }
 
@@ -899,7 +920,8 @@ export struct ListenTabPage {
     .border(Mat.cardBorder(this.hdsOn))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
     .onClick(() => {
-      this.playCardList(allCards, idx, sourceTag, false);
+      const realIdx: number = allCards.indexOf(item);
+      this.playCardList(allCards, realIdx >= 0 ? realIdx : idx, sourceTag, false);
     })
   }
 
@@ -999,8 +1021,15 @@ export struct ListenTabPage {
   }
 
   @Builder
-  discoverPane() {
+  discoverHeaderBlock() {
     Column({ space: 12 }) {
+      FloatingRefreshTopSpacer({
+        topPadVp: Math.max(0, FloatingBarSpec.contentTopPad(this.topInset, false) - 12),
+        refreshing: this.musicRefreshing,
+        triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+        indicatorId: 'listen_pull_refresh_indicator',
+        controller: this.pullRefreshCtrl
+      })
       this.heroQuickCard()
 
       // 分区筛选芯片 + 全部连播 / 定时关闭按钮
@@ -1111,21 +1140,15 @@ export struct ListenTabPage {
             void this.loadMusicPartition(this.activeRid);
           }
         })
-      } else {
-        Grid() {
-          ForEach(this.musicItems, (item: VideoCardItem, idx: number) => {
-            GridItem() {
-              this.videoTrackRow(item, idx, this.musicItems, '音乐榜')
-            }
-          }, (item: VideoCardItem) => 'm_' + item.id)
-        }
-        .columnsTemplate(columnsTemplateOf(resolveListColumns(this.appliedWinWidthVp, 640)))
-        .columnsGap(10)
-        .rowsGap(8)
-        .width('100%')
       }
     }
     .width('100%')
+    .padding({ bottom: this.musicItems.length > 0 ? 12 : 0 })
+  }
+
+  @Builder
+  discoverFooterBlock() {
+    Blank().height(this.bottomSafePadding())
   }
 
   @Builder
@@ -2306,118 +2329,198 @@ export struct ListenTabPage {
   build() {
     Stack() {
       Refresh({ refreshing: $$this.musicRefreshing, refreshingContent: this.hiddenRefreshContent }) {
-        Scroll(this.mainScroller) {
-          Column({ space: 12 }) {
-            FloatingRefreshTopSpacer({
-              topPadVp: Math.max(0, FloatingBarSpec.contentTopPad(this.topInset, false) - 12),
-              refreshing: this.musicRefreshing,
-              triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
-              indicatorId: 'listen_pull_refresh_indicator',
-              controller: this.pullRefreshCtrl
-            })
-            if (this.listenActiveSub === 'music') {
-              this.discoverPane()
-            } else if (this.listenActiveSub === 'playlist') {
-              this.playlistPane()
-            } else if (this.listenActiveSub === 'queue') {
-              this.queueAndSearchPane()
-            } else if (this.listenActiveSub === 'sources') {
-              ListenUpSourcesPane({
-                appliedWinWidthVp: this.appliedWinWidthVp,
-                bottomInset: this.bottomInset,
-                refreshTick: this.sourcesRefreshTick,
-                onOpenTrackMenu: (tr: AudioTrackItem) => {
-                  this.openTrackMenu(tr);
-                },
-                onOpenUpSpace: (src: ListenUpSourceItem) => {
-                  const p: UpSpaceRouteParam = {
-                    mid: src.mid,
-                    name: src.name,
-                    face: src.face
-                  };
-                  this.stack.pushPathByName('up_space', p);
-                },
-                onNeedLogin: () => {
-                  this.stack.pushPathByName('login', null);
+        if (this.listenActiveSub === 'music') {
+          List({ space: 8, scroller: this.musicScroller }) {
+            ListItemGroup({
+              space: 8,
+              header: () => { this.discoverHeaderBlock(); },
+              footer: () => { this.discoverFooterBlock(); }
+            }) {
+              LazyForEach(this.musicSource, (item: VideoCardItem, idx: number) => {
+                ListItem() {
+                  this.videoTrackRow(item, idx, this.musicItems, '音乐榜')
                 }
-              })
-            } else {
-              this.radioPane()
+              }, (item: VideoCardItem) => 'm_' + item.id)
             }
           }
+          .id('listen_music_list')
           .width('100%')
+          .height('100%')
           .padding({
             left: resolvePagePad(this.appliedWinWidthVp),
-            right: resolvePagePad(this.appliedWinWidthVp),
-            top: 0,
-            bottom: this.bottomSafePadding()
+            right: resolvePagePad(this.appliedWinWidthVp)
           })
+          .cachedCount(4)
+          .lanes(resolveListColumns(this.appliedWinWidthVp, 640), 10)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
           .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
             const h: number = Number(n.height ?? 0);
-            if (Number.isFinite(h) && h > 0) {
-              this.scrollContentH = h;
+            if (Number.isFinite(h) && h > 160) {
+              this.scrollViewportH = h;
+            }
+          })
+          .onDidScroll((_scrollOffset: number, scrollState: ScrollState) => {
+            try {
+              const off = this.musicScroller.currentOffset();
+              const y: number = off.yOffset;
+              setShellTabScrolled('3', y > 12);
+              const estContentH: number = Math.max(this.scrollViewportH + 200, this.musicItems.length * 84 + 360);
+              if (this.shellTab === 3 && (this.topBarAutoHide || this.dockAutoHide)) {
+                const act: number = this.topTracker.onScroll(y, this.scrollViewportH, estContentH, scrollState);
+                if (act > 0) {
+                  if (this.topBarAutoHide) {
+                    setTopBarHidden(true);
+                  }
+                  if (this.dockAutoHide) {
+                    setDockHidden(true);
+                  }
+                } else if (act < 0) {
+                  if (this.topBarAutoHide) {
+                    setTopBarHidden(false);
+                  }
+                  if (this.dockAutoHide) {
+                    setDockHidden(false);
+                  }
+                }
+              } else {
+                this.topTracker.reset(y);
+              }
+            } catch (_e) {
+            }
+          })
+          .onScrollStop(() => {
+            try {
+              const y: number = this.musicScroller.currentOffset().yOffset;
+              setShellTabScrolled('3', y > 12);
+              this.topTracker.resetAccum();
+              if (this.shellTab === 3 && y <= 20) {
+                setTopBarHidden(false);
+                setDockHidden(false);
+              }
+            } catch (_e) {
+            }
+          })
+          .onReachStart(() => {
+            if (this.shellTab === 3) {
+              this.topTracker.reset(0);
+              setTopBarHidden(false);
+              setDockHidden(false);
+              setShellTabScrolled('3', false);
+            }
+          })
+        } else {
+          Scroll(this.mainScroller) {
+            Column({ space: 12 }) {
+              FloatingRefreshTopSpacer({
+                topPadVp: Math.max(0, FloatingBarSpec.contentTopPad(this.topInset, false) - 12),
+                refreshing: this.musicRefreshing,
+                triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+                indicatorId: 'listen_pull_refresh_indicator',
+                controller: this.pullRefreshCtrl
+              })
+              if (this.listenActiveSub === 'playlist') {
+                this.playlistPane()
+              } else if (this.listenActiveSub === 'queue') {
+                this.queueAndSearchPane()
+              } else if (this.listenActiveSub === 'sources') {
+                ListenUpSourcesPane({
+                  appliedWinWidthVp: this.appliedWinWidthVp,
+                  bottomInset: this.bottomInset,
+                  refreshTick: this.sourcesRefreshTick,
+                  onOpenTrackMenu: (tr: AudioTrackItem) => {
+                    this.openTrackMenu(tr);
+                  },
+                  onOpenUpSpace: (src: ListenUpSourceItem) => {
+                    const p: UpSpaceRouteParam = {
+                      mid: src.mid,
+                      name: src.name,
+                      face: src.face
+                    };
+                    this.stack.pushPathByName('up_space', p);
+                  },
+                  onNeedLogin: () => {
+                    this.stack.pushPathByName('login', null);
+                  }
+                })
+              } else {
+                this.radioPane()
+              }
+            }
+            .width('100%')
+            .padding({
+              left: resolvePagePad(this.appliedWinWidthVp),
+              right: resolvePagePad(this.appliedWinWidthVp),
+              top: 0,
+              bottom: this.bottomSafePadding()
+            })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+              const h: number = Number(n.height ?? 0);
+              if (Number.isFinite(h) && h > 0) {
+                this.scrollContentH = h;
+              }
+            })
+          }
+          .width('100%')
+          .height('100%')
+          .align(Alignment.TopStart)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+            const h: number = Number(n.height ?? 0);
+            if (Number.isFinite(h) && h > 160) {
+              this.scrollViewportH = h;
+            }
+          })
+          .onDidScroll((_dx: number, _dy: number, scrollState: ScrollState) => {
+            try {
+              const off = this.mainScroller.currentOffset();
+              const y: number = off.yOffset;
+              setShellTabScrolled('3', y > 12);
+              if (this.shellTab === 3 && (this.topBarAutoHide || this.dockAutoHide)) {
+                const act: number = this.topTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
+                if (act > 0) {
+                  if (this.topBarAutoHide) {
+                    setTopBarHidden(true);
+                  }
+                  if (this.dockAutoHide) {
+                    setDockHidden(true);
+                  }
+                } else if (act < 0) {
+                  if (this.topBarAutoHide) {
+                    setTopBarHidden(false);
+                  }
+                  if (this.dockAutoHide) {
+                    setDockHidden(false);
+                  }
+                }
+              } else {
+                this.topTracker.reset(y);
+              }
+            } catch (_e) {
+            }
+          })
+          .onScrollStop(() => {
+            try {
+              const y: number = this.mainScroller.currentOffset().yOffset;
+              setShellTabScrolled('3', y > 12);
+              this.topTracker.resetAccum();
+              if (this.shellTab === 3 && y <= 20) {
+                setTopBarHidden(false);
+                setDockHidden(false);
+              }
+            } catch (_e) {
+            }
+          })
+          .onScrollEdge((edge: Edge) => {
+            if (edge === Edge.Top && this.shellTab === 3) {
+              this.topTracker.reset(0);
+              setTopBarHidden(false);
+              setDockHidden(false);
+              setShellTabScrolled('3', false);
             }
           })
         }
-        .width('100%')
-        .height('100%')
-        .align(Alignment.TopStart)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
-          const h: number = Number(n.height ?? 0);
-          if (Number.isFinite(h) && h > 160) {
-            this.scrollViewportH = h;
-          }
-        })
-        .onDidScroll((_dx: number, _dy: number, scrollState: ScrollState) => {
-          try {
-            const off = this.mainScroller.currentOffset();
-            const y: number = off.yOffset;
-            setShellTabScrolled('3', y > 12);
-            if (this.shellTab === 3 && (this.topBarAutoHide || this.dockAutoHide)) {
-              const act: number = this.topTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
-              if (act > 0) {
-                if (this.topBarAutoHide) {
-                  setTopBarHidden(true);
-                }
-                if (this.dockAutoHide) {
-                  setDockHidden(true);
-                }
-              } else if (act < 0) {
-                if (this.topBarAutoHide) {
-                  setTopBarHidden(false);
-                }
-                if (this.dockAutoHide) {
-                  setDockHidden(false);
-                }
-              }
-            } else {
-              this.topTracker.reset(y);
-            }
-          } catch (_e) {
-          }
-        })
-        .onScrollStop(() => {
-          try {
-            const y: number = this.mainScroller.currentOffset().yOffset;
-            setShellTabScrolled('3', y > 12);
-            this.topTracker.resetAccum();
-            if (this.shellTab === 3 && y <= 20) {
-              setTopBarHidden(false);
-              setDockHidden(false);
-            }
-          } catch (_e) {
-          }
-        })
-        .onScrollEdge((edge: Edge) => {
-          if (edge === Edge.Top && this.shellTab === 3) {
-            this.topTracker.reset(0);
-            setTopBarHidden(false);
-            setDockHidden(false);
-            setShellTabScrolled('3', false);
-          }
-        })
       }
       .width('100%')
       .height('100%')

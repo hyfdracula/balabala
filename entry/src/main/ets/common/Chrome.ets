@@ -2,6 +2,8 @@ import { resolvePagePad } from './Adaptive';
 import { DOCK_BOTTOM_OFFSET_DEFAULT } from './DockConfig';
 import { Haptics } from './Haptics';
 import {
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
   GLASS_STRENGTH_DEFAULT,
   GLASS_TOP_BAR_ON_DEFAULT,
   Mat,
@@ -835,6 +837,7 @@ export struct GlassSymbolButton {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -905,7 +908,7 @@ export struct GlassSymbolButton {
             .maxFontScale(1.15)
             .fontColor([this.accentTint
               ? this.pal.accent
-              : Mat.floatingIcon(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
+              : Mat.floatingIcon(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
             .symbolEffect(Motion.replaceEffect(), this.replaceTrigger)
             .rotate({ z: 1, angle: this.spinAngle })
             .animation(Motion.iconTapSpinAnim(this.motionMode, this.animationSpeed))
@@ -915,7 +918,7 @@ export struct GlassSymbolButton {
             .maxFontScale(1.15)
             .fontColor([this.accentTint
               ? this.pal.accent
-              : Mat.floatingIcon(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
+              : Mat.floatingIcon(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
             .rotate({ z: 1, angle: this.spinAngle })
             .animation(Motion.iconTapSpinAnim(this.motionMode, this.animationSpeed))
         }
@@ -927,7 +930,7 @@ export struct GlassSymbolButton {
       .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength))
       .border(this.rimBorder())
       .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
+      .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
 
       if (this.badgeDotOnly || this.badgeCount > 0) {
         if (this.badgeTestId !== '') {
@@ -987,6 +990,7 @@ export struct FloatingTitlePill {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1003,7 +1007,7 @@ export struct FloatingTitlePill {
             .fontSize(this.subtitle !== '' ? 14.5 : 16)
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
+            .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .constraintSize({ maxWidth: this.maxWidthVp - (this.trailingSymbol !== undefined ? 40 : 28) })
@@ -1012,7 +1016,7 @@ export struct FloatingTitlePill {
             SymbolGlyph(this.trailingSymbol)
               .fontSize(12)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
           }
         }
         .alignItems(VerticalAlign.Center)
@@ -1030,7 +1034,7 @@ export struct FloatingTitlePill {
               .fontSize(10.5)
               .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Mat.floatingSubFg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
+              .fontColor(Mat.floatingSubFg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .constraintSize({ maxWidth: this.maxWidthVp - 34 })
@@ -1048,7 +1052,7 @@ export struct FloatingTitlePill {
     .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength))
     .border(Mat.floatingBorder(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.titlePill(this.isTopBarGlassOn(), this.clickable, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
+    .systemMaterial(Mat.titlePill(this.isTopBarGlassOn(), this.clickable, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.floatingGlassInvertMode))
     .alignItems(VerticalAlign.Center)
     .clickEffect(this.clickable ? { level: ClickEffectLevel.LIGHT, scale: 0.95 } : null)
     .onClick(() => {
@@ -1074,6 +1078,7 @@ export struct FloatingTextPill {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1091,7 +1096,7 @@ export struct FloatingTextPill {
           .maxFontScale(1.15)
           .fontColor([this.accentText
             ? this.pal.accent
-            : Mat.floatingIcon(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
+            : Mat.floatingIcon(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
       }
       Text(this.label)
         .fontSize(Tokens.fsFoot)
@@ -1099,7 +1104,7 @@ export struct FloatingTextPill {
         .fontWeight(FontWeight.Medium)
         .fontColor(this.accentText
           ? this.pal.accent
-          : Mat.floatingFg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
+          : Mat.floatingFg(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
         .maxLines(1)
     }
     .height(40)
@@ -1109,7 +1114,7 @@ export struct FloatingTextPill {
     .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength))
     .border(Mat.floatingBorder(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
+    .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {

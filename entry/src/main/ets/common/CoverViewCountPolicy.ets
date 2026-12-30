@@ -286,6 +286,7 @@ export function resolveCoverViewCountPlan(opts: CoverViewCountOptions): CoverVie
  * - 叠加微距柔和暗阴影配合封面底部暗渐变，在纯白/亮黄字幕封面上依然高对比可读；
  * - 全程 `HitTestMode.None` 透传点击与长按预览手势。
  */
+@Reusable
 @Component
 export struct CoverViewCountBadge {
   @Prop text: string = '';
@@ -293,6 +294,29 @@ export struct CoverViewCountBadge {
   @Prop fontSize: number = 10.5;
   @Prop maxFontScale: number = 1.15;
   @Prop gap: number = 2.5;
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextText: string | undefined = params['text'] as string | undefined;
+    if (nextText !== undefined) {
+      this.text = nextText;
+    }
+    const nextIconSize: number | undefined = params['iconSize'] as number | undefined;
+    if (nextIconSize !== undefined) {
+      this.iconSize = nextIconSize;
+    }
+    const nextFontSize: number | undefined = params['fontSize'] as number | undefined;
+    if (nextFontSize !== undefined) {
+      this.fontSize = nextFontSize;
+    }
+    const nextMaxFontScale: number | undefined = params['maxFontScale'] as number | undefined;
+    if (nextMaxFontScale !== undefined) {
+      this.maxFontScale = nextMaxFontScale;
+    }
+    const nextGap: number | undefined = params['gap'] as number | undefined;
+    if (nextGap !== undefined) {
+      this.gap = nextGap;
+    }
+  }
 
   build() {
     Row({ space: this.gap }) {

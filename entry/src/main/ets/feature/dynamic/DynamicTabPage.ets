@@ -50,6 +50,8 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { resolveDynamicMediaSourceSize, stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
 import {
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
   GLASS_COMMENT_ON_DEFAULT,
   GLASS_REGION_COMMENT,
   GLASS_REGION_SHEET,
@@ -235,6 +237,7 @@ export struct DynamicTabPage {
   @StorageLink(StorageKeys.COMMENT_SEND_IMMERSIVE) commentSendImmersive: boolean = COMMENT_SEND_IMMERSIVE_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
@@ -413,6 +416,7 @@ export struct DynamicTabPage {
   private topBarTracker: TopBarScrollTracker = new TopBarScrollTracker();
   private scrollViewportH: number = 0;
   private scrollContentH: number = 0;
+  private lastExternalScrollActive: boolean = false;
   private itemById: Map<string, DynamicFeedItem> = new Map<string, DynamicFeedItem>();
   private indexById: Map<string, number> = new Map<string, number>();
   private feedCache: Map<string, DynFeedCacheEntry> = new Map<string, DynFeedCacheEntry>();
@@ -4918,7 +4922,7 @@ export struct DynamicTabPage {
             .fontSize(13)
             .fontColor([this.dragArmed
               ? this.pal.accent
-              : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
         }
 
         if (this.targetIndexForDragDir(this.dragDirection) === 0) {
@@ -4938,13 +4942,13 @@ export struct DynamicTabPage {
             Text('全部动态')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
               .maxLines(1)
             Text(this.dragArmed ? '松手切换' : '继续右滑')
               .fontSize(10)
               .fontColor(this.dragArmed
                 ? this.pal.accent
-                : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
               .maxLines(1)
           }
           .alignItems(HorizontalAlign.Start)
@@ -4972,7 +4976,7 @@ export struct DynamicTabPage {
               : this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].uname)
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .constraintSize({ maxWidth: 124 })
@@ -4980,7 +4984,7 @@ export struct DynamicTabPage {
               .fontSize(10)
               .fontColor(this.dragArmed
                 ? this.pal.accent
-                : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
               .maxLines(1)
           }
           .alignItems(HorizontalAlign.Start)
@@ -4990,7 +4994,7 @@ export struct DynamicTabPage {
             : ((this.upHasMore || this.loadingMoreUps) ? '正在加载更多 UP...' : '已是最后一位 UP'))
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .fontColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
             .maxLines(1)
         }
 
@@ -4999,7 +5003,7 @@ export struct DynamicTabPage {
             .fontSize(13)
             .fontColor([this.dragArmed
               ? this.pal.accent
-              : Mat.floatingSubIcon(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+              : Mat.floatingSubIcon(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
         }
       }
       .padding({ left: 10, right: 12, top: 8, bottom: 8 })
@@ -5010,7 +5014,7 @@ export struct DynamicTabPage {
         ? { width: 1.5, color: this.pal.accent }
         : Mat.floatingBorder(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .shadow(Mat.floatingShadow(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .systemMaterial(Mat.capsule(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
       .alignItems(VerticalAlign.Center)
       .scale({
         x: this.dragArmed ? 1.03 : (0.94 + Math.min(0.06, Math.abs(this.dragOffsetX) / 900)),
@@ -5530,7 +5534,11 @@ export struct DynamicTabPage {
             }
           })
           .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
-            HomeRcmdCache.setExternalScrollActive('dynamic_tab', scrollState !== ScrollState.Idle);
+            const scrollBusy: boolean = scrollState !== ScrollState.Idle;
+            if (scrollBusy !== this.lastExternalScrollActive) {
+              this.lastExternalScrollActive = scrollBusy;
+              HomeRcmdCache.setExternalScrollActive('dynamic_tab', scrollBusy);
+            }
             const y: number = this.scroller.currentOffset().yOffset;
             this.syncMasonryWindows(y, false);
             const isSc: boolean = y > 10;
@@ -5579,6 +5587,9 @@ export struct DynamicTabPage {
             return { offsetRemain: offset };
           })
           .onScrollStop(() => {
+            if (this.lastExternalScrollActive) {
+              this.lastExternalScrollActive = false;
+            }
             HomeRcmdCache.setExternalScrollActive('dynamic_tab', false);
             const y: number = this.scroller.currentOffset().yOffset;
             this.syncMasonryWindows(y, true);

@@ -230,7 +230,7 @@ export struct MineShortcutTile {
     .border(this.isFlatGridCell()
       ? { width: { bottom: 0.5, right: this.showRightHairline ? 0.5 : 0 }, color: Tokens.lineSoft }
       : Mat.cardBorder(this.hdsOn))
-    .shadow(this.isFlatGridCell() ? undefined : Mat.cardShadow(this.hdsOn))
+    .shadow(this.isFlatGridCell() ? undefined : Mat.feedCardShadow(this.hdsOn))
     .clip(true)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.isFlatGridCell() ? 0.98 : 0.96 })
     .gesture(

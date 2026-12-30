@@ -64,7 +64,14 @@ import {
 } from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { DOCK_GLASS_STRENGTH_DEFAULT, GLASS_DOCK_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
+import {
+  DOCK_GLASS_STRENGTH_DEFAULT,
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
+  GLASS_DOCK_ON_DEFAULT,
+  Mat,
+  resolveRegionGlassActive
+} from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion, MOTION_VIVID } from '../../common/Motion';
 import { ShellTabChoreographySpec, resolveShellTabChoreography } from '../../common/PageTransitionPolicy';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
@@ -115,6 +122,7 @@ struct CustomDockOrb {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') dockGlassStrength: number = DOCK_GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_DOCK_ON) glassDockOn: boolean = GLASS_DOCK_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -156,7 +164,7 @@ struct CustomDockOrb {
         .fontColor([
           shouldAccentDockItemIcon(this.itemId, this.active)
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)
+            : Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode)
         ])
     }
     .id(this.heroNodeId !== '' ? this.heroNodeId : ('dock_orb_' + this.itemId))
@@ -167,7 +175,7 @@ struct CustomDockOrb {
     .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode))
     .accessibilityText(dockItemTitle(this.itemId))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
@@ -251,6 +259,7 @@ export struct ShellPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') dockGlassStrength: number = DOCK_GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_DOCK_ON) glassDockOn: boolean = GLASS_DOCK_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
@@ -306,7 +315,9 @@ export struct ShellPage {
   @State private tabContentScale: number = 1;
   @State private tabAnimSeq: number = 0;
   private tabAnimTimer: number = -1;
+  @State private visitedHome: boolean = false;
   @State private visitedDynamic: boolean = false;
+  @State private visitedMine: boolean = false;
   @State private visitedListen: boolean = false;
   @State private dockHostWidthVp: number = 0;
   @State private dockLayoutReady: boolean = false;
@@ -426,8 +437,12 @@ export struct ShellPage {
   }
 
   private markTabVisited(i: number): void {
-    if (i === 1 && !this.visitedDynamic) {
+    if (i === 0 && !this.visitedHome) {
+      this.visitedHome = true;
+    } else if (i === 1 && !this.visitedDynamic) {
       this.visitedDynamic = true;
+    } else if (i === 2 && !this.visitedMine) {
+      this.visitedMine = true;
     } else if (i === 3 && !this.visitedListen) {
       this.visitedListen = true;
     }
@@ -1307,7 +1322,7 @@ export struct ShellPage {
           .maxFontScale(1.15)
           .fontColor([this.tabIdx === i
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
+            : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode)])
           .symbolEffect(Motion.replaceEffect(), this.tabSwitchTick)
 
         if (i === 1 && this.dynamicBadgeRenderState().visible) {
@@ -1350,7 +1365,7 @@ export struct ShellPage {
           .fontWeight(this.tabIdx === i ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.tabIdx === i
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.dockTabFg(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength))
+            : Mat.dockTabFg(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode))
       }
     }
     .id('dock_tab_' + dockIndexToTabId(i))
@@ -1385,14 +1400,14 @@ export struct ShellPage {
           .maxFontScale(1.15)
           .fontColor([shouldAccentDockItemIcon(id, false)
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
+            : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode)])
         if (!this.shouldHideCapsuleLabel()) {
           Text(dockButtonLabel(id))
             .fontSize(this.dockTabLabelFontSize())
             .maxFontScale(1.15)
             .maxLines(1)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.dockTabFg(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength))
+            .fontColor(Mat.dockTabFg(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode))
         }
       }
       .width('100%')
@@ -1454,7 +1469,7 @@ export struct ShellPage {
     .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode))
   }
 
   /** 紧贴主导航胶囊尺寸的横向 Tabs BarPosition.End 承载宿主：保留原生 ImmersiveMaterial 作用域且热区严格限定于胶囊自身 */
@@ -1506,7 +1521,7 @@ export struct ShellPage {
       SymbolGlyph($r('sys.symbol.magnifyingglass'))
         .fontSize(21)
         .maxFontScale(1.15)
-        .fontColor([Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
+        .fontColor([Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode)])
         .rotate({ angle: this.dockSwapSearchTilt })
         .animation(this.shouldAnimateDockPosition() ? this.dockSwapIconAnim() : null)
     }
@@ -1518,7 +1533,7 @@ export struct ShellPage {
     .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.openSearch();
@@ -1575,7 +1590,7 @@ export struct ShellPage {
         .maxFontScale(1.15)
         .fontColor([shouldAccentDockItemIcon('story', false)
           ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-          : Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
+          : Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode)])
         .rotate({ angle: this.dockSwapStoryTilt })
         .animation(this.shouldAnimateDockPosition() ? this.dockSwapIconAnim() : null)
     }
@@ -1587,7 +1602,7 @@ export struct ShellPage {
     .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength, this.floatingGlassInvertMode))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.openStory();
@@ -1711,14 +1726,16 @@ export struct ShellPage {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      // 主内容区（页签保活切换，彻底脱离整宽 Tabs TabBar 触控拦截，底部区域全屏自由滑动）
+      // 主内容区（页签按需懒挂载 + 保活切换，冷启动首帧仅构建当前落地页签，彻底脱离整宽 Tabs TabBar 触控拦截）
       Stack() {
-        Column() {
-          HomeTabPage()
+        if (this.visitedHome || this.tabIdx === 0) {
+          Column() {
+            HomeTabPage()
+          }
+          .width('100%')
+          .height('100%')
+          .visibility(this.tabIdx === 0 ? Visibility.Visible : Visibility.None)
         }
-        .width('100%')
-        .height('100%')
-        .visibility(this.tabIdx === 0 ? Visibility.Visible : Visibility.None)
 
         if (this.visitedDynamic || this.tabIdx === 1) {
           Column() {
@@ -1729,12 +1746,14 @@ export struct ShellPage {
           .visibility(this.tabIdx === 1 ? Visibility.Visible : Visibility.None)
         }
 
-        Column() {
-          MineTabPage()
+        if (this.visitedMine || this.tabIdx === 2) {
+          Column() {
+            MineTabPage()
+          }
+          .width('100%')
+          .height('100%')
+          .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
         }
-        .width('100%')
-        .height('100%')
-        .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
 
         if (this.listenEntryOn && (this.visitedListen || this.tabIdx === 3)) {
           Column() {

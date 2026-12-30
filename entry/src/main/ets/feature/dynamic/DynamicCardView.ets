@@ -16,6 +16,7 @@ import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { RichEmoteText } from '../../common/RichEmoteText';
+import { resolveDynamicMediaSourceSize } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { Tokens } from '../../common/Tokens';
@@ -1257,6 +1258,7 @@ export struct DynamicFeedCard {
               .height('100%')
               .objectFit(ImageFit.Cover)
               .autoResize(true)
+              .sourceSize(resolveDynamicMediaSourceSize('list_thumb'))
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim &&
@@ -1869,6 +1871,7 @@ export struct DynamicFeedCard {
               .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
               .autoResize(true)
+              .sourceSize(resolveDynamicMediaSourceSize(isLarge ? 'video_large' : 'video_cover'))
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim) {
@@ -2042,6 +2045,7 @@ export struct DynamicFeedCard {
               .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
               .autoResize(true)
+              .sourceSize(resolveDynamicMediaSourceSize(isLarge ? 'video_large' : 'video_cover'))
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim) {
@@ -2176,6 +2180,7 @@ export struct DynamicFeedCard {
               .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
               .autoResize(true)
+              .sourceSize(resolveDynamicMediaSourceSize(isLarge ? 'video_large' : 'video_cover'))
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim) {
@@ -2250,6 +2255,7 @@ export struct DynamicFeedCard {
             .borderRadius(Tokens.rSm)
             .objectFit(ImageFit.Cover)
             .autoResize(true)
+            .sourceSize(resolveDynamicMediaSourceSize('single_dense'))
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
               if (this.isSwipeClickBlocked()) {
@@ -2267,6 +2273,7 @@ export struct DynamicFeedCard {
               .borderRadius(this.mediaCornerRadius(false))
               .objectFit(ImageFit.Cover)
               .autoResize(true)
+              .sourceSize(resolveDynamicMediaSourceSize('single_large'))
               .backgroundColor(Tokens.surface2)
               .gesture(
                 LongPressGesture({ repeat: false, duration: 400 })
@@ -2308,6 +2315,7 @@ export struct DynamicFeedCard {
             .borderRadius(this.mediaCornerRadius(false))
             .objectFit(ImageFit.Cover)
             .autoResize(true)
+            .sourceSize(resolveDynamicMediaSourceSize('single_card'))
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
               if (this.isSwipeClickBlocked()) {
@@ -2327,6 +2335,7 @@ export struct DynamicFeedCard {
               .borderRadius(Tokens.rSm)
               .objectFit(ImageFit.Cover)
               .autoResize(true)
+              .sourceSize(resolveDynamicMediaSourceSize('single_dense'))
               .backgroundColor(Tokens.surface2)
             Text(item.images.length + '图')
               .fontSize(9.5)
@@ -2364,6 +2373,7 @@ export struct DynamicFeedCard {
                       .borderRadius(Tokens.rSm)
                       .objectFit(ImageFit.Cover)
                       .autoResize(true)
+                      .sourceSize(resolveDynamicMediaSourceSize('compact_cell'))
                       .backgroundColor(Tokens.surface2)
                     if (item.images.length > 4 && rIdx === 1 && cIdx === 1) {
                       Stack({ alignContent: Alignment.Center }) {
@@ -2418,6 +2428,7 @@ export struct DynamicFeedCard {
                       .borderRadius(Tokens.rSm)
                       .objectFit(ImageFit.Cover)
                       .autoResize(true)
+                      .sourceSize(resolveDynamicMediaSourceSize('grid_cell'))
                       .backgroundColor(Tokens.surface2)
                       .gesture(
                         LongPressGesture({ repeat: false, duration: 400 })
@@ -2486,6 +2497,7 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
+                    .sourceSize(resolveDynamicMediaSourceSize('grid_cell'))
                     .backgroundColor(Tokens.surface2)
                     .onClick(() => {
                       if (this.isSwipeClickBlocked()) {
@@ -2605,6 +2617,7 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
+                    .sourceSize(resolveDynamicMediaSourceSize('video_cover'))
                     .backgroundColor(Tokens.surface3)
                   if (this.isOrigChargeDyn(item)) {
                     ChargeCoverBadge({ compact: true })
@@ -2651,6 +2664,7 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
+                    .sourceSize(resolveDynamicMediaSourceSize('list_thumb'))
                   if (this.isOrigChargeDyn(item)) {
                     ChargeCoverBadge({ compact: true })
                       .position({ x: 3, y: 3 })
@@ -2698,6 +2712,7 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
+                    .sourceSize(resolveDynamicMediaSourceSize('video_cover'))
                     .backgroundColor(Tokens.surface3)
                   Text(this.pgcBadgeLabel(item.origItem))
                     .fontSize(9)
@@ -2732,6 +2747,7 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
+                    .sourceSize(resolveDynamicMediaSourceSize('list_thumb'))
                     .backgroundColor(Tokens.surface3)
                   Text(this.pgcBadgeLabel(item.origItem))
                     .fontSize(8.5)
@@ -2770,6 +2786,7 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
+                    .sourceSize(resolveDynamicMediaSourceSize('video_cover'))
                     .backgroundColor(Tokens.surface3)
                   Text(this.curOrigLiveOnline() ? '直播中' : '未开播')
                     .fontSize(9)
@@ -2822,6 +2839,7 @@ export struct DynamicFeedCard {
                   .borderRadius(Tokens.rSm)
                   .objectFit(ImageFit.Cover)
                   .autoResize(true)
+                  .sourceSize(resolveDynamicMediaSourceSize('list_thumb'))
                   .backgroundColor(Tokens.surface3)
                 Column({ space: 4 }) {
                   Text(this.curOrigLiveOnline() ? '直播中' : '未开播')
@@ -2873,6 +2891,7 @@ export struct DynamicFeedCard {
                 .borderRadius(Tokens.rSm)
                 .objectFit(ImageFit.Cover)
                 .autoResize(true)
+                .sourceSize(resolveDynamicMediaSourceSize('single_dense'))
                 .backgroundColor(Tokens.surface3)
                 .onClick(() => {
                   if (this.isSwipeClickBlocked()) {
@@ -2893,6 +2912,7 @@ export struct DynamicFeedCard {
                   .borderRadius(Tokens.rSm)
                   .objectFit(ImageFit.Cover)
                   .autoResize(true)
+                  .sourceSize(resolveDynamicMediaSourceSize('single_large'))
                   .backgroundColor(Tokens.surface3)
                   .gesture(
                     LongPressGesture({ repeat: false, duration: 400 })
@@ -2940,6 +2960,7 @@ export struct DynamicFeedCard {
                 .borderRadius(Tokens.rSm)
                 .objectFit(ImageFit.Cover)
                 .autoResize(true)
+                .sourceSize(resolveDynamicMediaSourceSize('single_card'))
                 .backgroundColor(Tokens.surface3)
                 .onClick(() => {
                   if (this.isSwipeClickBlocked()) {
@@ -2962,6 +2983,7 @@ export struct DynamicFeedCard {
                   .borderRadius(Tokens.rSm)
                   .objectFit(ImageFit.Cover)
                   .autoResize(true)
+                  .sourceSize(resolveDynamicMediaSourceSize('single_dense'))
                   .backgroundColor(Tokens.surface3)
                 Text(this.origImagesOf(item).length + '图')
                   .fontSize(9.5)
@@ -3002,6 +3024,7 @@ export struct DynamicFeedCard {
                           .borderRadius(Tokens.rSm)
                           .objectFit(ImageFit.Cover)
                           .autoResize(true)
+                          .sourceSize(resolveDynamicMediaSourceSize('compact_cell'))
                           .backgroundColor(Tokens.surface3)
                         if (this.origImagesOf(item).length > 4 && rIdx === 1 && cIdx === 1) {
                           Stack({ alignContent: Alignment.Center }) {
@@ -3057,6 +3080,7 @@ export struct DynamicFeedCard {
                           .borderRadius(Tokens.rSm)
                           .objectFit(ImageFit.Cover)
                           .autoResize(true)
+                          .sourceSize(resolveDynamicMediaSourceSize('grid_cell'))
                           .backgroundColor(Tokens.surface3)
                           .gesture(
                             LongPressGesture({ repeat: false, duration: 400 })
@@ -3131,6 +3155,7 @@ export struct DynamicFeedCard {
                         .borderRadius(Tokens.rSm)
                         .objectFit(ImageFit.Cover)
                         .autoResize(true)
+                        .sourceSize(resolveDynamicMediaSourceSize('grid_cell'))
                         .backgroundColor(Tokens.surface3)
                         .onClick(() => {
                           if (this.isSwipeClickBlocked()) {

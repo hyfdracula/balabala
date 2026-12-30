@@ -901,6 +901,8 @@ export class VideoCollapseHostState {
   settleTargetControlsOpacity: number = 1;
   settleStartCollapsedOpacity: number = 0;
   settleTargetCollapsedOpacity: number = 0;
+  compCollapsedBarTopPad: number = 0;
+  restingDockedProgress: number = 0;
 
   private memoProgress: number = Number.NaN;
   private memoBoundsRef: VideoCollapseBounds = EMPTY_COLLAPSE_BOUNDS;
@@ -922,7 +924,8 @@ export class VideoCollapseHostState {
     topInset: number,
     topHandleH: number = 0,
     expandTargetTopHandleH: number = 0,
-    danmakuTopSafePad: number = 0
+    danmakuTopSafePad: number = 0,
+    collapsedBarTopPad: number = 0
   ): number {
     this.animSeq += 1;
     if (!alreadyCompositing) {
@@ -937,6 +940,9 @@ export class VideoCollapseHostState {
         : 0;
       this.compDanmakuTopSafePad = Number.isFinite(danmakuTopSafePad) && danmakuTopSafePad > 0
         ? danmakuTopSafePad
+        : 0;
+      this.compCollapsedBarTopPad = Number.isFinite(collapsedBarTopPad) && collapsedBarTopPad > 0
+        ? collapsedBarTopPad
         : 0;
       this.collapsedNormalH = bounds.normalH > VIDEO_COLLAPSE_STAGE_HEIGHT_VP ? bounds.normalH : 220;
       this.collapsedIdlePose = null;
@@ -958,6 +964,21 @@ export class VideoCollapseHostState {
     this.dockedIdlePose = null;
     this.dockedMemoProgress = Number.NaN;
     this.memoProgress = Number.NaN;
+  }
+
+  syncRestingProgress(finalCollapsed: boolean, finalProgress: number): void {
+    const p: number = clampUnit(finalProgress);
+    this.restingDockedProgress = (!finalCollapsed && p > 0.001 && p < 0.999) ? p : 0;
+  }
+
+  resolveToggleExpandedDisplay(videoCollapsed: boolean): boolean {
+    if (videoCollapsed) {
+      return true;
+    }
+    if (this.settleActive) {
+      return this.settleTargetProgress >= 0.5;
+    }
+    return this.restingDockedProgress >= 0.5;
   }
 
   nextAnimSeq(): number {
@@ -1624,4 +1645,23 @@ export class VideoCollapseDragTracker {
     this.resetDrag();
     this.lastDragEndedAt = 0;
   }
+}
+
+/**
+ * 严禁对包含可滚动 `List`（评论区/简介相关推荐）的 `Swiper` 开启 `.renderGroup(true)`：
+ * `hitrace` 实测开启后 `List predict v2` 与排序点击态会在单次收起/展开动画中触发 5~13 次全屏离屏 FBO 重建（单帧 103~164ms）。
+ */
+export function shouldEnableVideoCollapsePanelRenderGroup(): boolean {
+  return false;
+}
+
+/**
+ * 视频舞台处于 GPU 伸缩合成（评论区收起/展开、竖屏下拉放大）或已完全收起为 48vp 顶栏期间，
+ * 暂停 10Hz `currentMs` UI 进度刷新，消除动画中途由进度条触发的多余子树重绘。
+ */
+export function shouldPausePlayerProgressUiDuringStageMotion(
+  stageGpuCompositing: boolean,
+  videoCollapsed: boolean
+): boolean {
+  return stageGpuCompositing || videoCollapsed;
 }

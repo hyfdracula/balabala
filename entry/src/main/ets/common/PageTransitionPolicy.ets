@@ -113,9 +113,9 @@ export function isBlurHeavyDynamicNavRoute(routeName: string): boolean {
 /**
  * 判定导航转场是否必须采用「不缩放、不渐隐」的纯水平滑动：
  * - 深色视频舞台页（player / story / live）含实时视频 Surface，必须纯平移防黑帧与边缘露白；
- * - 图文/动态详情页（dynamic_detail / article_detail，不含主壳空路由）含多层磨砂玻璃与大图内容，
- *   整页围绕 centerY 缩放会让首屏内容先从下方缩小态上移放大（#773 组件错位/上缩感），
- *   同时叠加透明度渐隐在重磨砂页上会产生双页重影与逐帧重采样掉帧；改为不透明纯水平滑动即可彻底消除。
+ * - 图文/动态详情页（dynamic_detail / article_detail，不含主壳空路由）与设置类页（settings / settings_*）
+ *   含多层磨砂顶栏与成组阴影卡片，整页围绕 centerY 缩放并叠加透明度渐隐不仅会让底层主壳页（如「我的」页及三组
+ *   液态玻璃底栏）逐帧触发缩放重采样与离屏 saveLayer，还会让高密度设置页退场掉帧；改为不透明纯水平滑动即可消除。
  */
 export function isSlideOnlyNavRoute(routeName: string): boolean {
   if (isDarkSurfaceNavRoute(routeName)) {
@@ -124,7 +124,7 @@ export function isSlideOnlyNavRoute(routeName: string): boolean {
   if (routeName === '') {
     return false;
   }
-  return isBlurHeavyDynamicNavRoute(routeName);
+  return isBlurHeavyDynamicNavRoute(routeName) || isBloomEnterNavRoute(routeName);
 }
 
 /**
@@ -132,20 +132,59 @@ export function isSlideOnlyNavRoute(routeName: string): boolean {
  * - 实时视频舞台页（player / story / live）含活跃 XComponent Surface，始终禁用防黑帧与逐帧失效；
  * - 主壳 NavBar（空路由名）及图文/动态详情页（dynamic_detail / article_detail）含多层 ImmersiveMaterial/BackgroundBlur
  *   与多列动态瀑布流，实测在 Rosen 上整页合批反而导致 PUSH 均帧耗升至 72ms、POP 峰值飙至 148ms，必须禁用；
- * - 设置类页在推入（PUSH）期存在子卡片瀑布入场，推入侧禁用，退场（POP）与常规静态列表页可安全合批。
+ * - 设置类页（settings / settings_*）含磨砂标题栏与高密度卡片组，实测无论推入（瀑布入场）还是退场（POP 首帧同步
+ *   离屏 FBO 烘焙可达 105~455ms）启用 renderGroup 都会触发严重单帧尖峰，双方向统一禁用。
  */
 export function shouldEnableTransitionRenderGroup(
   routeName: string,
-  isPushLike: boolean,
-  isFromSurface: boolean
+  _isPushLike: boolean,
+  _isFromSurface: boolean
 ): boolean {
-  if (isDarkSurfaceNavRoute(routeName) || isBlurHeavyDynamicNavRoute(routeName)) {
-    return false;
-  }
-  if (isPushLike && !isFromSurface && isBloomEnterNavRoute(routeName)) {
+  if (
+    isDarkSurfaceNavRoute(routeName) ||
+    isBlurHeavyDynamicNavRoute(routeName) ||
+    isBloomEnterNavRoute(routeName)
+  ) {
     return false;
   }
   return true;
+}
+
+/**
+ * 计算灵动档弹簧 POP 退场的紧凑视觉落位收口时长（ms）：
+ * - 截断人眼已不可感知的亚像素弹簧长尾（~1.22x 标称时长，至少 nominal+48ms 且不超过 fallbackMs），
+ *   避免退回「我的」/首页后继续拖尾至 505ms 兜底才释放转场锁与销毁旧页。
+ */
+export function resolveNavPopSpringSettleMs(stepSpec: PageSpringSpec): number {
+  const nominal: number = Number.isFinite(stepSpec.nominalMs) && stepSpec.nominalMs > 0
+    ? Math.round(stepSpec.nominalMs)
+    : 285;
+  const fallback: number = Number.isFinite(stepSpec.fallbackMs) && stepSpec.fallbackMs > 0
+    ? Math.round(stepSpec.fallbackMs)
+    : 505;
+  const desired: number = Math.max(nominal + 48, Math.round(nominal * 1.22));
+  return Math.min(fallback, desired);
+}
+
+/**
+ * 计算 `NavPathStack.setInterception.didShow` 阶段对 `nav_intercept` 动画优先级的短桥接时长（ms）：
+ * - 鸿蒙 ArkUI 实测 `didShow` 会在 `customNavContentTransition` 启动前 ~8~12ms 触发；
+ * - 若在动画转场中于 `didShow` 立刻释放优先级，底层页（如「我的」页）的可见性监听会抢在 POP 第 0 帧发起网络拉数与状态写入，
+ *   改为保留 180ms 短桥接，由 `PageTransitionEngine` 接管 `nav_page` 后立刻交接释放（无自定义转场时自动超时清零）。
+ */
+export function resolveNavInterceptDidShowHoldMs(isAnimated: boolean): number {
+  return isAnimated ? 180 : 0;
+}
+
+/**
+ * 判定底层主页回到前台时是否应将非关键回前景刷新延后至转场落位后再执行：
+ * - 同时覆盖底栏切页与任意二级页（如设置页/历史页）POP 退回场景，杜绝退场中段异步回包改写 `@State` 触发重排掉帧。
+ */
+export function shouldDeferForegroundResumeHydration(
+  transitionPriorityActive: boolean,
+  navTransitionInFlight: boolean
+): boolean {
+  return transitionPriorityActive || navTransitionInFlight;
 }
 
 /**

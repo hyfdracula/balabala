@@ -44,50 +44,64 @@ export class MineHistoryEntry {
     this.syncFields(item);
   }
 
-  private syncFields(next: VideoCardItem): void {
+  private syncFields(next: VideoCardItem): boolean {
     const nextLiveStatus: number = next.liveStatus !== undefined ? next.liveStatus : 0;
     const nextBangumi: boolean = next.isBangumi === true;
+    let changed: boolean = false;
     if (this.bvid !== next.bvid) {
       this.bvid = next.bvid;
+      changed = true;
     }
     if (this.title !== next.title) {
       this.title = next.title;
+      changed = true;
     }
     if (this.cover !== next.cover) {
       this.cover = next.cover;
+      changed = true;
     }
     if (this.ownerName !== next.ownerName) {
       this.ownerName = next.ownerName;
+      changed = true;
     }
     if (this.ownerMid !== next.ownerMid) {
       this.ownerMid = next.ownerMid;
+      changed = true;
     }
     if (this.duration !== next.duration) {
       this.duration = next.duration;
+      changed = true;
     }
     if (this.progressSec !== next.progressSec) {
       this.progressSec = next.progressSec;
+      changed = true;
     }
     if (this.badgeText !== next.badgeText) {
       this.badgeText = next.badgeText;
+      changed = true;
     }
     if (this.tname !== next.tname) {
       this.tname = next.tname;
+      changed = true;
     }
     if (this.isLive !== next.isLive) {
       this.isLive = next.isLive;
+      changed = true;
     }
     if (this.liveStatus !== nextLiveStatus) {
       this.liveStatus = nextLiveStatus;
+      changed = true;
     }
     if (this.isBangumi !== nextBangumi) {
       this.isBangumi = nextBangumi;
+      changed = true;
     }
     this.item = next;
+    return changed;
   }
 
-  updateFrom(next: VideoCardItem): void {
-    this.syncFields(next);
+  updateFrom(next: VideoCardItem): boolean {
+    return this.syncFields(next);
   }
 }
 

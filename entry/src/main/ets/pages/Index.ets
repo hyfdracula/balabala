@@ -106,6 +106,7 @@ import {
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../common/Motion';
 import { pushFreshPlayerRoute } from '../common/NavRouteHelper';
 import { NavBarTransitionHost, PageTransitionEngine } from '../common/PageTransitionEngine';
+import { resolveNavInterceptDidShowHoldMs } from '../common/PageTransitionPolicy';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { StorageKeys } from '../common/StorageKeys';
@@ -128,6 +129,8 @@ import {
   WhisperChatRouteParam
 } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
+import { AvPlayerController } from '../core/player/AvPlayerController';
+import { LocalMpdServer } from '../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
@@ -426,11 +429,16 @@ struct Index {
   }
 
   aboutToAppear(): void {
-    PrefsStore.setFlushBusyChecker((): boolean => {
+    const uiBusyChecker: () => boolean = (): boolean => {
       return HomeRcmdCache.isUserScrolling() ||
         Motion.isTransitionPriorityActive() ||
-        HeroTransition.isNavTransitionInFlight();
-    });
+        HeroTransition.isNavTransitionInFlight() ||
+        PageTransitionEngine.isTransitionInFlight();
+    };
+    PrefsStore.setFlushBusyChecker(uiBusyChecker);
+    SafeArea.setPersistBusyChecker(uiBusyChecker);
+    AvPlayerController.setWarmPoolBusyChecker(uiBusyChecker);
+    LocalMpdServer.setUiBusyChecker(uiBusyChecker);
     const cfg = PrefsStore.settings();
     this.themeMode = cfg.themeMode;
     this.privacyAccepted = PrefsStore.isPrivacyAccepted();
@@ -453,8 +461,13 @@ struct Index {
             Motion.beginTransitionPriority('nav_intercept', Motion.scaleDuration(520, undefined, 240));
           }
         },
-        didShow: () => {
-          Motion.endTransitionPriority('nav_intercept');
+        didShow: (_from, _to, _operation, isAnimated: boolean) => {
+          const bridgeHoldMs: number = resolveNavInterceptDidShowHoldMs(isAnimated);
+          if (bridgeHoldMs > 0) {
+            Motion.beginTransitionPriority('nav_intercept', bridgeHoldMs);
+          } else {
+            Motion.endTransitionPriority('nav_intercept');
+          }
           this.syncNavRouteState();
         }
       });
@@ -465,6 +478,9 @@ struct Index {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     PrefsStore.setFlushBusyChecker(null);
+    SafeArea.setPersistBusyChecker(null);
+    AvPlayerController.setWarmPoolBusyChecker(null);
+    LocalMpdServer.setUiBusyChecker(null);
     this.bigImgShareSeq += 1;
     this.finishLaunchSplash();
     QuietStartUpdateService.cancelPendingStartupCheck();

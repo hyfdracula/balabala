@@ -49,9 +49,16 @@ import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import {
+  COLD_START_BG_WARM_DELAY_MS,
+  HOME_COLD_START_EXPAND_DELAY_MS,
+  HOME_COLD_START_STEP_ROWS,
+  markHomeSubVisitedMask,
   resolveHomeWindowOverscanVp,
+  resolveInitialColdStartWindowEnd,
   shouldDeferHomeSnapshotDuringScroll,
-  shouldRunHomeWindowSyncOnScroll
+  shouldMountHomeSubCanvas,
+  shouldRunHomeWindowSyncOnScroll,
+  stepHomeViewportWindow
 } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -161,7 +168,39 @@ export class HomePaneBridge {
   pendingSubNum: number | undefined = undefined;
   private subStrHandler: ((next: string) => void) | null = null;
   private subNumHandler: ((next: number) => void) | null = null;
-  ensureLoaded: (triggerBloom: boolean) => void = () => {};
+  private paneWakeupHandler: (() => void) | null = null;
+  private ensureLoadedHandler: ((triggerBloom: boolean) => void) | null = null;
+  private pendingEnsureLoaded: boolean = false;
+  private pendingEnsureBloom: boolean = false;
+  ensureLoaded: (triggerBloom: boolean) => void = (triggerBloom: boolean) => {
+    if (this.paneWakeupHandler !== null) {
+      this.paneWakeupHandler();
+    }
+    if (this.ensureLoadedHandler !== null) {
+      this.ensureLoadedHandler(triggerBloom);
+      return;
+    }
+    this.pendingEnsureLoaded = true;
+    this.pendingEnsureBloom = this.pendingEnsureBloom || triggerBloom;
+  };
+  bindPaneWakeup(onWakeup: () => void): void {
+    this.paneWakeupHandler = onWakeup;
+  }
+  unbindPaneWakeup(): void {
+    this.paneWakeupHandler = null;
+  }
+  bindEnsureLoaded(handler: (triggerBloom: boolean) => void): void {
+    this.ensureLoadedHandler = handler;
+    if (this.pendingEnsureLoaded) {
+      const bloom: boolean = this.pendingEnsureBloom;
+      this.pendingEnsureLoaded = false;
+      this.pendingEnsureBloom = false;
+      handler(bloom);
+    }
+  }
+  unbindEnsureLoaded(): void {
+    this.ensureLoadedHandler = null;
+  }
   scrollToTop: (andRefresh: boolean) => void = () => {};
   refresh: (triggerBloom: boolean) => void = () => {};
   onAuthRefresh: () => void = () => {};
@@ -287,7 +326,7 @@ export struct HomeFeedCanvas {
   @State private errorMsg: string = '';
   @State private failedHeroCoverUrls: string[] = [];
   @State private windowStart: number = 0;
-  @State private windowEnd: number = 34;
+  @State private windowEnd: number = 12;
 
   private degradedSessionKeys: Set<string> = new Set<string>();
 
@@ -313,6 +352,8 @@ export struct HomeFeedCanvas {
   private resizeAnchorTimer: number = -1;
   private deferredPushTimer: number = -1;
   private viewportFillTimer: number = -1;
+  private coldStartExpandTimer: number = -1;
+  private coldStartBgTimer: number = -1;
   private lastOpenPushAt: number = 0;
   private scrollContentH: number = 0;
   private autoFillKey: string = '';
@@ -451,15 +492,85 @@ export struct HomeFeedCanvas {
       clearTimeout(this.viewportFillTimer);
       this.viewportFillTimer = -1;
     }
+    this.clearColdStartExpandTimer();
+    this.clearColdStartBgTimer();
+    this.bridge.unbindEnsureLoaded();
+  }
+
+  private clearColdStartExpandTimer(): void {
+    if (this.coldStartExpandTimer >= 0) {
+      clearTimeout(this.coldStartExpandTimer);
+      this.coldStartExpandTimer = -1;
+    }
+  }
+
+  private clearColdStartBgTimer(): void {
+    if (this.coldStartBgTimer >= 0) {
+      clearTimeout(this.coldStartBgTimer);
+      this.coldStartBgTimer = -1;
+    }
+  }
+
+  private scheduleColdStartWindowExpand(targetEnd: number): void {
+    this.clearColdStartExpandTimer();
+    this.coldStartExpandTimer = setTimeout(() => {
+      this.coldStartExpandTimer = -1;
+      if (!this.isActive || this.morphActive || this.lastScrollY > 24 || this.windowStart > 0) {
+        return;
+      }
+      const gridLen: number = this.gridCountFast();
+      const safeTarget: number = Math.min(gridLen, targetEnd);
+      if (safeTarget <= 0 || this.windowEnd >= safeTarget) {
+        return;
+      }
+      const stepItems: number = Math.max(2, this.cachedProbeCols * HOME_COLD_START_STEP_ROWS);
+      const nextEnd: number = Math.min(safeTarget, this.windowEnd + stepItems);
+      if (nextEnd !== this.windowEnd) {
+        this.windowEnd = nextEnd;
+      }
+      if (this.windowEnd < safeTarget) {
+        this.scheduleColdStartWindowExpand(safeTarget);
+      }
+    }, HOME_COLD_START_EXPAND_DELAY_MS);
+  }
+
+  private scheduleColdStartBgTasks(
+    items: VideoCardItem[],
+    cacheCovers: boolean,
+    preconnectCdn: boolean,
+    scheduleRefill: boolean
+  ): void {
+    this.clearColdStartBgTimer();
+    const seqAtSchedule: number = this.loadSeq;
+    const batch: VideoCardItem[] = items.slice();
+    this.coldStartBgTimer = setTimeout(() => {
+      this.coldStartBgTimer = -1;
+      if (this.tabId !== 'rcmd' || seqAtSchedule !== this.loadSeq) {
+        return;
+      }
+      if (cacheCovers && batch.length > 0) {
+        HomeRcmdCache.cacheItemsCoversInBackground(batch);
+      }
+      if (preconnectCdn) {
+        LocalMpdServer.shared().preconnectCdn();
+      }
+      if (scheduleRefill && batch.length > 0) {
+        HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), batch);
+      }
+      if (batch.length > 0) {
+        this.syncRcmdFollowStatesAsync(batch);
+        this.syncRcmdPubdatesAsync(batch);
+      }
+    }, COLD_START_BG_WARM_DELAY_MS);
   }
 
   private bindBridge(): void {
-    this.bridge.ensureLoaded = (triggerBloom: boolean) => {
+    this.bridge.bindEnsureLoaded((triggerBloom: boolean) => {
       if (this.pendingViewportSync || this.feedWinWidthVp !== this.upstreamWinWidthVp || this.feedWidthVp !== this.upstreamFeedWidthVp) {
         this.syncViewportFromUpstream();
       }
       this.ensureLoaded(triggerBloom);
-    };
+    });
     this.bridge.scrollToTop = (andRefresh: boolean) => {
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
@@ -585,13 +696,13 @@ export struct HomeFeedCanvas {
         this.firstRcmdLoaded = true;
         this.pageNum = 2;
         this.refreshDividerCount = HomeRcmdCache.getSessionDividerCount();
-        this.setFeedItems(session, false);
+        this.setFeedItems(session, false, false, true);
         if (triggerBloom) {
           this.triggerWaveReveal();
         } else {
           this.listEntered = true;
         }
-        HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), session);
+        this.scheduleColdStartBgTasks(session, false, false, true);
         return;
       }
 
@@ -601,13 +712,11 @@ export struct HomeFeedCanvas {
         this.firstRcmdLoaded = true;
         this.pageNum = 2;
         this.refreshDividerCount = 0;
-        this.setFeedItems(snap, false);
+        this.setFeedItems(snap, false, false, true);
         this.listEntered = true;
         HomeRcmdCache.setSessionItems(snap, 0);
         this.markRcmdDisplayed(snap);
-        HomeRcmdCache.cacheItemsCoversInBackground(snap);
-        LocalMpdServer.shared().preconnectCdn();
-        HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), snap);
+        this.scheduleColdStartBgTasks(snap, true, true, true);
         DiagLog.record('CACHE', 'RCMD_COLD_KEEP_SNAP items=' + String(snap.length));
         return;
       }
@@ -632,19 +741,18 @@ export struct HomeFeedCanvas {
         }
         this.firstRcmdLoaded = true;
         this.pageNum = 2;
-        this.setFeedItems(display, false);
+        this.setFeedItems(display, false, false, true);
         this.triggerWaveReveal();
         PrefsStore.saveHomeSnapshot(display, HomeRcmdCache.snapshotContextKey());
         HomeRcmdCache.setSessionItems(display, this.refreshDividerCount);
         this.markRcmdDisplayed(pooled);
-        LocalMpdServer.shared().preconnectCdn();
-        HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), display);
+        this.scheduleColdStartBgTasks(display, false, true, true);
         return;
       }
 
       if (snap.length > 0) {
         this.refreshDividerCount = 0;
-        this.setFeedItems(snap, false);
+        this.setFeedItems(snap, false, false, true);
         this.triggerWaveReveal();
         void this.loadChannel(true, false);
         return;
@@ -1021,6 +1129,9 @@ export struct HomeFeedCanvas {
   /** 分块渐进可视窗裁剪：滑动期每次按 1 行（2~3 张卡片）小步长配合 @Reusable 池就地复用，彻底消除整批建树/销毁引发的瞬时掉帧 */
   private syncViewportWindow(scrollY: number, force: boolean, layoutOverride?: string): void {
     this.lastWindowSyncY = scrollY;
+    if (scrollY > 24 || force) {
+      this.clearColdStartExpandTimer();
+    }
     if (this.isBangumiStyle()) {
       this.syncBangumiWindow(scrollY, force);
       return;
@@ -1041,44 +1152,31 @@ export struct HomeFeedCanvas {
     const gridTopOff: number = FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()) + this.heroOffsetVp();
     const relY: number = Math.max(0, scrollY - gridTopOff);
 
-    if (!force && this.dividerAfterIdx <= 0) {
-      const visibleStartRow: number = Math.max(0, Math.floor(relY / rowStep));
-      const visibleEndRow: number = Math.ceil((relY + vpH) / rowStep);
-      const curStartRow: number = Math.floor(this.windowStart / cols);
-      const curEndRow: number = Math.ceil(this.windowEnd / cols);
-      const needShiftUp: boolean = this.windowStart > 0 && visibleStartRow < (curStartRow + 1);
-      const needShiftDown: boolean = this.windowEnd < gridLen && visibleEndRow > (curEndRow - 2);
-      if (!needShiftUp && !needShiftDown) {
-        return;
+    if (!force) {
+      const bounds: number[] = this.computeWindowBounds(scrollY, layout, gridLen);
+      const stepRes = stepHomeViewportWindow({
+        relY: relY,
+        viewportH: vpH,
+        rowStep: rowStep,
+        cols: cols,
+        gridLen: gridLen,
+        curStart: this.windowStart,
+        curEnd: this.windowEnd,
+        targetStart: bounds[0],
+        targetEnd: bounds[1],
+        dividerAfterIdx: this.dividerAfterIdx,
+        dividerHeightVp: HOME_REFRESH_DIVIDER_HEIGHT_VP,
+        gapY: this.cachedProbeGapY
+      });
+      if (stepRes.changed) {
+        if (this.windowStart !== stepRes.start) {
+          this.windowStart = stepRes.start;
+        }
+        if (this.windowEnd !== stepRes.end) {
+          this.windowEnd = stepRes.end;
+        }
       }
-      // 常规连续滑动时每次仅平滑推进 1 行，极端快速甩滑越界时直接对齐目标视窗防白屏
-      const viewportCovered: boolean = visibleStartRow >= curStartRow && visibleEndRow <= curEndRow;
-      if (viewportCovered) {
-        const bounds: number[] = this.computeWindowBounds(scrollY, layout, gridLen);
-        const targetStartRow: number = Math.floor(bounds[0] / cols);
-        const targetEndRow: number = Math.ceil(bounds[1] / cols);
-        let nextStartRow: number = curStartRow;
-        let nextEndRow: number = curEndRow;
-        if (targetStartRow > curStartRow) {
-          nextStartRow = Math.min(targetStartRow, curStartRow + 1);
-        } else if (targetStartRow < curStartRow) {
-          nextStartRow = Math.max(targetStartRow, curStartRow - 1);
-        }
-        if (targetEndRow > curEndRow) {
-          nextEndRow = Math.min(targetEndRow, curEndRow + 1);
-        } else if (targetEndRow < curEndRow) {
-          nextEndRow = Math.max(targetEndRow, curEndRow - 1);
-        }
-        const nextStartIdx: number = Math.max(0, Math.min(nextStartRow * cols, Math.max(0, gridLen - 1)));
-        const nextEndIdx: number = Math.max(nextStartIdx + cols * 4, nextEndRow * cols);
-        if (this.windowStart !== nextStartIdx) {
-          this.windowStart = nextStartIdx;
-        }
-        if (this.windowEnd !== nextEndIdx) {
-          this.windowEnd = nextEndIdx;
-        }
-        return;
-      }
+      return;
     }
 
     const bounds: number[] = this.computeWindowBounds(scrollY, layout, gridLen);
@@ -1138,6 +1236,7 @@ export struct HomeFeedCanvas {
     }
 
     // 切列变形前取旧/新两套可视窗并集，保证起止同屏卡片均保持常驻完成一镜到底飞行
+    this.clearColdStartExpandTimer();
     const oldWin: number[] = this.computeWindowBounds(scrollY, oldLayout, gridCount);
     const newWin: number[] = this.computeWindowBounds(targetScrollY, nextLayout, gridCount);
     this.windowStart = Math.min(oldWin[0], newWin[0]);
@@ -1357,7 +1456,13 @@ export struct HomeFeedCanvas {
     });
   }
 
-  private setFeedItems(next: VideoCardItem[], animateReorder: boolean, forceTopWindow: boolean = false): void {
+  private setFeedItems(
+    next: VideoCardItem[],
+    animateReorder: boolean,
+    forceTopWindow: boolean = false,
+    progressiveInitial: boolean = false
+  ): void {
+    this.clearColdStartExpandTimer();
     const stabilized: VideoCardItem[] = this.stabilizeFeedIds(next);
     this.indexMap.clear();
     for (let i = 0; i < stabilized.length; i++) {
@@ -1380,8 +1485,28 @@ export struct HomeFeedCanvas {
     this.items = stabilized;
     this.syncDividerAfterIdx();
     this.indexMapRev += 1;
-    this.syncViewportWindow((animateReorder && !forceTopWindow) ? this.lastScrollY : 0, true);
-    if (this.tabId === 'rcmd') {
+    const gridLen: number = this.gridCountFast();
+    if (progressiveInitial && !animateReorder && !this.isBangumiStyle() && gridLen > 0) {
+      this.ensureProbeMetrics(this.layoutMode);
+      const vpH: number = this.scrollViewportH > 160 ? this.scrollViewportH : 780;
+      const fullBounds: number[] = this.computeWindowBounds(0, this.layoutMode, gridLen);
+      const initialEnd: number = resolveInitialColdStartWindowEnd(
+        this.layoutMode,
+        this.cachedProbeCols,
+        vpH,
+        this.cachedProbeRowStep,
+        gridLen
+      );
+      const clampedEnd: number = Math.min(fullBounds[1], initialEnd);
+      this.windowStart = 0;
+      this.windowEnd = clampedEnd;
+      if (clampedEnd < fullBounds[1]) {
+        this.scheduleColdStartWindowExpand(fullBounds[1]);
+      }
+    } else {
+      this.syncViewportWindow((animateReorder && !forceTopWindow) ? this.lastScrollY : 0, true);
+    }
+    if (this.tabId === 'rcmd' && !progressiveInitial) {
       this.syncRcmdFollowStatesAsync(stabilized);
       this.syncRcmdPubdatesAsync(stabilized);
     }
@@ -3300,7 +3425,9 @@ export struct HomeFeedCanvas {
         const h: number = Number(n.height ?? 0);
         if (Number.isFinite(h) && h > 160) {
           this.scrollViewportH = h;
-          this.syncViewportWindow(this.lastScrollY, false);
+          if (this.coldStartExpandTimer < 0 || this.lastScrollY > 2) {
+            this.syncViewportWindow(this.lastScrollY, false);
+          }
         }
       })
       .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
@@ -3448,6 +3575,7 @@ export struct HomeChannelPane {
   onFeedWidthMeasure: (w: number) => void = () => {};
 
   @Prop @Watch('onPaneActiveChange') isActive: boolean = false;
+  @Prop @Watch('onNearActiveChange') isNearActive: boolean = false;
   @Prop @Watch('onSelectedSubStrChange') selectedSubStr: string = 'popular';
   @Prop @Watch('onSelectedSubNumChange') selectedSubNum: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
@@ -3455,6 +3583,8 @@ export struct HomeChannelPane {
 
   @State private activeSubIdx: number = 0;
   @State private activeZoneTid: number = 0;
+  @State private paneMounted: boolean = false;
+  @State private mountedSubMask: number = 0;
 
   private subSpecs: HomeSubSpec[] = [];
   private subBridges: Map<string, HomePaneBridge> = new Map<string, HomePaneBridge>();
@@ -3508,12 +3638,13 @@ export struct HomeChannelPane {
   }
 
   private bindZoneHubBridge(): void {
-    this.bridge.ensureLoaded = (triggerBloom: boolean) => {
+    this.bridge.bindEnsureLoaded((triggerBloom: boolean) => {
+      this.mountPaneNow();
       const b: HomePaneBridge | undefined = this.activeZoneSubBridge();
       if (b !== undefined) {
         b.ensureLoaded(triggerBloom);
       }
-    };
+    });
     this.bridge.scrollToTop = (andRefresh: boolean) => {
       if (this.activeZoneTid === 0) {
         this.zoneDirScrollToTop();
@@ -3589,10 +3720,36 @@ export struct HomeChannelPane {
     };
   }
 
+  private markSubMounted(idx: number): void {
+    const nextMask: number = markHomeSubVisitedMask(this.mountedSubMask, idx);
+    if (nextMask !== this.mountedSubMask) {
+      this.mountedSubMask = nextMask;
+    }
+  }
+
+  private mountPaneNow(): void {
+    if (!this.paneMounted) {
+      this.paneMounted = true;
+    }
+    if (this.subSpecs.length > 0) {
+      this.markSubMounted(this.activeSubIdx);
+    }
+  }
+
+  private onNearActiveChange(): void {
+    if (this.isNearActive) {
+      this.mountPaneNow();
+    }
+  }
+
   aboutToAppear(): void {
     this.subSpecs = subSpecsForTab(this.tabId);
     this.desiredSubStr = this.selectedSubStr;
     this.desiredSubNum = this.selectedSubNum;
+    this.paneMounted = this.isActive || this.isNearActive;
+    this.bridge.bindPaneWakeup(() => {
+      this.mountPaneNow();
+    });
     if (this.isZoneHub()) {
       const pendingNum: number | undefined = this.bridge.pendingSubNum;
       this.bridge.pendingSubNum = undefined;
@@ -3615,6 +3772,7 @@ export struct HomeChannelPane {
       this.desiredSubStr = resolved.subStr;
       this.desiredSubNum = resolved.subNum;
       this.activeSubIdx = resolved.index;
+      this.mountedSubMask = markHomeSubVisitedMask(0, resolved.index);
       this.subSwiperInitIdx = resolved.index;
       this.subSwiperBuiltIdx = resolved.index;
       this.subSwiperActualIdx = -1;
@@ -3631,7 +3789,9 @@ export struct HomeChannelPane {
     this.subSwiperReady = false;
     this.subSwiperActualIdx = -1;
     this.subSwiperDispatchedIdx = -1;
+    this.bridge.unbindPaneWakeup();
     if (this.isZoneHub() || this.subSpecs.length > 0) {
+      this.bridge.unbindEnsureLoaded();
       this.bridge.unbindSubSwitchHandlers();
     }
   }
@@ -3677,6 +3837,9 @@ export struct HomeChannelPane {
   }
 
   private onPaneActiveChange(): void {
+    if (this.isActive) {
+      this.mountPaneNow();
+    }
     if (this.subSpecs.length > 0 && this.isActive) {
       this.reconcileActiveSub(false);
     }
@@ -3711,6 +3874,7 @@ export struct HomeChannelPane {
     if (plan.subChanged) {
       this.activeSubIdx = plan.targetIdx;
     }
+    this.markSubMounted(plan.targetIdx);
     if (this.subSwiperInitIdx !== plan.targetIdx) {
       this.subSwiperInitIdx = plan.targetIdx;
     }
@@ -3719,6 +3883,7 @@ export struct HomeChannelPane {
       setDockHidden(false);
     }
     if (plan.shouldEnsureLoaded) {
+      this.mountPaneNow();
       const targetBridge: HomePaneBridge | undefined = this.subBridges.get(plan.targetKey);
       if (targetBridge !== undefined) {
         targetBridge.ensureLoaded(false);
@@ -3742,12 +3907,13 @@ export struct HomeChannelPane {
   }
 
   private bindCompositeBridge(): void {
-    this.bridge.ensureLoaded = (triggerBloom: boolean) => {
+    this.bridge.bindEnsureLoaded((triggerBloom: boolean) => {
+      this.mountPaneNow();
       const b: HomePaneBridge | undefined = this.activeSubBridge();
       if (b !== undefined) {
         b.ensureLoaded(triggerBloom);
       }
-    };
+    });
     this.bridge.scrollToTop = (andRefresh: boolean) => {
       const b: HomePaneBridge | undefined = this.activeSubBridge();
       if (b !== undefined) {
@@ -3829,104 +3995,116 @@ export struct HomeChannelPane {
   }
 
   build() {
-    if (this.isZoneHub()) {
-      if (this.activeZoneTid === 0) {
-        HomeZoneDirectoryView({
-          isActive: this.isActive,
-          onSelectVideoZone: (tid: number) => {
-            AppStorage.setOrCreate('homeZoneTid', tid);
-          },
-          onSelectPgcSeason: (seasonType: number) => {
-            this.handleSelectZonePgcSeason(seasonType);
-          },
-          onSelectZoneEntry: (tabId: HomeTabId) => {
-            this.handleSelectZoneEntry(tabId);
-          },
-          onBindScrollToTop: (fn: () => void) => {
-            this.zoneDirScrollToTop = fn;
+    Stack() {
+      if (this.paneMounted || this.isActive) {
+        if (this.isZoneHub()) {
+          if (this.activeZoneTid === 0) {
+            HomeZoneDirectoryView({
+              isActive: this.isActive,
+              onSelectVideoZone: (tid: number) => {
+                AppStorage.setOrCreate('homeZoneTid', tid);
+              },
+              onSelectPgcSeason: (seasonType: number) => {
+                this.handleSelectZonePgcSeason(seasonType);
+              },
+              onSelectZoneEntry: (tabId: HomeTabId) => {
+                this.handleSelectZoneEntry(tabId);
+              },
+              onBindScrollToTop: (fn: () => void) => {
+                this.zoneDirScrollToTop = fn;
+              }
+            })
+          } else {
+            ForEach([this.activeZoneTid], (tid: number) => {
+              HomeFeedCanvas({
+                tabId: isZoneHotTid(tid)
+                  ? HOME_TAB_HOT
+                  : (isZoneRankTid(tid)
+                    ? HOME_TAB_RANK
+                    : (tid > 0 ? makeZoneTabId(tid) : (tid === -1 ? HOME_TAB_BANGUMI : makePgcTabId(-tid)))),
+                initialSubStr: 'popular',
+                initialSubNum: (isZoneHotTid(tid) || isZoneRankTid(tid)) ? 0 : Math.abs(tid),
+                forceHasSubBar: true,
+                scrollKeyTabId: HOME_TAB_ZONE,
+                isActive: this.isActive,
+                bridge: this.ensureZoneSubBridge(tid),
+                sharedItemsCache: this.sharedItemsCache,
+                sharedBangumiCache: this.sharedBangumiCache,
+                isSwipeClickBlocked: this.isSwipeClickBlocked,
+                onHeroTouchChange: this.onHeroTouchChange,
+                onFeedWidthMeasure: this.onFeedWidthMeasure
+              })
+            }, (tid: number) => 'home_zone_sub_' + String(tid))
           }
-        })
-      } else {
-        ForEach([this.activeZoneTid], (tid: number) => {
-          HomeFeedCanvas({
-            tabId: isZoneHotTid(tid)
-              ? HOME_TAB_HOT
-              : (isZoneRankTid(tid)
-                ? HOME_TAB_RANK
-                : (tid > 0 ? makeZoneTabId(tid) : (tid === -1 ? HOME_TAB_BANGUMI : makePgcTabId(-tid)))),
-            initialSubStr: 'popular',
-            initialSubNum: (isZoneHotTid(tid) || isZoneRankTid(tid)) ? 0 : Math.abs(tid),
-            forceHasSubBar: true,
-            scrollKeyTabId: HOME_TAB_ZONE,
-            isActive: this.isActive,
-            bridge: this.ensureZoneSubBridge(tid),
-            sharedItemsCache: this.sharedItemsCache,
-            sharedBangumiCache: this.sharedBangumiCache,
-            isSwipeClickBlocked: this.isSwipeClickBlocked,
-            onHeroTouchChange: this.onHeroTouchChange,
-            onFeedWidthMeasure: this.onFeedWidthMeasure
-          })
-        }, (tid: number) => 'home_zone_sub_' + String(tid))
-      }
-    } else if (this.subSpecs.length === 0) {
-      HomeFeedCanvas({
-        tabId: this.tabId,
-        initialSubStr: this.selectedSubStr,
-        initialSubNum: this.selectedSubNum,
-        isActive: this.isActive,
-        bridge: this.bridge,
-        sharedItemsCache: this.sharedItemsCache,
-        sharedBangumiCache: this.sharedBangumiCache,
-        isSwipeClickBlocked: this.isSwipeClickBlocked,
-        onHeroTouchChange: this.onHeroTouchChange,
-        onFeedWidthMeasure: this.onFeedWidthMeasure
-      })
-    } else {
-      Swiper(this.subSwiperCtrl) {
-        ForEach(this.subSpecs, (spec: HomeSubSpec, idx: number) => {
+        } else if (this.subSpecs.length === 0) {
           HomeFeedCanvas({
             tabId: this.tabId,
-            initialSubStr: spec.strId,
-            initialSubNum: spec.numId,
-            isActive: this.isActive && this.activeSubIdx === idx,
-            bridge: this.ensureSubBridge(spec.key),
+            initialSubStr: this.selectedSubStr,
+            initialSubNum: this.selectedSubNum,
+            isActive: this.isActive,
+            bridge: this.bridge,
             sharedItemsCache: this.sharedItemsCache,
             sharedBangumiCache: this.sharedBangumiCache,
             isSwipeClickBlocked: this.isSwipeClickBlocked,
             onHeroTouchChange: this.onHeroTouchChange,
             onFeedWidthMeasure: this.onFeedWidthMeasure
           })
-        }, (spec: HomeSubSpec) => 'home_sub_' + this.tabId + '_' + spec.key)
-      }
-      .index(this.subSwiperInitIdx)
-      .loop(false)
-      .indicator(false)
-      .cachedCount(1)
-      .effectMode(EdgeEffect.Spring)
-      .duration(Motion.swiperDuration(330, this.animationSpeed))
-      .curve(Motion.swiperSpringFor(this.animationSpeed))
-      .disableSwipe(true)
-      .onAnimationStart(() => {
-        Motion.beginTransitionPriority('home_sub_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
-      })
-      .onAnimationEnd(() => {
-        Motion.endTransitionPriority('home_sub_swiper');
-      })
-      .onAppear(() => {
-        this.subSwiperReady = true;
-        if (this.subSwiperActualIdx < 0) {
-          this.subSwiperActualIdx = this.subSwiperBuiltIdx;
-          this.subSwiperDispatchedIdx = this.subSwiperBuiltIdx;
+        } else {
+          Swiper(this.subSwiperCtrl) {
+            ForEach(this.subSpecs, (spec: HomeSubSpec, idx: number) => {
+              Stack() {
+                if (shouldMountHomeSubCanvas(idx, this.activeSubIdx, this.mountedSubMask)) {
+                  HomeFeedCanvas({
+                    tabId: this.tabId,
+                    initialSubStr: spec.strId,
+                    initialSubNum: spec.numId,
+                    isActive: this.isActive && this.activeSubIdx === idx,
+                    bridge: this.ensureSubBridge(spec.key),
+                    sharedItemsCache: this.sharedItemsCache,
+                    sharedBangumiCache: this.sharedBangumiCache,
+                    isSwipeClickBlocked: this.isSwipeClickBlocked,
+                    onHeroTouchChange: this.onHeroTouchChange,
+                    onFeedWidthMeasure: this.onFeedWidthMeasure
+                  })
+                }
+              }
+              .width('100%')
+              .height('100%')
+            }, (spec: HomeSubSpec) => 'home_sub_' + this.tabId + '_' + spec.key)
+          }
+          .index(this.subSwiperInitIdx)
+          .loop(false)
+          .indicator(false)
+          .cachedCount(1)
+          .effectMode(EdgeEffect.Spring)
+          .duration(Motion.swiperDuration(330, this.animationSpeed))
+          .curve(Motion.swiperSpringFor(this.animationSpeed))
+          .disableSwipe(true)
+          .onAnimationStart(() => {
+            Motion.beginTransitionPriority('home_sub_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
+          })
+          .onAnimationEnd(() => {
+            Motion.endTransitionPriority('home_sub_swiper');
+          })
+          .onAppear(() => {
+            this.subSwiperReady = true;
+            if (this.subSwiperActualIdx < 0) {
+              this.subSwiperActualIdx = this.subSwiperBuiltIdx;
+              this.subSwiperDispatchedIdx = this.subSwiperBuiltIdx;
+            }
+            this.reconcileActiveSub(false);
+          })
+          .onChange((idx: number) => {
+            this.subSwiperActualIdx = idx;
+            this.subSwiperDispatchedIdx = idx;
+            this.subSwiperInitIdx = idx;
+          })
+          .width('100%')
+          .height('100%')
         }
-        this.reconcileActiveSub(false);
-      })
-      .onChange((idx: number) => {
-        this.subSwiperActualIdx = idx;
-        this.subSwiperDispatchedIdx = idx;
-        this.subSwiperInitIdx = idx;
-      })
-      .width('100%')
-      .height('100%')
+      }
     }
+    .width('100%')
+    .height('100%')
   }
 }

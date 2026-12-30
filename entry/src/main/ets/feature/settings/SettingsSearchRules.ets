@@ -370,3 +370,109 @@ export function shouldShowSettingsHeaderSearchBtn(
 ): boolean {
   return !searchOpen && inlineSearchScrolledOut;
 }
+
+export type SettingsMainSectionId =
+  | 'sec_top'
+  | 'sec_appear'
+  | 'sec_play'
+  | 'sec_home'
+  | 'sec_ai'
+  | 'sec_filter'
+  | 'sec_general'
+  | 'sec_about'
+  | 'sec_footer';
+
+export const SETTINGS_SECTION_APPEAR_ROWS: string[] = [
+  'appearance', 'advanced_visual', 'app_icon', 'desktop_widget'
+];
+export const SETTINGS_SECTION_PLAY_ROWS: string[] = [
+  'play_settings', 'danmaku', 'gesture', 'sponsor'
+];
+export const SETTINGS_SECTION_HOME_ROWS: string[] = [
+  'home_feed', 'dyn_comment', 'search_prefs'
+];
+export const SETTINGS_SECTION_AI_ROWS: string[] = [
+  'ai_summary', 'ai_content_label'
+];
+export const SETTINGS_SECTION_FILTER_ROWS: string[] = [
+  'home_filter', 'dafeiyu', 'blacklist'
+];
+export const SETTINGS_SECTION_GENERAL_ROWS: string[] = [
+  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card',
+  'wifi_download', 'bg_offline_download', 'cache_quality', 'cache_save_gallery',
+  'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults'
+];
+export const SETTINGS_SECTION_ABOUT_ROWS: string[] = [
+  'about', 'privacy', 'feedback', 'qq_group'
+];
+
+function hasAnyVisibleRowInGroup(
+  simpleMode: boolean,
+  visibleIds: string[],
+  groupIds: string[]
+): boolean {
+  if (!simpleMode) {
+    return true;
+  }
+  for (let i = 0; i < groupIds.length; i++) {
+    if (visibleIds.indexOf(groupIds[i]) >= 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 解析总设置页主列表可见分区序列（供 List + LazyForEach 视口按需挂载与退页轻量销毁复用）：
+ * - 完整模式返回全部 9 个逻辑分区，首屏仅挂载可见前 3~4 组（约 8~12 行），其余 20+ 离屏行与原生 Toggle 延迟至滚入时构建；
+ * - 简洁模式自动剔除无可见条目的空分组，保证滚动与定位索引严格一致。
+ */
+export function resolveSettingsMainSectionIds(
+  simpleMode: boolean,
+  simpleVisibleIds: string[]
+): SettingsMainSectionId[] {
+  const sections: SettingsMainSectionId[] = ['sec_top'];
+  if (hasAnyVisibleRowInGroup(simpleMode, simpleVisibleIds, SETTINGS_SECTION_APPEAR_ROWS)) {
+    sections.push('sec_appear');
+  }
+  if (hasAnyVisibleRowInGroup(simpleMode, simpleVisibleIds, SETTINGS_SECTION_PLAY_ROWS)) {
+    sections.push('sec_play');
+  }
+  if (hasAnyVisibleRowInGroup(simpleMode, simpleVisibleIds, SETTINGS_SECTION_HOME_ROWS)) {
+    sections.push('sec_home');
+  }
+  if (hasAnyVisibleRowInGroup(simpleMode, simpleVisibleIds, SETTINGS_SECTION_AI_ROWS)) {
+    sections.push('sec_ai');
+  }
+  if (hasAnyVisibleRowInGroup(simpleMode, simpleVisibleIds, SETTINGS_SECTION_FILTER_ROWS)) {
+    sections.push('sec_filter');
+  }
+  if (hasAnyVisibleRowInGroup(simpleMode, simpleVisibleIds, SETTINGS_SECTION_GENERAL_ROWS)) {
+    sections.push('sec_general');
+  }
+  if (hasAnyVisibleRowInGroup(simpleMode, simpleVisibleIds, SETTINGS_SECTION_ABOUT_ROWS)) {
+    sections.push('sec_about');
+  }
+  sections.push('sec_footer');
+  return sections;
+}
+
+/** 根据搜索定位目标反查目标分区在 List 中的索引（未命中返回 -1） */
+export function resolveSettingsMainSectionScrollIndex(
+  sections: SettingsMainSectionId[],
+  target: SettingsMainSectionTarget
+): number {
+  if (target === 'top') {
+    return sections.length > 0 ? 0 : -1;
+  }
+  if (target === 'bottom') {
+    return sections.length > 0 ? (sections.length - 1) : -1;
+  }
+  if (target === 'ai_group') {
+    return sections.indexOf('sec_ai');
+  }
+  if (target === 'general_group') {
+    return sections.indexOf('sec_general');
+  }
+  return -1;
+}

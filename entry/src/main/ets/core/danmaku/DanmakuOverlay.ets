@@ -27,9 +27,12 @@ import {
   canBuildDanmakuSpriteInFrame,
   computeDanmakuSpriteMetrics,
   DANMAKU_SPRITE_CACHE_MAX_ENTRIES,
+  DanmakuDirtyBand,
   DanmakuFrameRateRangeSpec,
   DanmakuSpriteMetrics,
+  resolveDanmakuDirtyBand,
   resolveDanmakuDisplaySyncFrameRate,
+  resolveDanmakuFrameTimestampNs,
   shouldCacheDanmakuSprite,
   shouldRebuildDanmakuSpritesOnStyleChange
 } from './DanmakuRenderCacheRules';
@@ -481,6 +484,8 @@ export struct DanmakuOverlay {
   private liveClockMs: number = 0;
   private pendingLive: DanmakuItem[] = [];
   private canvasDirty: boolean = false;
+  private lastDirtyMinY: number = 0;
+  private lastDirtyMaxY: number = 0;
   private canvasReady: boolean = false;
   private mounted: boolean = false;
   private syncRunning: boolean = false;
@@ -975,7 +980,8 @@ export struct DanmakuOverlay {
     } catch (_e) {
     }
     ds.on('frame', (info: displaySync.IntervalInfo) => {
-      this.onFrame(info.timestamp, false);
+      const tsNs: number = resolveDanmakuFrameTimestampNs(info.timestamp, info.targetTimestamp, this.lastFrameNs);
+      this.onFrame(tsNs, false);
     });
     this.sync = ds;
   }
@@ -1635,6 +1641,8 @@ export struct DanmakuOverlay {
       this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
       this.canvasDirty = false;
     }
+    this.lastDirtyMinY = 0;
+    this.lastDirtyMaxY = 0;
   }
 
   private isBlocked(item: DanmakuItem): boolean {
@@ -2227,7 +2235,7 @@ export struct DanmakuOverlay {
       }
       if (a.sprite !== undefined && a.sprite !== null && a.spriteForSelf === (a.item.isSelf === true)) {
         const spX: number = a.x - (a.spritePadX ?? 0);
-        const spY: number = a.y - (a.spritePadY ?? 0);
+        const spY: number = Math.round(a.y - (a.spritePadY ?? 0));
         const spW: number = a.spriteW ?? a.width;
         const spH: number = a.spriteH ?? (a.fontPx + 8);
         try {
@@ -2262,12 +2270,47 @@ export struct DanmakuOverlay {
     }
     if (!this.dmEnabled || this.active.length === 0) {
       if (this.canvasDirty) {
-        this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+        const clearBand: DanmakuDirtyBand = resolveDanmakuDirtyBand(
+          this.canvasH,
+          0,
+          0,
+          this.lastDirtyMinY,
+          this.lastDirtyMaxY
+        );
+        this.ctx.clearRect(0, clearBand.y, this.canvasW, clearBand.h);
         this.canvasDirty = false;
       }
+      this.lastDirtyMinY = 0;
+      this.lastDirtyMaxY = 0;
       return;
     }
-    this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+    let curMinY: number = this.canvasH;
+    let curMaxY: number = 0;
+    for (let i = 0; i < this.active.length; i++) {
+      const a: ActiveDanmaku = this.active[i];
+      const padY: number = a.spritePadY !== undefined ? a.spritePadY : 8;
+      const topY: number = a.y - padY;
+      const itemH: number = a.isSticker && a.stickerH > 0
+        ? (a.stickerH + 12)
+        : (a.spriteH !== undefined ? a.spriteH : (a.fontPx * 1.45 + padY * 2));
+      const botY: number = topY + itemH;
+      if (topY < curMinY) {
+        curMinY = topY;
+      }
+      if (botY > curMaxY) {
+        curMaxY = botY;
+      }
+    }
+    const band: DanmakuDirtyBand = resolveDanmakuDirtyBand(
+      this.canvasH,
+      curMinY,
+      curMaxY,
+      this.lastDirtyMinY,
+      this.lastDirtyMaxY
+    );
+    this.ctx.clearRect(0, band.y, this.canvasW, band.h);
+    this.lastDirtyMinY = curMinY;
+    this.lastDirtyMaxY = curMaxY;
     this.canvasDirty = true;
     const baseAlpha: number = Math.max(0.15, Math.min(1.0, Number.isFinite(this.opacityLevel) ? this.opacityLevel : 0.85));
     this.ctx.globalAlpha = baseAlpha;
@@ -2326,6 +2369,8 @@ export struct DanmakuOverlay {
       .onReady(() => {
         this.canvasReady = true;
         this.canvasDirty = false;
+        this.lastDirtyMinY = 0;
+        this.lastDirtyMaxY = 0;
         const cw: number = this.ctx.width;
         const ch: number = this.ctx.height;
         if (Number.isFinite(cw) && cw > 0 && Number.isFinite(ch) && ch > 0 && (this.canvasW <= 0 || this.canvasH <= 0)) {
@@ -2354,6 +2399,8 @@ export struct DanmakuOverlay {
           const wasZero: boolean = this.canvasW <= 0 || this.canvasH <= 0;
           this.canvasW = w;
           this.canvasH = h;
+          this.lastDirtyMinY = 0;
+          this.lastDirtyMaxY = 0;
           if (this.pausedForTransition) {
             // 转场/横竖屏旋转过渡期仅记录最新尺寸，待过渡落定后一次性重排重绘，避免每帧 measureText/Canvas 抢占主线程
             this.needsRelayoutAfterTransition = true;

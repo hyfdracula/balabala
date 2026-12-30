@@ -29,6 +29,8 @@ import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
+import { PageTransitionEngine } from '../../common/PageTransitionEngine';
+import { shouldDeferForegroundResumeHydration } from '../../common/PageTransitionPolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -168,7 +170,7 @@ export struct MineTabPage {
   }
 
   @State private profile: AccountProfile = emptyAccountProfile();
-  @State private historyItems: VideoCardItem[] = [];
+  private historyItems: VideoCardItem[] = [];
   @State private historyEntries: MineHistoryEntry[] = [];
   @State private watchLaterItems: VideoCardItem[] = [];
   @State private watchLaterCount: number = 0;
@@ -203,6 +205,8 @@ export struct MineTabPage {
   private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
   private enterTimer: number = -1;
   private deferredInitTimer: number = -1;
+  private visibilityHydrationTimer: number = -1;
+  private visibilityHydrationSeq: number = 0;
   private pageDisposed: boolean = false;
   private initialReloadStarted: boolean = false;
   private wasMineForeground: boolean = false;
@@ -281,9 +285,26 @@ export struct MineTabPage {
         void this.refreshHistoryPreview(hadHistory || hadAssets);
       }
     };
-    if (fromTabSwitch && Motion.isTransitionPriorityActive()) {
-      void Motion.awaitTransitionSettle(460).then(() => {
-        runDeferredHydration();
+    if (shouldDeferForegroundResumeHydration(
+      Motion.isTransitionPriorityActive(),
+      PageTransitionEngine.isTransitionInFlight()
+    )) {
+      const hydrationSeq: number = ++this.visibilityHydrationSeq;
+      if (this.visibilityHydrationTimer >= 0) {
+        clearTimeout(this.visibilityHydrationTimer);
+        this.visibilityHydrationTimer = -1;
+      }
+      void Motion.awaitTransitionSettle(620).then(() => {
+        if (this.pageDisposed || hydrationSeq !== this.visibilityHydrationSeq || !this.isMineForegroundVisible()) {
+          return;
+        }
+        this.visibilityHydrationTimer = setTimeout(() => {
+          this.visibilityHydrationTimer = -1;
+          if (this.pageDisposed || hydrationSeq !== this.visibilityHydrationSeq || !this.isMineForegroundVisible()) {
+            return;
+          }
+          runDeferredHydration();
+        }, 60);
       });
       return;
     }
@@ -374,6 +395,10 @@ export struct MineTabPage {
       clearTimeout(this.deferredInitTimer);
       this.deferredInitTimer = -1;
     }
+    if (this.visibilityHydrationTimer >= 0) {
+      clearTimeout(this.visibilityHydrationTimer);
+      this.visibilityHydrationTimer = -1;
+    }
   }
 
   private onShellTabChange(): void {
@@ -417,6 +442,7 @@ export struct MineTabPage {
       this.enterTimer = -1;
       this.hdrEntered = true;
       this.entered = true;
+      this.wave.markSettled();
     }, 28);
   }
 
@@ -485,7 +511,18 @@ export struct MineTabPage {
         nextEntries.push(new MineHistoryEntry(key, it));
       }
     }
-    this.historyEntries = nextEntries;
+    let listChanged: boolean = nextEntries.length !== this.historyEntries.length;
+    if (!listChanged) {
+      for (let i = 0; i < nextEntries.length; i++) {
+        if (nextEntries[i] !== this.historyEntries[i]) {
+          listChanged = true;
+          break;
+        }
+      }
+    }
+    if (listChanged) {
+      this.historyEntries = nextEntries;
+    }
   }
 
   private applyHistoryItems(items: VideoCardItem[]): void {
@@ -547,6 +584,12 @@ export struct MineTabPage {
     this.lastHistoryRefreshAt = now;
     const seq: number = ++this.historyRefreshSeq;
     const res: HistoryPageResult = await BiliUserApi.fetchHistory(0, 0, 12);
+    if (shouldDeferForegroundResumeHydration(
+      Motion.isTransitionPriorityActive(),
+      PageTransitionEngine.isTransitionInFlight()
+    )) {
+      await Motion.awaitTransitionSettle(620);
+    }
     if (this.pageDisposed || seq !== this.historyRefreshSeq || !BiliHttp.hasLoginCookie()) {
       return;
     }
@@ -2568,7 +2611,7 @@ export struct MineTabPage {
             .border(this.mineBox().profileFlat
               ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
               : Mat.cardBorder(this.hdsOn))
-            .shadow(this.mineBox().showShadow ? Mat.cardShadow(this.hdsOn) : undefined)
+            .shadow(this.mineBox().showShadow ? Mat.feedCardShadow(this.hdsOn) : undefined)
             .clip(true)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.mineBox().profileFlat ? 0.99 : 0.98 })
             .onClick(() => {
@@ -2647,7 +2690,9 @@ export struct MineTabPage {
                       }, (tileId: string) => 'msc_' + tileId)
                     }
                     .width('100%')
-                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('mine_row' + (row.rowIndex + 1), n); })
+                    .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+                      this.wave.recordSize('mine_row' + (row.rowIndex + 1), n);
+                    })
                   }, (row: MineShortcutRowSpec) => 'mscr_' + row.rowIndex + '_' + row.ids.join(','))
                 }
                 .width('100%')

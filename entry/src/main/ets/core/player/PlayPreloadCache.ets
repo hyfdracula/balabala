@@ -1,4 +1,5 @@
 import { SafeArea } from '../../common/SafeArea';
+import { shouldWarmAvPlayerDuringTouchPrewarm } from '../../common/ScrollPerfRules';
 import { LivePlayInfo, PlayStreamBundle, VideoDetailModel, VideoStreamTrack } from '../../common/Types';
 import { BiliLiveApi } from '../api/BiliLiveApi';
 import { BiliVideoApi, isDolbyVisionQuality, isDolbyVisionTrack, isHdrQuality, isHdrTrack } from '../api/BiliVideoApi';
@@ -581,7 +582,9 @@ export class PlayPreloadCache {
       return;
     }
     void LocalMpdServer.shared().warmUp();
-    AvPlayerController.warmPool();
+    if (shouldWarmAvPlayerDuringTouchPrewarm(true)) {
+      AvPlayerController.warmPool();
+    }
     const qn: number = resolveDefaultQuality(cfg, qualityOverride);
     const allowFast: boolean = qualityOverride === undefined || qualityOverride > 32;
     const key: string = PlayPreloadCache.makeKey(cleanBv, effectiveCid);
@@ -891,7 +894,9 @@ export class PlayPreloadCache {
       return null;
     }
     void LocalMpdServer.shared().warmUp();
-    AvPlayerController.warmPool();
+    if (shouldWarmAvPlayerDuringTouchPrewarm(fromTouch)) {
+      AvPlayerController.warmPool();
+    }
     const qn: number = resolveDefaultQuality(cfg);
     const key: string = PlayPreloadCache.makeBangumiKey(seasonId, epId);
     const now: number = Date.now();

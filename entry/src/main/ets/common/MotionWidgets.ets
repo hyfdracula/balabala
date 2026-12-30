@@ -25,8 +25,6 @@ export struct VividSpinIcon {
 
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
-  @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private tintColor(): string {
@@ -84,8 +82,6 @@ export struct AiFlowGlow {
   @Prop radius: number = 16;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
-  @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   @State private variant: number = 0;

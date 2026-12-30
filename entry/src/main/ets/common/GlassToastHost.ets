@@ -24,7 +24,14 @@ import {
   shouldDeferGlassToastSubWindowForTransition
 } from './GlassToastPolicy';
 import { HeroTransition } from './HeroTransition';
-import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from './Mat';
+import {
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
+  GLASS_SHEET_ON_DEFAULT,
+  GLASS_STRENGTH_DEFAULT,
+  Mat,
+  resolveRegionGlassActive
+} from './Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { StorageKeys } from './StorageKeys';
 import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
@@ -88,6 +95,7 @@ export struct GlassToastPillView {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -188,7 +196,7 @@ export struct GlassToastPillView {
           .fontSize(Tokens.fsBody)
           .maxFontScale(1.22)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.floatingFg(this.isToastGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .fontColor(Mat.floatingFg(this.isToastGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ minWidth: 0 })
@@ -202,7 +210,7 @@ export struct GlassToastPillView {
       .backgroundEffect(Mat.floatingEffect(this.isToastGlassOn(), true, true, this.themeDark, this.materialQuality, this.glassStrength))
       .border(Mat.floatingBorder(this.isToastGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .shadow(Mat.floatingShadow(this.isToastGlassOn(), true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.isToastGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .systemMaterial(Mat.capsule(this.isToastGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.None)
     }

@@ -10,6 +10,123 @@ export const GLASS_STRENGTH_DEFAULT: number = 80;
 export const GLASS_INVERT_THRESHOLD: number = 60;
 
 /**
+ * 全局悬浮顶栏与底栏沉浸光感反色过渡模式（#780）：
+ * - 'smooth'      : 柔顺防跳变（默认推荐）：关闭 OHOS RenderService `HeteroColorPicker` 的离散二值 `colorInvert` 黑白翻转，
+ *                   保留原生 `ImmersiveMaterial` 硬件折射、边缘高光、按压弹性形变与点光源，配合柔焦扩散与连续浅白/烟熏薄纱，
+ *                   使黑白视频封面与浅色卡片划过顶栏和底栏时以 120Hz 物理折射连续渐变，消除黑白突变、多胶囊异步闪跳与额外采样开销；
+ * - 'auto_invert' : 原生自动反色（旧版兼容）：保留浅色主题且光感强度 >= 60% 时启用系统 `colorInvert` 自动翻转文字与图标极性的原行为。
+ */
+export type FloatingGlassInvertMode = 'smooth' | 'auto_invert';
+
+export const FLOATING_GLASS_INVERT_SMOOTH: FloatingGlassInvertMode = 'smooth';
+export const FLOATING_GLASS_INVERT_AUTO: FloatingGlassInvertMode = 'auto_invert';
+export const FLOATING_GLASS_INVERT_DEFAULT: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_SMOOTH;
+
+export interface FloatingGlassInvertModeMeta {
+  id: FloatingGlassInvertMode;
+  label: string;
+  shortLabel: string;
+  badge: string;
+  desc: string;
+}
+
+export const FLOATING_GLASS_INVERT_OPTIONS: FloatingGlassInvertModeMeta[] = [
+  {
+    id: FLOATING_GLASS_INVERT_SMOOTH,
+    label: '柔顺防跳变',
+    shortLabel: '柔顺防跳变',
+    badge: '默认推荐',
+    desc: '关闭系统二值黑白反色，保留原生液态玻璃折射与按压流光，黑白背景划过顶栏与底栏时平滑连续渐变并减少背景采样开销'
+  },
+  {
+    id: FLOATING_GLASS_INVERT_AUTO,
+    label: '原生自动反色',
+    shortLabel: '原生反色',
+    badge: '旧版动态反色',
+    desc: '保留原版浅色模式 >= 60% 强度下的系统自动反色，文字图标随背景明暗动态黑白翻转（黑白交界处可能出现阶跃切换）'
+  }
+];
+
+export function normalizeFloatingGlassInvertMode(raw: string | undefined): FloatingGlassInvertMode {
+  if (raw !== undefined && raw.trim().toLowerCase() === FLOATING_GLASS_INVERT_AUTO) {
+    return FLOATING_GLASS_INVERT_AUTO;
+  }
+  return FLOATING_GLASS_INVERT_DEFAULT;
+}
+
+export function floatingGlassInvertModeMeta(raw: string | undefined): FloatingGlassInvertModeMeta {
+  const id: FloatingGlassInvertMode = normalizeFloatingGlassInvertMode(raw);
+  for (let i = 0; i < FLOATING_GLASS_INVERT_OPTIONS.length; i++) {
+    if (FLOATING_GLASS_INVERT_OPTIONS[i].id === id) {
+      return FLOATING_GLASS_INVERT_OPTIONS[i];
+    }
+  }
+  return FLOATING_GLASS_INVERT_OPTIONS[0];
+}
+
+export function floatingGlassInvertModeLabel(raw: string | undefined): string {
+  return floatingGlassInvertModeMeta(raw).label;
+}
+
+export function floatingGlassInvertModeShortLabel(raw: string | undefined): string {
+  return floatingGlassInvertModeMeta(raw).shortLabel;
+}
+
+/**
+ * 结合用户选择的全局悬浮光感反色模式判定是否启用原生 `colorInvert`：
+ * - `'smooth'`（默认）：始终关闭二值自动反色，杜绝黑白背景划过时的突兀跳变与 `HeteroColorPicker` 采样开销；
+ * - `'auto_invert'`：委托 `floatingGlassInvertAllowed`，仅浅色主题且强度 >= 60%、非低算力档启用原生反色。
+ */
+export function floatingGlassModeInvertAllowed(
+  dark: boolean,
+  strength: number,
+  lowCompute: boolean,
+  mode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT
+): boolean {
+  if (normalizeFloatingGlassInvertMode(mode) === FLOATING_GLASS_INVERT_SMOOTH) {
+    return false;
+  }
+  return floatingGlassInvertAllowed(dark, strength, lowCompute);
+}
+
+/**
+ * 柔顺防跳变模式（`colorInvert = false`）下高强度（60%~100%）悬浮玻璃赋色透明度（0..255）：
+ * - 深色主题沿用 `darkFloatingGlassTintAlpha`（0x6E..0x46 烟熏暗底，亮封面上浅色前景始终清晰）；
+ * - 浅色主题在 60% 精准衔接低强度磨砂（0x64），随强度提升连续减薄至 80%（0x52）与 100%（0x40），
+ *   消除 60% 边界阶跃，同时在纯黑视频封面划过时仍保证深色前景清晰可读与 120Hz 连续明暗过渡。
+ */
+export function smoothFloatingGlassTintAlpha(dark: boolean, strength: number, isSoft: boolean): number {
+  if (dark) {
+    return darkFloatingGlassTintAlpha(strength, isSoft);
+  }
+  const safe: number = Number.isFinite(strength) ? strength : GLASS_STRENGTH_DEFAULT;
+  const s: number = Math.max(GLASS_INVERT_THRESHOLD, Math.min(GLASS_STRENGTH_MAX, safe));
+  const frac: number = (GLASS_STRENGTH_MAX - s) / (GLASS_STRENGTH_MAX - GLASS_INVERT_THRESHOLD);
+  const base: number = 0x40 + frac * (0x64 - 0x40);
+  return Math.round(Math.min(0x78, base + (isSoft ? 0x0C : 0)));
+}
+
+/**
+ * 判定全局悬浮玻璃在 75%~89% 强度区间是否优先采用 `ImmersiveStyle.THIN` 柔焦扩散：
+ * - `'smooth'` 模式下 75%~89%（含默认 80%）优先 `THIN`，黑白交界划过胶囊时光学模糊与明暗混合更柔和，>=90% 非轻柔档仍进入 `ULTRA_THIN`；
+ * - `'auto_invert'` 保持既有 `isSoft && strength < 90` 判定不变。
+ */
+export function floatingGlassUsesThinDiffusion(
+  isSoft: boolean,
+  strength: number,
+  mode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT
+): boolean {
+  const safe: number = Number.isFinite(strength) ? strength : GLASS_STRENGTH_DEFAULT;
+  if (safe >= 90) {
+    return false;
+  }
+  if (normalizeFloatingGlassInvertMode(mode) === FLOATING_GLASS_INVERT_SMOOTH) {
+    return true;
+  }
+  return isSoft;
+}
+
+/**
  * 播放页光感通透与反色档次（覆盖播放画面控制按钮、竖屏连刷互动圆钮与播放页信息区悬浮胶囊）：
  * - 'stable'   : 稳态高对比（默认，保持 #382 / #416 现有策略：视频舞台关闭反色并保留烟熏暗底，信息区锁定极性防滚动闪跳）
  * - 'balanced' : 均衡通透反色（恢复浅色信息区胶囊原生自动反色并减轻薄纱，视频与连刷按钮改用轻透薄纱，兼顾通透与亮画面可读性）

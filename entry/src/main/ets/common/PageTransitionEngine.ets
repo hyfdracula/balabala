@@ -8,6 +8,7 @@ import {
   isDarkSurfaceNavRoute,
   isSlideOnlyNavRoute,
   resolveNavPageChoreography,
+  resolveNavPopSpringSettleMs,
   resolveNavTransitionPriorityHoldMs,
   shouldEnableTransitionRenderGroup
 } from './PageTransitionPolicy';
@@ -533,6 +534,7 @@ export class PageTransitionEngine {
         PageTransitionEngine.activeFinishFn = flushCb;
         const stepSpec: PageSpringSpec = isPushLike ? spec.push : spec.pop;
         Motion.beginTransitionPriority('nav_page', resolveNavTransitionPriorityHoldMs(stepSpec));
+        Motion.endTransitionPriority('nav_intercept');
         if (lifecycleHost !== null) {
           lifecycleNotifiedStart = true;
           lifecycleHost.notifyTransitionStart(isPushLike);
@@ -666,20 +668,17 @@ export class PageTransitionEngine {
             });
 
             if (slideOnlyTransition) {
-              // 深色视频舞台页与重磨砂图文/动态详情页非 Hero 退场：纯 GPU 不透明整页右滑离屏（零缩放/渐隐重影），
-              // 底层首页同步平滑归位；灵动档弹簧截断不可见亚像素尾段（~1.22x 标称时长即刻收口），避免退回首页后触控空等 200ms+。
+              // 深色视频舞台页、设置类路由与重磨砂图文/动态详情页非 Hero 退场：纯 GPU 不透明整页右滑离屏（零缩放/渐隐重影），
+              // 底层主壳页同步平滑归位；灵动档弹簧截断不可见亚像素尾段（~1.22x 标称时长即刻收口），避免退回后触控空等 200ms+。
               if (stepSpec.useSpring) {
-                const darkPopSettleMs: number = Math.min(
-                  stepSpec.fallbackMs,
-                  Math.max(stepSpec.nominalMs + 48, Math.round(stepSpec.nominalMs * 1.22))
-                );
+                const popSettleMs: number = resolveNavPopSpringSettleMs(stepSpec);
                 if (PageTransitionEngine.activeTimer >= 0) {
                   clearTimeout(PageTransitionEngine.activeTimer);
                 }
                 PageTransitionEngine.activeTimer = setTimeout(() => {
                   PageTransitionEngine.activeTimer = -1;
                   finalize(false, true);
-                }, darkPopSettleMs);
+                }, popSettleMs);
                 uiCtx.animateTo({
                   curve: Motion.navPagePushSlideCurve(speed, mode, true),
                   expectedFrameRateRange: Motion.highPriorityFrameRate(),
@@ -712,6 +711,14 @@ export class PageTransitionEngine {
                 });
               }
             } else if (stepSpec.useSpring) {
+              const popSettleMs: number = resolveNavPopSpringSettleMs(stepSpec);
+              if (PageTransitionEngine.activeTimer >= 0) {
+                clearTimeout(PageTransitionEngine.activeTimer);
+              }
+              PageTransitionEngine.activeTimer = setTimeout(() => {
+                PageTransitionEngine.activeTimer = -1;
+                finalize(false, true);
+              }, popSettleMs);
               uiCtx.animateTo({
                 curve: Motion.navPagePopCurve(speed, mode),
                 expectedFrameRateRange: Motion.highPriorityFrameRate(),

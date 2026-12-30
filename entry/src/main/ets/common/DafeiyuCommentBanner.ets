@@ -1,5 +1,7 @@
 import { Haptics } from './Haptics';
 import {
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
   GLASS_COMMENT_ON_DEFAULT,
   GLASS_REGION_COMMENT,
   GLASS_STRENGTH_DEFAULT,
@@ -81,6 +83,7 @@ export struct DafeiyuCommentBanner {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -616,14 +619,14 @@ export struct DafeiyuCommentBanner {
             SymbolGlyph($r('sys.symbol.funnel'))
               .fontSize(13)
               .fontColor([this.aiCommentFilterMode === 'off'
-                ? (this.floatingGlass ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : this.pal.dim2)
+                ? (this.floatingGlass ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode) : this.pal.dim2)
                 : this.pal.accent])
               .flexShrink(0)
 
             Text(this.bannerSummaryText())
               .fontSize(this.compact ? 11.5 : 12)
               .fontColor(this.floatingGlass
-                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)
                 : this.pal.dim)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -635,7 +638,7 @@ export struct DafeiyuCommentBanner {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.aiCommentFilterMode === 'hide'
                   ? this.pal.accentInk
-                  : (this.floatingGlass ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : this.pal.dim))
+                  : (this.floatingGlass ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode) : this.pal.dim))
                 .padding({ left: 7, right: 7, top: 3, bottom: 3 })
                 .borderRadius(this.bannerChipRadius())
                 .backgroundColor(this.aiCommentFilterMode === 'hide'
@@ -654,7 +657,7 @@ export struct DafeiyuCommentBanner {
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.floatingGlass
-                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)
                 : this.pal.accent)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(this.bannerChipRadius())
@@ -668,7 +671,7 @@ export struct DafeiyuCommentBanner {
                 SymbolGlyph($r('sys.symbol.xmark'))
                   .fontSize(this.compact ? 11 : 12)
                   .fontColor([this.floatingGlass
-                    ? Mat.floatingSubIcon(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)
+                    ? Mat.floatingSubIcon(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)
                     : this.pal.dim2])
               }
               .width(this.compact ? 24 : 26)
@@ -706,7 +709,7 @@ export struct DafeiyuCommentBanner {
             ? Mat.floatingShadow(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality)
             : undefined)
           .systemMaterial(this.floatingGlass
-            ? Mat.capsule(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)
+            ? Mat.capsule(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)
             : Mat.empty())
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })

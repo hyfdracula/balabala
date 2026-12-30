@@ -15,7 +15,14 @@ import {
 } from '../../common/DynamicUnreadPolicy';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
+import {
+  FLOATING_GLASS_INVERT_DEFAULT,
+  FloatingGlassInvertMode,
+  GLASS_STRENGTH_DEFAULT,
+  GLASS_TOP_BAR_ON_DEFAULT,
+  Mat,
+  resolveRegionGlassActive
+} from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VividSpinIcon } from '../../common/MotionWidgets';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -66,6 +73,7 @@ export struct SettingsHeader {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.FLOATING_GLASS_INVERT_MODE) floatingGlassInvertMode: FloatingGlassInvertMode = FLOATING_GLASS_INVERT_DEFAULT;
   @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -197,8 +205,8 @@ export struct SettingsHeader {
             .placeholderFont({ size: Tokens.fsBody })
             .maxFontScale(1.18)
             .padding({ left: 2, right: 2, top: 0, bottom: 0 })
-            .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
-            .placeholderColor(Mat.floatingSubFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
+            .placeholderColor(Mat.floatingSubFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
             .backgroundColor(Color.Transparent)
             .enterKeyType(EnterKeyType.Search)
             .defaultFocus(this.searchAutoFocus)
@@ -221,7 +229,7 @@ export struct SettingsHeader {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(14)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode)])
           }
           .id(this.searchGeoId !== '' ? this.searchGeoId + '_close_btn' : 'settings_header_search_close_btn')
           .accessibilityText(this.searchQuery !== '' ? '清空搜索词' : '关闭搜索')
@@ -242,7 +250,7 @@ export struct SettingsHeader {
         .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
         .border(Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
         .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
-        .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+        .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength, false, undefined, this.floatingGlassInvertMode))
         .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
         .alignItems(VerticalAlign.Center)
       } else {
@@ -381,9 +389,7 @@ export struct SettingsLinkRow {
   @Prop cardDelay: number = 0;
   onTap: () => void = () => {};
 
-  @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
-  @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
 
   private valueMaxWidthVp(): number {
@@ -530,9 +536,7 @@ export struct SettingsToggleRow {
   @Prop cardDelay: number = 0;
   onChanged: (on: boolean) => void = () => {};
 
-  @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
-  @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
     Row({ space: 12 }) {
@@ -609,9 +613,7 @@ export struct SettingsSplitToggleRow {
   onTap: () => void = () => {};
   onChanged: (on: boolean) => void = () => {};
 
-  @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
-  @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
     Row() {
@@ -723,9 +725,7 @@ export struct SettingsReorderToggleRow {
   onMoveDown: () => void = () => {};
   onChanged: (on: boolean) => void = () => {};
 
-  @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
-  @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
     Row({ space: 10 }) {
