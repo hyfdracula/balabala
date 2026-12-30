@@ -76537,6 +76537,7 @@ describe('Suite 404: Privacy Consent Gate & Opt-in Telemetry (#25 H2) + SecretVa
     assert.equal(prefsSrc.includes("PrefsStore.putStr('bili_cookies', json)"), false, 'must not mirror cookies plaintext into balabala_cfg');
     assert.equal(prefsSrc.includes("PrefsStore.putStr('saved_accounts_v1', json)"), false, 'must not mirror saved accounts plaintext into balabala_cfg');
     assert.equal(prefsSrc.includes('PrefsStore.serializeSettingsForDisk('), true);
+    assert.equal(prefsSrc.includes('PrefsStore.migrateLegacyAuthSecretsOnInit();'), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     for (const [name, src] of [

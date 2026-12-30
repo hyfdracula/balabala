@@ -1846,6 +1846,38 @@ export class PrefsStore {
     PrefsStore.cachedPrivacyAccepted = null;
     PrefsStore.cachedPrefsTelemetryEnabled = null;
     PrefsStore.ready = PrefsStore.authPref !== null || PrefsStore.pref !== null || PrefsStore.authBackupPath !== '';
+    PrefsStore.migrateLegacyAuthSecretsOnInit();
+  }
+
+  /** 启动时主动将历史明文认证键（含多账号、refreshToken、app_ak 与备份文件）一次性迁入 ENC:v1: 密文并清理非认证库副本 */
+  private static migrateLegacyAuthSecretsOnInit(): void {
+    if (!PrefsStore.ready) {
+      return;
+    }
+    try {
+      const legacyCookiesCfg: string = PrefsStore.getStr('bili_cookies', '');
+      const curCookiesAuth: string = PrefsStore.getAuthSecret('bili_cookies', VAULT_AAD_COOKIES, '');
+      if (curCookiesAuth === '' && legacyCookiesCfg !== '') {
+        PrefsStore.putAuthSecret('bili_cookies', VAULT_AAD_COOKIES, legacyCookiesCfg);
+      }
+      if (legacyCookiesCfg !== '' && (PrefsStore.getAuthStr('bili_cookies', '') !== '' || curCookiesAuth !== '')) {
+        PrefsStore.putStr('bili_cookies', '');
+        PrefsStore.flushPrefSync();
+      }
+      void PrefsStore.getAuthSecret('bili_refresh_token', VAULT_AAD_REFRESH_TOKEN, '');
+      void PrefsStore.getAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, '');
+      const legacySavedCfg: string = PrefsStore.getStr('saved_accounts_v1', '');
+      const curSavedAuth: string = PrefsStore.getAuthSecret('saved_accounts_v1', VAULT_AAD_SAVED_ACCOUNTS, '');
+      if (curSavedAuth === '' && legacySavedCfg !== '') {
+        PrefsStore.putAuthSecret('saved_accounts_v1', VAULT_AAD_SAVED_ACCOUNTS, legacySavedCfg);
+      }
+      if (legacySavedCfg !== '' && (PrefsStore.getAuthStr('saved_accounts_v1', '') !== '' || curSavedAuth !== '')) {
+        PrefsStore.putStr('saved_accounts_v1', '');
+        PrefsStore.flushPrefSync();
+      }
+      void PrefsStore.readAuthBackupFile();
+    } catch (_e) {
+    }
   }
 
   private static getAuthStr(key: string, fallback: string): string {
