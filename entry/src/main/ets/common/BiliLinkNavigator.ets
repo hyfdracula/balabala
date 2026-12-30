@@ -33,7 +33,7 @@ export interface InAppLinkOpenOptions {
   picRid?: string;
   uiContext?: UIContext | null;
   isPlayerOrStoryTop?: boolean;
-  onBeforeNavigate?: () => void;
+  onBeforeNavigate?: (resolvedKind?: string) => void;
   onInPlaceVideo?: (link: ParsedBiliLink, titleHint: string) => boolean;
   onInPlaceBangumi?: (link: ParsedBiliLink, titleHint: string) => boolean;
   onDecorateUpSpace?: (up: UpSpaceRouteParam) => void;
@@ -133,7 +133,7 @@ export class BiliLinkNavigator {
       if (directUrls.length > 0) {
         Haptics.tap();
         if (opts.onBeforeNavigate !== undefined) {
-          opts.onBeforeNavigate();
+          opts.onBeforeNavigate('view_picture');
         }
         HeroTransition.openBigImageGallery(opts.uiContext ?? null, directUrls, 0, [], 8);
         return;
@@ -160,7 +160,7 @@ export class BiliLinkNavigator {
         return;
       }
       if (opts.onBeforeNavigate !== undefined) {
-        opts.onBeforeNavigate();
+        opts.onBeforeNavigate('view_picture');
       }
       HeroTransition.openBigImageGallery(opts.uiContext ?? null, resolvedPics, 0, [], 8);
       return;
@@ -208,6 +208,10 @@ export class BiliLinkNavigator {
       }
       parsed = resolvedPlan.parsed;
       if (resolvedPlan.mode !== 'bili' || parsed === null || parsed.kind === 'shortlink') {
+        if (isPlainHttpWebUrl(resolved)) {
+          await BiliLinkNavigator.openInSystemBrowser(resolved);
+          return;
+        }
         Toast.info('暂不支持跳转该外部链接');
         return;
       }
@@ -217,7 +221,7 @@ export class BiliLinkNavigator {
     }
 
     if (opts.onBeforeNavigate !== undefined) {
-      opts.onBeforeNavigate();
+      opts.onBeforeNavigate(parsed.kind);
     }
 
     const fromPlayer: boolean = opts.isPlayerOrStoryTop === true;

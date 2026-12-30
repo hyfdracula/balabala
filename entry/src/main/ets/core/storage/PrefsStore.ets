@@ -227,10 +227,14 @@ import {
   HOME_BG_DIM_DEFAULT,
   HOME_BG_MODE_DEFAULT,
   HOME_BG_OPACITY_DEFAULT,
+  HOME_BG_POS_X_DEFAULT,
+  HOME_BG_POS_Y_DEFAULT,
   normalizeHomeBgColor,
   normalizeHomeBgDim,
   normalizeHomeBgMode,
   normalizeHomeBgOpacity,
+  normalizeHomeBgPosX,
+  normalizeHomeBgPosY,
   normalizeHomeBgRelativePath
 } from '../../feature/home/HomeBackgroundRules';
 import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
@@ -449,6 +453,7 @@ import {
   migrateLegacySponsorServer,
   normalizeSponsorServer
 } from '../api/SponsorBlockApi';
+import { SPONSOR_SKIP_FADE_DEFAULT } from '../../feature/player/SponsorSkipFadeRules';
 import {
   DANMAKU_FONT_DEFAULT,
   DanmakuFontManager,
@@ -822,6 +827,8 @@ export interface AppSettings extends DockCustomSnapshot {
   homeBgColor: string; // 纯色背景十六进制色值 #RRGGBB
   homeBgOpacity: number; // 背景层透明度 0~100（0 完全隐藏，100 不透明）
   homeBgDim: number; // 遮罩暗化强度 0~100（深色模式自动追加额外暗化）
+  homeBgPosX: number; // 背景图片水平显示位置 0~100（0 最左，50 居中默认，100 最右）
+  homeBgPosY: number; // 背景图片垂直显示位置 0~100（0 最顶，50 居中默认，100 最底）
 
   // 播放行为与窗口接续
   bgPlay: boolean;
@@ -992,6 +999,7 @@ export interface AppSettings extends DockCustomSnapshot {
   sponsorBlockOn: boolean;
   sponsorAutoSkip: boolean;
   sponsorShowBarSegments: boolean; // 自动跳过与手动跳过片段也默认在进度条上按分类颜色标注
+  sponsorSkipFadeOn: boolean; // 跳过空降片段时执行淡出淡入画面过渡，缓解硬切闪眼
   sponsorBlockServer: string;
   sponsorUserId: string;
   sponsorActions: Record<string, string>;
@@ -1292,6 +1300,8 @@ export function defaultAppSettings(): AppSettings {
     homeBgColor: HOME_BG_COLOR_DEFAULT,
     homeBgOpacity: HOME_BG_OPACITY_DEFAULT,
     homeBgDim: HOME_BG_DIM_DEFAULT,
+    homeBgPosX: HOME_BG_POS_X_DEFAULT,
+    homeBgPosY: HOME_BG_POS_Y_DEFAULT,
 
     bgPlay: true,
     liveBgPlay: true,
@@ -1458,6 +1468,7 @@ export function defaultAppSettings(): AppSettings {
     sponsorBlockOn: true,
     sponsorAutoSkip: true,
     sponsorShowBarSegments: true,
+    sponsorSkipFadeOn: SPONSOR_SKIP_FADE_DEFAULT,
     sponsorBlockServer: DEFAULT_SPONSOR_SERVER,
     sponsorUserId: '',
     sponsorActions: defaultSponsorActions(),
@@ -2456,6 +2467,8 @@ export class PrefsStore {
         out.homeBgColor = normalizeHomeBgColor(mergeStr('homeBgColor', def.homeBgColor));
         out.homeBgOpacity = normalizeHomeBgOpacity(mergeNum('homeBgOpacity', def.homeBgOpacity));
         out.homeBgDim = normalizeHomeBgDim(mergeNum('homeBgDim', def.homeBgDim));
+        out.homeBgPosX = normalizeHomeBgPosX(mergeNum('homeBgPosX', def.homeBgPosX));
+        out.homeBgPosY = normalizeHomeBgPosY(mergeNum('homeBgPosY', def.homeBgPosY));
 
         out.bgPlay = mergeBool('bgPlay', def.bgPlay);
         out.liveBgPlay = mergeBool('liveBgPlay', out.bgPlay);
@@ -2722,6 +2735,7 @@ export class PrefsStore {
         out.sponsorBlockOn = mergeBool('sponsorBlockOn', def.sponsorBlockOn);
         out.sponsorAutoSkip = mergeBool('sponsorAutoSkip', def.sponsorAutoSkip);
         out.sponsorShowBarSegments = mergeBool('sponsorShowBarSegments', def.sponsorShowBarSegments);
+        out.sponsorSkipFadeOn = mergeBool('sponsorSkipFadeOn', def.sponsorSkipFadeOn);
         out.sponsorBlockServer = migrateLegacySponsorServer(mergeStr('sponsorBlockServer', def.sponsorBlockServer));
         out.sponsorUserId = mergeStr('sponsorUserId', def.sponsorUserId).trim();
         const rawSb = parsed['sponsorActions'];
@@ -3605,6 +3619,8 @@ export class PrefsStore {
     next.homeBgColor = normalizeHomeBgColor(next.homeBgColor);
     next.homeBgOpacity = normalizeHomeBgOpacity(next.homeBgOpacity);
     next.homeBgDim = normalizeHomeBgDim(next.homeBgDim);
+    next.homeBgPosX = normalizeHomeBgPosX(next.homeBgPosX);
+    next.homeBgPosY = normalizeHomeBgPosY(next.homeBgPosY);
     next.homeRefreshRows = normalizeHomeRefreshRows(next.homeRefreshRows);
     if (!next.keepOldRcmdOnRefresh && next.homeRefreshDivider) {
       next.homeRefreshDivider = false;
@@ -4014,6 +4030,8 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.HOME_BG_COLOR, normalizeHomeBgColor(cfg.homeBgColor));
     AppStorage.setOrCreate(StorageKeys.HOME_BG_OPACITY, normalizeHomeBgOpacity(cfg.homeBgOpacity));
     AppStorage.setOrCreate(StorageKeys.HOME_BG_DIM, normalizeHomeBgDim(cfg.homeBgDim));
+    AppStorage.setOrCreate(StorageKeys.HOME_BG_POS_X, normalizeHomeBgPosX(cfg.homeBgPosX));
+    AppStorage.setOrCreate(StorageKeys.HOME_BG_POS_Y, normalizeHomeBgPosY(cfg.homeBgPosY));
     AppStorage.setOrCreate('dynLayout', cfg.dynLayout);
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
     const resolvedDynSwipeMode: DynamicSwipeMode = normalizeDynamicSwipeMode(cfg.dynSwipeMode, cfg.dynSwipeDirectSwitch);
@@ -4102,6 +4120,7 @@ export class PrefsStore {
       normalizePlayerShowCover(cfg.playerShowCover)
     );
     AppStorage.setOrCreate(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS, cfg.sponsorShowBarSegments);
+    AppStorage.setOrCreate(StorageKeys.SPONSOR_SKIP_FADE_ON, cfg.sponsorSkipFadeOn);
     AppStorage.setOrCreate(
       StorageKeys.AUTO_SAVE_CACHE_TO_GALLERY,
       normalizeAutoSaveCacheToGallery(cfg.autoSaveCacheToGallery)

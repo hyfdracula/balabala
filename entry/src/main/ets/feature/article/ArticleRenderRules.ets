@@ -1,3 +1,4 @@
+import { hasBareWebLinkCandidate } from '../../common/CommentLinkHelper';
 import { CommentJumpLink } from '../../common/Types';
 
 /**
@@ -33,7 +34,7 @@ export const ARTICLE_IMAGE_MAX_ASPECT_RATIO: number = 20;
 export const ARTICLE_LIST_PRELOAD_TAIL_DEFAULT: number = 3;
 
 const ARTICLE_RICH_URL_RE: RegExp =
-  /(?:https?:\/\/|bilibili:\/\/|(?:(?:www|m|space|live|t|bangumi|member)\.)?bilibili\.com\/|(?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\/)/i;
+  /(?:https?:\/\/|(?:bilibili|bili|balabala):\/\/|\/\/(?:[0-9A-Za-z-]+\.)+[A-Za-z]{2,24}|(?:[0-9A-Za-z-]+\.)*bilibili\.com\/|(?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\/)/i;
 const ARTICLE_RICH_ID_RE: RegExp = /(?:BV1[0-9A-Za-z]{9}|av\d{4,12}|ep\d{3,10}|ss\d{3,10}|cv\d{3,10})/i;
 
 /**
@@ -41,7 +42,7 @@ const ARTICLE_RICH_ID_RE: RegExp = /(?:BV1[0-9A-Za-z]{9}|av\d{4,12}|ep\d{3,10}|s
  * - Explicit structured rich-text jump links (including #723 `RICH_TEXT_NODE_TYPE_VIEW_PICTURE` "查看图片",
  *   `RICH_TEXT_NODE_TYPE_CV`, `@mention`, etc.);
  * - Inline `[emote]` tokens;
- * - Clickable Bilibili / http(s) links or bare BV/av/ep/ss/cv IDs.
+ * - Clickable Bilibili / http(s) / protocol-relative / qualified bare-domain links or bare BV/av/ep/ss/cv IDs.
  *
  * Plain paragraphs (~95%+ of column body text) return `false` so ArticleDetailPage can render
  * them as lightweight native `Text` nodes inside `@Reusable` ListItems instead of mounting a full
@@ -62,6 +63,9 @@ export function articleBlockNeedsRichText(text: string, jumpLinks?: CommentJumpL
     return true;
   }
   if (ARTICLE_RICH_ID_RE.test(text)) {
+    return true;
+  }
+  if (hasBareWebLinkCandidate(text)) {
     return true;
   }
   return false;

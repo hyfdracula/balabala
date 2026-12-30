@@ -58,6 +58,10 @@ import {
   shouldSkipDynamicFeedFallbackOnTransportError,
   shouldSkipWbiSpaceFallbackOnRiskControl
 } from '../../feature/dynamic/DynamicSwipePolicy';
+import {
+  normalizeDynamicBodyText,
+  rememberDynamicImageRatio
+} from '../../feature/dynamic/DynamicDetailLayoutRules';
 
 const DYN_FEED_FEATURES: string =
   'itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,' +
@@ -840,6 +844,7 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
               const src: string = Format.imgUrl(rawSrc, 640);
               if (src !== '' && images.indexOf(src) < 0) {
                 images.push(src);
+                rememberDynamicImageRatio(src, asNum(p['width'], 0), asNum(p['height'], 0));
               }
             }
           }
@@ -857,11 +862,12 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
             extractRichTextJumpLinks(summary['rich_text_nodes'], jumpLinks, id, lotteryBusinessId);
           }
         }
-        const opusTitle: string = asStr(opus['title']);
+        const opusTitle: string = normalizeDynamicBodyText(asStr(opus['title']));
         if (opusTitle !== '') {
-          if (text !== '') {
+          const cleanBody: string = normalizeDynamicBodyText(text);
+          if (cleanBody !== '') {
             shiftOccurrenceJumpLinksForPrefix(jumpLinks, opusTitle + '\n');
-            text = opusTitle + '\n' + text;
+            text = opusTitle + '\n' + cleanBody;
           } else {
             text = opusTitle;
           }
@@ -875,6 +881,7 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
               const src: string = Format.imgUrl(rawUrl, 640);
               if (src !== '' && images.indexOf(src) < 0) {
                 images.push(src);
+                rememberDynamicImageRatio(src, asNum(p['width'], 0), asNum(p['height'], 0));
               }
             }
           }
@@ -1162,6 +1169,8 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
       images.push(pgcCover);
     }
   }
+
+  text = normalizeDynamicBodyText(text);
 
   return {
     id: id,
@@ -2164,14 +2173,15 @@ export class BiliDynamicApi {
         const imgs: string[] = [];
         const cov: Record<string, Object> | null = asObj(obj['cover']);
         if (cov !== null) {
-          const cu: string = Format.imgUrl(asStr(cov['url']), 720);
+          const cu: string = Format.imgUrl(asStr(cov['url']), 640);
           if (cu !== '') {
             imgs.push(cu);
+            rememberDynamicImageRatio(cu, asNum(cov['width'], 0), asNum(cov['height'], 0));
           }
         }
         const statObj: Record<string, Object> | null = asObj(obj['stat']);
         const authObj: Record<string, Object> | null = asObj(obj['author']);
-        const opContent: string = asStr(obj['content']);
+        const opContent: string = normalizeDynamicBodyText(asStr(obj['content']));
         const opQa: DynamicQaJumpInfo | undefined = extractUpowerQaFromText(opContent, hostMid);
         const opHasCommercialUrl: boolean = hasCommercialUrlInText(opContent);
         const opIsLottery: boolean = isLotteryNoticeText(opContent) || isLotteryUrl(asStr(obj['jump_url']));

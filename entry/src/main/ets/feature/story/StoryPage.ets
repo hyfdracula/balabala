@@ -1,4 +1,5 @@
 import uiMaterial from '@ohos.arkui.uiMaterial';
+import { UIContext } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { BREAKPOINT_SM_END, isSquareOrWideScreen } from '../../common/Adaptive';
 import {
@@ -366,6 +367,11 @@ import {
   StorySponsorTrackOverlay
 } from './StorySponsorView';
 import {
+  SponsorSkipFadeHost,
+  SponsorSkipFadeModel,
+  SponsorSkipFadeOverlay
+} from '../player/SponsorSkipFadeOverlay';
+import {
   VideoFrameCaptureHelper
 } from '../../core/player/VideoFrameCaptureHelper';
 import {
@@ -586,6 +592,14 @@ export struct StoryPage {
   @State private sponsorSheetOpen: boolean = false;
   @State private sponsorModel: StorySponsorModel = new StorySponsorModel();
   private sponsorCtrl: StorySponsorController = new StorySponsorController(this.sponsorModel);
+  @State private sponsorFadeModel: SponsorSkipFadeModel = new SponsorSkipFadeModel();
+  private sponsorFadeHost: SponsorSkipFadeHost = new SponsorSkipFadeHost(
+    this.sponsorFadeModel,
+    (): UIContext | null => this.resolveFadeUiContext(),
+    (targetMs: number) => {
+      this.seekActiveStoryDirect(targetMs, this.appBackgrounded || AvPlayerController.isAppInBackground());
+    }
+  );
   @State private onlineTotal: string = '';
   private onlineCtrl: StoryOnlineWatchingController = new StoryOnlineWatchingController((text: string) => {
     this.onlineTotal = text;
@@ -1363,7 +1377,7 @@ export struct StoryPage {
     this.subCtrl.onPlaybackPrefsChanged(() => this.currentMs);
     this.sponsorCtrl.onPlaybackPrefsChanged(
       () => this.currentMs,
-      (targetMs: number) => { this.seekActiveStoryDirect(targetMs, false); },
+      (targetMs: number) => { this.triggerStorySponsorSkip(targetMs, false); },
       () => this.pageActive && !this.isSeeking && !this.isPanSeeking && !this.heroActive
     );
     this.onlineCtrl.onPlaybackPrefsChanged();
@@ -1436,13 +1450,53 @@ export struct StoryPage {
     );
   }
 
+  private resolveFadeUiContext(): UIContext | null {
+    if (this.pageDisposed) {
+      return null;
+    }
+    try {
+      return this.getUIContext();
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  private triggerStorySponsorSkip(targetMs: number, backgroundOnly: boolean): void {
+    const bgNow: boolean = backgroundOnly || this.appBackgrounded || AvPlayerController.isAppInBackground();
+    if (bgNow) {
+      this.sponsorFadeHost.cancel(false);
+      this.seekActiveStoryDirect(targetMs, true);
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    this.sponsorFadeHost.triggerOrSeekDirect(
+      targetMs,
+      {
+        sponsorSkipFadeOn: cfg.sponsorSkipFadeOn,
+        reduceMotion: cfg.reduceMotion,
+        backgroundOnly: false,
+        audioOnlyMode: false,
+        pageActive: this.pageActive && !this.pageDisposed && !this.popCommitted,
+        suppressVisualTransition: this.heroActive ||
+          this.heroPopFrozen ||
+          this.windowRotating ||
+          SafeArea.isRotationInProgress(),
+        firstFrameReady: this.firstFrameReady,
+        fromMs: this.currentMs,
+        targetMs: targetMs
+      },
+      this.animationSpeed,
+      false
+    );
+  }
+
   private loadStorySponsorForActive(bvid: string, cid: number): void {
     if (bvid === '' || cid <= 0) {
       return;
     }
     this.sponsorCtrl.loadForActive(
       bvid, cid, () => this.currentMs,
-      (targetMs: number) => { this.seekActiveStoryDirect(targetMs, false); },
+      (targetMs: number) => { this.triggerStorySponsorSkip(targetMs, false); },
       false, false, () => this.pageActive && !this.isSeeking && !this.isPanSeeking && !this.heroActive
     );
   }
@@ -1470,14 +1524,21 @@ export struct StoryPage {
 
   private seekActiveStoryWithSponsorCheck(rawTargetMs: number, fromUserSeek: boolean): void {
     let destMs: number = rawTargetMs;
+    let sponsorAutoJumped: boolean = false;
     if (fromUserSeek) {
       const jump: StorySponsorSeekJumpResult = this.sponsorCtrl.resolveUserSeek(rawTargetMs);
       destMs = jump.targetMs;
+      sponsorAutoJumped = jump.jumped;
       if (jump.jumped && jump.toastText !== '') {
         Haptics.soft();
         Toast.playerInfo(jump.toastText);
       }
     }
+    if (sponsorAutoJumped) {
+      this.triggerStorySponsorSkip(destMs, false);
+      return;
+    }
+    this.sponsorFadeHost.cancel(false);
     this.seekActiveStoryDirect(destMs, false);
     this.checkStorySponsorAtMs(destMs, false);
   }
@@ -1487,7 +1548,7 @@ export struct StoryPage {
       return;
     }
     this.sponsorCtrl.evaluateAtMs(ms, backgroundOnly, (targetMs: number) => {
-      this.seekActiveStoryDirect(targetMs, backgroundOnly);
+      this.triggerStorySponsorSkip(targetMs, backgroundOnly);
     });
   }
 
@@ -2204,6 +2265,7 @@ export struct StoryPage {
         slot.errorMsg = '';
         this.bumpSlotVisualRev();
         if (this.activeSlotId === itemId) {
+          this.sponsorFadeHost.notifySeekLanded(slot.currentMs);
           this.bgListenCtrl.clearRestoringVideo();
           this.firstFrameReady = true;
           this.isBuffering = false;
@@ -2211,6 +2273,11 @@ export struct StoryPage {
           this.tryTriggerStoryCardHeroEarlyReveal();
           this.clearStallWatchdog();
           this.flushPendingNextPrefetch();
+        }
+      },
+      onSeekDone: (landedMs: number) => {
+        if (this.activeSlotId === itemId) {
+          this.sponsorFadeHost.notifySeekLanded(landedMs);
         }
       },
       onTimeUpdate: (ms: number) => {
@@ -2226,6 +2293,7 @@ export struct StoryPage {
           return;
         }
         if (this.activeSlotId === itemId) {
+          this.sponsorFadeHost.notifyTimeProgress(ms);
           this.dmHitBridge.setTimeMs(ms);
           this.subCtrl.syncAtMs(ms);
           if (this.storyDanmakuOn && this.currentCid > 0) {
@@ -2378,6 +2446,7 @@ export struct StoryPage {
         slot.preparedReady = false;
         slot.errorMsg = errText;
         if (this.activeSlotId === itemId) {
+          this.sponsorFadeHost.cancel(false);
           this.bgListenCtrl.clearRestoringVideo();
           this.clearStallWatchdog();
           this.isBuffering = false;
@@ -4037,6 +4106,7 @@ export struct StoryPage {
     const subInitCid: number = (existingSlot !== undefined && existingSlot.cid > 0) ? existingSlot.cid : targetItem.cid;
     this.subCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000, targetItem.duration);
     this.sponsorCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000);
+    this.sponsorFadeHost.cancel(false);
     this.onlineCtrl.resetForSlide(subInitBv, subInitCid);
     this.syncActiveContinuePlay(existingSlot !== undefined ? Math.max(0, existingSlot.currentMs) : 0, true);
     if (subInitBv !== '' && subInitCid > 0) {
@@ -5998,6 +6068,7 @@ export struct StoryPage {
     AppStorage.setOrCreate('activeContinuePlay', undefined);
     this.pageActive = false;
     this.pageDisposed = true;
+    this.sponsorFadeHost.dispose();
     this.bgListenCtrl.reset();
     if (this.sleepStopUnsub !== null) {
       this.sleepStopUnsub();
@@ -8480,6 +8551,13 @@ export struct StoryPage {
                       .objectFit(ImageFit.Fill)
                       .syncLoad(true)
                   }
+
+                  if (idx === this.currentIndex) {
+                    SponsorSkipFadeOverlay({
+                      model: this.sponsorFadeModel,
+                      overlayId: 'story_sponsor_skip_fade_veil'
+                    })
+                  }
                 }
                 .width('100%')
                 .height('100%')
@@ -9674,7 +9752,7 @@ export struct StoryPage {
           pureProgressBarReserveVp: this.currentPureProgressReserveVp(),
           overlayOpacity: this.commentChromeOpacity,
           suppressed: this.screenLocked || this.commentSheetOpen || this.heroActive || this.heroPopFrozen || this.playError !== '',
-          onSkipActive: () => { this.sponsorCtrl.skipActiveSegmentNow((ms: number) => { this.seekActiveStoryDirect(ms, false); }); },
+          onSkipActive: () => { this.sponsorCtrl.skipActiveSegmentNow((ms: number) => { this.triggerStorySponsorSkip(ms, false); }); },
           onDismissActive: () => { this.sponsorCtrl.dismissActiveSegment(); },
           onCaptureDraftEnd: () => { this.sponsorCtrl.captureEndNow(this.currentMs); Haptics.tap(); this.sponsorSheetOpen = true; },
           onCancelDraft: () => { this.sponsorCtrl.clearDraft(true); },
@@ -10204,6 +10282,7 @@ export struct StoryPage {
       if (isAppBackground) {
         PrefsStore.flushRecentSeenImmediate();
         this.appBackgrounded = true;
+        this.sponsorFadeHost.cancel(true);
         this.seekHaptics.reset();
         SafeArea.leaveImmersiveBars(this.immersiveBarToken);
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
@@ -10261,6 +10340,7 @@ export struct StoryPage {
       AppStorage.setOrCreate('activeContinuePlay', undefined);
       this.needsRelationResyncOnShow = true;
       this.pageActive = false;
+      this.sponsorFadeHost.cancel(false);
       this.setStoryScreenLocked(false, false);
       this.clearSingleTapTimer();
       this.seekHaptics.reset();

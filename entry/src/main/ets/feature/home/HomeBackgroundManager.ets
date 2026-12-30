@@ -1,4 +1,5 @@
 import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { AppCtx } from '../../common/AppCtx';
 import { VideoCardItem } from '../../common/Types';
@@ -9,7 +10,8 @@ import {
   detectHomeBgImageExt,
   normalizeHomeBgImageUrl,
   normalizeHomeBgRelativePath,
-  pickRandomHomeBgUrl
+  pickRandomHomeBgUrl,
+  shouldSwapHomeBgExifAxes
 } from './HomeBackgroundRules';
 
 const HOME_BG_SUBDIR: string = 'home_bg';
@@ -34,6 +36,11 @@ export interface HomeBgRandomResult {
   errorMsg: string;
 }
 
+export interface HomeBgImageSize {
+  width: number;
+  height: number;
+}
+
 /**
  * 首页自定义背景媒体管理：
  * - 本地图片：系统 PhotoViewPicker 选图后复制到应用私有 filesDir/home_bg 持久保存，避免临时授权失效；
@@ -43,6 +50,7 @@ export interface HomeBgRandomResult {
 export class HomeBackgroundManager {
   private static lastRandomUrl: string = '';
   private static writeSeq: number = 0;
+  private static sizeCache: Map<string, HomeBgImageSize> = new Map<string, HomeBgImageSize>();
 
   private static filesRoot(): string {
     const ctx = AppCtx.abilityOrNull();
@@ -88,6 +96,65 @@ export class HomeBackgroundManager {
       return fileUri.getUriFromPath(fullPath);
     } catch (_e) {
       return '';
+    }
+  }
+
+  /**
+   * 仅读取私有目录中背景图片头信息并校正 EXIF 旋转后的显示宽高（不解码整图像素，结果按相对路径内存缓存）：
+   * 用于首帧精确计算 Cover 溢出尺寸与左右/上下位置偏移，避免等待异步回调引发画面跳变。
+   */
+  static resolveImageSize(relativePath: string): HomeBgImageSize {
+    const rel: string = normalizeHomeBgRelativePath(relativePath);
+    if (rel === '') {
+      return { width: 0, height: 0 };
+    }
+    const cached: HomeBgImageSize | undefined = HomeBackgroundManager.sizeCache.get(rel);
+    if (cached !== undefined && cached.width > 0 && cached.height > 0) {
+      return { width: cached.width, height: cached.height };
+    }
+    const root: string = HomeBackgroundManager.filesRoot();
+    if (root === '') {
+      return { width: 0, height: 0 };
+    }
+    const fullPath: string = root + '/' + rel;
+    let imgSrc: image.ImageSource | null = null;
+    try {
+      if (!fileIo.accessSync(fullPath)) {
+        return { width: 0, height: 0 };
+      }
+      imgSrc = image.createImageSource(fullPath);
+      const info: image.ImageInfo = imgSrc.getImageInfoSync(0);
+      let w: number = info.size !== undefined ? info.size.width : 0;
+      let h: number = info.size !== undefined ? info.size.height : 0;
+      if (w > 0 && h > 0 && !rel.toLowerCase().endsWith('.gif')) {
+        try {
+          const orientRaw: string = imgSrc.getImagePropertySync(image.PropertyKey.ORIENTATION);
+          if (shouldSwapHomeBgExifAxes(orientRaw)) {
+            const tmp: number = w;
+            w = h;
+            h = tmp;
+          }
+        } catch (_oe) {
+          // PNG / WebP / BMP 等不含 EXIF Orientation 标签时属正常情况，保持原宽高
+        }
+      }
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+        if (HomeBackgroundManager.sizeCache.size >= 16) {
+          HomeBackgroundManager.sizeCache.clear();
+        }
+        HomeBackgroundManager.sizeCache.set(rel, { width: w, height: h });
+        return { width: w, height: h };
+      }
+      return { width: 0, height: 0 };
+    } catch (_e) {
+      return { width: 0, height: 0 };
+    } finally {
+      if (imgSrc !== null) {
+        try {
+          void imgSrc.release();
+        } catch (_re) {
+        }
+      }
     }
   }
 

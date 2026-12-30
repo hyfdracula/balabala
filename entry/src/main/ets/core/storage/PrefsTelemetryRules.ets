@@ -239,6 +239,7 @@ export const PREFS_TELEMETRY_PRIMITIVE_KEYS: string[] = [
   'sponsorBlockOn',
   'sponsorAutoSkip',
   'sponsorShowBarSegments',
+  'sponsorSkipFadeOn',
   'useAppRcmd',
   'rcmdSourceMode',
   'showRcmdReason',

@@ -589,6 +589,15 @@ import {
   HOME_BG_COLOR_DEFAULT,
   HOME_BG_DARK_DIM_BOOST,
   HOME_BG_DIM_DEFAULT,
+  HOME_BG_MAX_ASPECT_RATIO,
+  HOME_BG_POS_X_DEFAULT,
+  HOME_BG_POS_Y_DEFAULT,
+  applyHomeBgDragDelta,
+  computeHomeBgCoverLayout,
+  computeHomeBgPreviewFrame,
+  homeBgPosXLabel,
+  homeBgPosYLabel,
+  isHomeBgImageMode,
   HOME_BG_MODE_COLOR,
   HOME_BG_MODE_DEFAULT,
   HOME_BG_MODE_LOCAL,
@@ -599,12 +608,16 @@ import {
   normalizeHomeBgDim,
   normalizeHomeBgMode,
   normalizeHomeBgOpacity,
+  normalizeHomeBgPosX,
+  normalizeHomeBgPosY,
   normalizeHomeBgRelativePath,
   normalizeHomeBgImageUrl,
   parseRandomHomeBgUrls,
   pickRandomHomeBgUrl,
   resolveHomeBgColorPresetId,
   resolveHomeBgEffectiveDim,
+  resolveHomeBgPositionHint,
+  shouldSwapHomeBgExifAxes,
   summarizeHomeBackground
 } from '../entry/src/main/ets/feature/home/HomeBackgroundRules.ets';
 import {
@@ -1230,6 +1243,15 @@ import {
   sponsorBarPercentRange,
   sponsorBarSegmentsSignature
 } from '../entry/src/main/ets/feature/player/PlayerSponsorBarRules.ets';
+import {
+  SPONSOR_SKIP_FADE_DEFAULT,
+  SPONSOR_SKIP_FADE_MIN_JUMP_MS,
+  SponsorSkipFadePhase,
+  SponsorSkipFadeStateMachine,
+  normalizeSponsorSkipFadeOn,
+  resolveSponsorSkipFadeTiming,
+  shouldUseSponsorSkipFade
+} from '../entry/src/main/ets/feature/player/SponsorSkipFadeRules.ets';
 
 import {
   BigImageSizeCache,
@@ -2213,13 +2235,17 @@ import {
 } from '../entry/src/main/ets/core/filter/DynamicLotteryRules.ets';
 import {
   extractCommentJumpMeta,
+  hasBareWebLinkCandidate,
   hasCommercialUrlInText,
   isBiliHostOrShortlinkUrl,
   isBiliSiteUrlOrId,
   isCommercialShortPath,
   isCommercialUrl,
   isPlainHttpWebUrl,
-  planLinkOpen
+  isQualifiedBareWebUrl,
+  normalizeBareHttpUrl,
+  planLinkOpen,
+  unwrapBiliWebWrapperUrl
 } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
 import {
   buildLocalMentionCandidates,
@@ -2244,6 +2270,18 @@ import {
   resolveCommentMentionSoftColor
 } from '../entry/src/main/ets/common/CommentMentionHelper.ets';
 import { AiCommentGuard } from '../entry/src/main/ets/core/filter/AiCommentGuard.ets';
+import {
+  clearDynamicImageRatioCacheForTests,
+  computeDynamicDetailBodyContentWidthVp,
+  DYNAMIC_IMAGE_RATIO_CACHE_MAX,
+  DYNAMIC_IMAGE_RATIO_MAX,
+  DYNAMIC_IMAGE_RATIO_MIN,
+  extractDynamicImageRatio,
+  lookupDynamicImageRatio,
+  normalizeDynamicBodyText,
+  rememberDynamicImageRatio,
+  resolveDynamicSingleImageHeightVp
+} from '../entry/src/main/ets/feature/dynamic/DynamicDetailLayoutRules.ets';
 import {
   cloneDynamicItemWithStat,
   computeResolvedLikeCount,
@@ -72475,8 +72513,9 @@ describe('Suite 382: Settings New Feature Micro-Badge Catalog, Version Window & 
     assert.equal(isVersionWithinNewBadgeWindow('1.9.0', '1.8.16', 1), false);
 
     // Empty / invalid runtime appVersion gracefully falls back to highest catalog version
-    assert.equal(resolveEffectiveCatalogVersion(''), '1.8.16');
-    assert.equal(resolveEffectiveCatalogVersion('not_a_ver'), '1.8.16');
+    const highestCatalogVer = SETTINGS_NEW_BADGE_CATALOG[0].sinceVersion;
+    assert.equal(resolveEffectiveCatalogVersion(''), highestCatalogVer);
+    assert.equal(resolveEffectiveCatalogVersion('not_a_ver'), highestCatalogVer);
     assert.equal(resolveEffectiveCatalogVersion('1.8.17'), '1.8.17');
   });
 
@@ -79271,6 +79310,926 @@ describe('Suite 419: Cross-Issue Synthesis & Sibling Reconciliation (#779 / #785
       'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets',
       'entry/src/main/ets/core/danmaku/DanmakuRenderCacheRules.ets',
       'entry/src/main/ets/feature/shell/ShellTopBar.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      assert.equal(emojiRe.test(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 420: SponsorBlock Skip Fade-Out / Fade-In Transition State Machine & Wiring (#805)
+// ============================================================================
+describe('Suite 420: SponsorBlock Skip Fade-Out / Fade-In Transition State Machine & Wiring (#805)', () => {
+  interface VirtualTimerTask {
+    id: number;
+    fireAt: number;
+    fn: () => void;
+    active: boolean;
+  }
+
+  function createVirtualClock() {
+    let now = 1000;
+    let nextId = 1;
+    const tasks: VirtualTimerTask[] = [];
+    const scheduler = {
+      scheduleTimeout(fn: () => void, delayMs: number): number {
+        const id = nextId++;
+        tasks.push({ id, fireAt: now + Math.max(0, delayMs), fn, active: true });
+        return id;
+      },
+      cancelTimeout(id: number): void {
+        for (const t of tasks) {
+          if (t.id === id) {
+            t.active = false;
+          }
+        }
+      },
+      scheduleInterval(_fn: () => void, _intervalMs: number): number {
+        return nextId++;
+      },
+      cancelInterval(_id: number): void {}
+    };
+    const advanceBy = (deltaMs: number): void => {
+      const targetNow = now + deltaMs;
+      while (true) {
+        let earliest: VirtualTimerTask | null = null;
+        for (const t of tasks) {
+          if (t.active && t.fireAt <= targetNow) {
+            if (earliest === null || t.fireAt < earliest.fireAt) {
+              earliest = t;
+            }
+          }
+        }
+        if (earliest === null) {
+          break;
+        }
+        now = earliest.fireAt;
+        earliest.active = false;
+        earliest.fn();
+      }
+      now = targetNow;
+    };
+    return {
+      scheduler,
+      nowMs: () => now,
+      advanceBy
+    };
+  }
+
+  it('enforces eligibility guards and animationSpeed / compactStage timing invariants (#805)', () => {
+    assert.equal(SPONSOR_SKIP_FADE_DEFAULT, true);
+    assert.equal(normalizeSponsorSkipFadeOn(undefined), true);
+    assert.equal(normalizeSponsorSkipFadeOn(false), false);
+    assert.equal(normalizeSponsorSkipFadeOn(true), true);
+
+    const baseGuard = {
+      sponsorSkipFadeOn: true,
+      reduceMotion: false,
+      backgroundOnly: false,
+      audioOnlyMode: false,
+      pageActive: true,
+      suppressVisualTransition: false,
+      firstFrameReady: true,
+      fromMs: 60_000,
+      targetMs: 95_000
+    };
+    assert.equal(shouldUseSponsorSkipFade(baseGuard), true);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, sponsorSkipFadeOn: false }), false);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, reduceMotion: true }), false);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, backgroundOnly: true }), false);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, audioOnlyMode: true }), false);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, pageActive: false }), false);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, suppressVisualTransition: true }), false);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, firstFrameReady: false }), false);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, targetMs: 60_000 + SPONSOR_SKIP_FADE_MIN_JUMP_MS - 1 }), false);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, targetMs: -10 }), false);
+    assert.equal(shouldUseSponsorSkipFade({ ...baseGuard, targetMs: Number.NaN }), false);
+
+    const fast = resolveSponsorSkipFadeTiming('fast', false);
+    const balanced = resolveSponsorSkipFadeTiming('balanced', false);
+    const elegant = resolveSponsorSkipFadeTiming('elegant', false);
+    const pipBalanced = resolveSponsorSkipFadeTiming('balanced', true);
+
+    assert.ok(fast.fadeOutMs < balanced.fadeOutMs && balanced.fadeOutMs < elegant.fadeOutMs);
+    assert.ok(fast.fadeInMs < balanced.fadeInMs && balanced.fadeInMs < elegant.fadeInMs);
+    assert.ok(balanced.fadeOutMs < balanced.fadeInMs, 'film dip-to-black should fade out crisply and reveal softly');
+    assert.ok(pipBalanced.fadeOutMs < balanced.fadeOutMs && pipBalanced.fadeInMs < balanced.fadeInMs);
+    assert.ok(balanced.mountLeadMs > 0 && balanced.postLandSettleMs > 0 && balanced.maxHoldBlackMs >= 400);
+  });
+
+  it('executes full mount -> fade-out -> seek -> seekDone settle -> fade-in -> idle cycle cleanly (#805)', () => {
+    const clock = createVirtualClock();
+    const visuals: Array<{ visible: boolean; opacity: number; dur: number; phase: SponsorSkipFadePhase }> = [];
+    const seeks: number[] = [];
+    const sm = new SponsorSkipFadeStateMachine(
+      {
+        onVisualState: (visible, targetOpacity, durationMs, phase) => {
+          visuals.push({ visible, opacity: targetOpacity, dur: durationMs, phase });
+        },
+        onExecuteSeek: (ms) => {
+          seeks.push(ms);
+        }
+      },
+      clock.scheduler,
+      clock.nowMs
+    );
+
+    const timing = resolveSponsorSkipFadeTiming('balanced', false);
+    sm.trigger(95_000, timing);
+    assert.equal(sm.getPhase(), 'mounting');
+    assert.equal(seeks.length, 0, 'must not seek before veil fades to black');
+    assert.deepEqual(visuals[0], { visible: true, opacity: 0, dur: 0, phase: 'mounting' });
+
+    clock.advanceBy(timing.mountLeadMs);
+    assert.equal(sm.getPhase(), 'fading_out');
+    assert.deepEqual(visuals[1], { visible: true, opacity: 1, dur: timing.fadeOutMs, phase: 'fading_out' });
+    assert.equal(seeks.length, 0);
+
+    clock.advanceBy(timing.fadeOutMs);
+    assert.equal(sm.getPhase(), 'holding_black');
+    assert.deepEqual(seeks, [95_000], 'seek must execute precisely once full black veil is reached');
+
+    // Stale pre-skip seekDone (<12ms elapsed and far away) must be ignored
+    sm.notifySeekLanded(60_000);
+    assert.equal(sm.getPhase(), 'holding_black');
+
+    // Real seekDone arrives 50ms later -> waits postLandSettleMs for HWC swap -> fades in
+    clock.advanceBy(50);
+    sm.notifySeekLanded(95_020);
+    assert.equal(sm.getPhase(), 'holding_black');
+    clock.advanceBy(timing.postLandSettleMs);
+    assert.equal(sm.getPhase(), 'fading_in');
+    assert.deepEqual(visuals[2], { visible: true, opacity: 0, dur: timing.fadeInMs, phase: 'fading_in' });
+
+    clock.advanceBy(timing.fadeInMs + 24);
+    assert.equal(sm.getPhase(), 'idle');
+    assert.equal(sm.isActive(), false);
+    assert.deepEqual(visuals[3], { visible: false, opacity: 0, dur: 0, phase: 'idle' });
+  });
+
+  it('handles watchdog fallback, timeUpdate fallback, chained segments, re-trigger, cancel(false/true) & dispose (#805)', () => {
+    const clock = createVirtualClock();
+    const visuals: Array<{ visible: boolean; opacity: number; dur: number; phase: SponsorSkipFadePhase }> = [];
+    const seeks: number[] = [];
+    const sm = new SponsorSkipFadeStateMachine(
+      {
+        onVisualState: (visible, targetOpacity, durationMs, phase) => {
+          visuals.push({ visible, opacity: targetOpacity, dur: durationMs, phase });
+        },
+        onExecuteSeek: (ms) => {
+          seeks.push(ms);
+        }
+      },
+      clock.scheduler,
+      clock.nowMs
+    );
+    const timing = resolveSponsorSkipFadeTiming('balanced', false);
+
+    // 1. Overlapping segment coalesced during mounting/fading_out -> single seek to latest target
+    sm.trigger(40_000, timing);
+    clock.advanceBy(timing.mountLeadMs + 30);
+    sm.trigger(55_000, timing);
+    clock.advanceBy(timing.fadeOutMs - 30);
+    assert.equal(sm.getPhase(), 'holding_black');
+    assert.deepEqual(seeks, [55_000]);
+
+    // 2. Adjacent back-to-back segment while holding_black -> stays at black, fires second seek immediately
+    const visLenBeforeChain = visuals.length;
+    sm.trigger(72_000, timing);
+    assert.equal(sm.getPhase(), 'holding_black');
+    assert.deepEqual(seeks, [55_000, 72_000]);
+    assert.equal(visuals.length, visLenBeforeChain, 'chained skip while black must not flash veil');
+
+    // 3. No seekDone arrives (network stall) -> maxHoldBlackMs safety watchdog guarantees reveal
+    clock.advanceBy(timing.maxHoldBlackMs);
+    assert.equal(sm.getPhase(), 'fading_in');
+
+    // 4. Re-trigger mid fading_in -> skips mounting and reverses directly to fading_out
+    const lenBeforeRev = visuals.length;
+    sm.trigger(110_000, timing);
+    assert.equal(sm.getPhase(), 'fading_out');
+    assert.equal(visuals[lenBeforeRev].phase, 'fading_out');
+    assert.equal(visuals[lenBeforeRev].opacity, 1);
+
+    // 5. cancel(false) during fading_out (manual user seek / video switch) -> drops stale seek & hides veil
+    sm.cancel(false);
+    assert.equal(sm.getPhase(), 'idle');
+    assert.deepEqual(seeks, [55_000, 72_000], 'cancel(false) must NOT fire stale sponsor seek');
+    assert.equal(visuals[visuals.length - 1].visible, false);
+
+    // 6. cancel(true) during fading_out (app background / listen mode) -> flushes seek immediately & hides veil
+    sm.trigger(140_000, timing);
+    clock.advanceBy(timing.mountLeadMs + 20);
+    sm.cancel(true);
+    assert.equal(sm.getPhase(), 'idle');
+    assert.deepEqual(seeks, [55_000, 72_000, 140_000], 'cancel(true) must flush pending skip seek');
+
+    // 7. notifyTimeProgress fallback unlocks holding_black when seekDone is omitted
+    sm.trigger(200_000, timing);
+    clock.advanceBy(timing.mountLeadMs + timing.fadeOutMs);
+    assert.equal(sm.getPhase(), 'holding_black');
+    clock.advanceBy(timing.postLandSettleMs + 10);
+    sm.notifyTimeProgress(200_300);
+    clock.advanceBy(timing.postLandSettleMs);
+    assert.equal(sm.getPhase(), 'fading_in');
+
+    // 8. dispose() permanently drops pending timers
+    sm.dispose();
+    const lenAfterDispose = visuals.length;
+    clock.advanceBy(1000);
+    assert.equal(visuals.length, lenAfterDispose);
+    sm.trigger(260_000, timing);
+    assert.equal(sm.getPhase(), 'idle');
+  });
+
+  it('closes PrefsStore, Settings UI, NewBadge, AVPlayer seekDone, PlayerPage, StoryPage, InAppPip & zero Emoji (#805)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rulesSrc = read('entry/src/main/ets/feature/player/SponsorSkipFadeRules.ets');
+    const overlaySrc = read('entry/src/main/ets/feature/player/SponsorSkipFadeOverlay.ets');
+    const avSrc = read('entry/src/main/ets/core/player/AvPlayerController.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const domainsSrc = read('entry/src/main/ets/core/storage/PrefsDomains.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const teleSrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    const sponsorSettingsSrc = read('entry/src/main/ets/feature/settings/SettingsSponsorPage.ets');
+
+    // PrefsStore closed-loop
+    assert.equal(defaultAppSettings().sponsorSkipFadeOn, true);
+    assert.equal(classifyPrefsFieldDomain('sponsorSkipFadeOn'), 'playback');
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('sponsorSkipFadeOn'), true);
+    assert.equal(keysSrc.includes("SPONSOR_SKIP_FADE_ON: string = 'sponsorSkipFadeOn'"), true);
+    assert.equal(prefsSrc.includes('sponsorSkipFadeOn: boolean;'), true);
+    assert.equal(prefsSrc.includes('sponsorSkipFadeOn: SPONSOR_SKIP_FADE_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("out.sponsorSkipFadeOn = mergeBool('sponsorSkipFadeOn', def.sponsorSkipFadeOn);"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.SPONSOR_SKIP_FADE_ON, cfg.sponsorSkipFadeOn);'), true);
+    assert.equal(domainsSrc.includes("'sponsorSkipFadeOn'"), true);
+    assert.equal(backupSrc.includes("'sponsorSkipFadeOn'"), true);
+    assert.equal(teleSrc.includes("'sponsorSkipFadeOn'"), true);
+
+    // Settings & Search & NewBadge
+    assert.equal(sponsorSettingsSrc.includes(".id('settings_sponsor_skip_fade_toggle')"), true);
+    assert.equal(sponsorSettingsSrc.includes('c.sponsorSkipFadeOn = v'), true);
+    assert.equal(regSrc.includes("id: 'sr_sponsor_skip_fade'"), true);
+    const fadeBadge = SETTINGS_NEW_BADGE_CATALOG.find((x) => x.id === 'sponsor_skip_fade');
+    assert.ok(fadeBadge !== undefined);
+    assert.equal(fadeBadge!.routes.includes('settings_sponsor'), true);
+
+    // AVPlayer & Overlay touch passthrough (#648)
+    assert.equal(avSrc.includes('onSeekDone?: (landedMs: number) => void;'), true);
+    assert.equal(avSrc.includes('this.callbacks.onSeekDone('), true);
+    assert.equal(overlaySrc.includes('.hitTestBehavior(HitTestMode.None)'), true, 'fade veil MUST never intercept video stage touch gestures (#648)');
+
+    // Multi-surface player parity: PlayerPage + StoryPage + InAppPip
+    assert.equal(playerSrc.includes("overlayId: 'player_sponsor_skip_fade_veil'"), true);
+    assert.equal(playerSrc.includes('this.triggerSponsorSkipSeek('), true);
+    assert.equal(playerSrc.includes('this.sponsorFadeHost.notifySeekLanded('), true);
+    assert.equal(playerSrc.includes('this.sponsorFadeHost.dispose();'), true);
+
+    assert.equal(storySrc.includes("overlayId: 'story_sponsor_skip_fade_veil'"), true);
+    assert.equal(storySrc.includes('this.triggerStorySponsorSkip('), true);
+    assert.equal(storySrc.includes('this.sponsorFadeHost.notifySeekLanded('), true);
+    assert.equal(storySrc.includes('this.sponsorFadeHost.dispose();'), true);
+
+    assert.equal(pipSrc.includes("overlayId: 'pip_sponsor_skip_fade_veil'"), true);
+    assert.equal(pipSrc.includes('this.sponsorFadeHost.triggerOrSeekDirect('), true);
+    assert.equal(pipSrc.includes('this.sponsorFadeHost.notifySeekLanded('), true);
+    assert.equal(pipSrc.includes('this.sponsorFadeHost.dispose();'), true);
+
+    // Zero literal Emoji across all created/modified files
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SponsorSkipFadeRules.ets', rulesSrc],
+      ['SponsorSkipFadeOverlay.ets', overlaySrc],
+      ['AvPlayerController.ets', avSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['StoryPage.ets', storySrc],
+      ['InAppPip.ets', pipSrc],
+      ['SettingsSponsorPage.ets', sponsorSettingsSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 422: Comment Bare-Domain, Protocol-Relative, Emoji-Boundary & Wrapped-Schema Link Clicks (#812)
+// ============================================================================
+describe('Suite 422: Comment Bare-Domain, Protocol-Relative, Emoji-Boundary & Wrapped-Schema Link Clicks (#812)', () => {
+  it('recognizes bare web domains, protocol-relative URLs, extended Bili subdomains & bili:// schemes without false positives', () => {
+    for (const okBare of [
+      'www.updream.cn',
+      'www.github.com/owner/repo',
+      'pan.quark.cn/s/39716370e9e3',
+      'pan.baidu.com/s/1abcDEF?pwd=1234',
+      '123865.com/s/abc-def',
+      'docs.qq.com/doc/DQ123456',
+      'mp.weixin.qq.com/s/abcdefg',
+      'github.com/owner/repo',
+      'github.com',
+      'updream.cn',
+      'youtu.be/dQw4w9WgXcQ',
+      'x.com/user/status/123456',
+      't.me/channel_demo',
+      'discord.gg/abc123',
+      'bgm.tv/subject/12345',
+      'arxiv.org/abs/2401.00001',
+      'pixiv.net/artworks/12345',
+      'huggingface.co/deepseek-ai',
+      'demo.github.io/blog/1',
+      'app.vercel.app/home',
+      'music.bilibili.com/h5/music-detail?music_id=MA12345',
+      'show.bilibili.com/platform/detail.html?id=12345',
+      'b23.tv/y5atzxB'
+    ]) {
+      assert.equal(isQualifiedBareWebUrl(okBare), true, okBare + ' should qualify as clickable bare web URL');
+      assert.equal(normalizeBareHttpUrl(okBare), 'https://' + okBare);
+    }
+
+    for (const rejectBare of [
+      'v1.21.11',
+      '1.8.17',
+      '192.168.1.1:8080/test',
+      'index.html',
+      'main.cpp',
+      'App.ets',
+      'README.md',
+      'data.json',
+      'java.io',
+      'java.io.File',
+      'com.balabala.app',
+      'com.huawei.hmos.browser',
+      'com.example.com',
+      'main.cc',
+      'logo.ai',
+      'libfoo.so',
+      'VB.NET',
+      'a.cn',
+      'test.io/',
+      '-bad.com',
+      'bad-.com',
+      'mall.bilibili.com/detail',
+      'item.jd.com/100012345.html',
+      'uland.taobao.com/ccoupon/edetail?e=1',
+      'b23.tv/cm-yaoyue-0-3kINE',
+      'b23.tv/mall-3yLm-8S9Cn'
+    ]) {
+      assert.equal(isQualifiedBareWebUrl(rejectBare), false, rejectBare + ' must NOT false-trigger bare URL detection');
+    }
+
+    const bareComment =
+      '夸克：pan.quark.cn/s/39716370e9e3 官网:www.updream.cn 开源(github.com/a/b) 短片 youtu.be/dQw4w9WgXcQ ' +
+      '协议相对 //pan.quark.cn/s/abc123 与 //www.bilibili.com/video/BV14hCPzSEm1 音乐 music.bilibili.com/h5/music-detail?music_id=MA123 ' +
+      '以及 bili://video/170001';
+    const segs = tokenizeRichText(bareComment, [], true, false, 0);
+    const links = segs.filter((s) => s.segKind === 'link_text');
+    assert.deepEqual(
+      links.map((s) => ({ kind: s.linkKind, url: s.url })),
+      [
+        { kind: 'web', url: 'https://pan.quark.cn/s/39716370e9e3' },
+        { kind: 'web', url: 'https://www.updream.cn' },
+        { kind: 'web', url: 'https://github.com/a/b' },
+        { kind: 'web', url: 'https://youtu.be/dQw4w9WgXcQ' },
+        { kind: 'web', url: 'https://pan.quark.cn/s/abc123' },
+        { kind: 'video', url: 'https://www.bilibili.com/video/BV14hCPzSEm1' },
+        { kind: 'music_detail', url: 'https://music.bilibili.com/h5/music-detail?music_id=MA123' },
+        { kind: 'video', url: 'bili://video/170001' }
+      ]
+    );
+    assert.equal(segs.some((s) => s.segKind === 'text' && s.text.includes('//')), false, 'protocol-relative // must not leave orphaned slashes');
+
+    const noiseComment =
+      '邮箱 user@gmail.com 伪装 example.com@evil.com 代码 java.io com.balabala.app main.cc logo.ai VB.NET ' +
+      '版本 1.21.11 文件 index.html 错拼 foohttps://example.com javascript:alert.com 广告 mall.bilibili.com/detail item.jd.com/1.html';
+    const noiseSegs = tokenizeRichText(noiseComment, [], true, false, 0);
+    assert.equal(noiseSegs.filter((s) => s.segKind === 'link_text').length, 0);
+
+    // Prevent bare external paths from being hijacked as native Bili IDs
+    const bareExtIds = tokenizeRichText('参考 github.com/owner/cv98765 和 example.com/ep12345', [], true, false, 0);
+    const bareExtLinks = bareExtIds.filter((s) => s.segKind === 'link_text');
+    assert.deepEqual(
+      bareExtLinks.map((s) => ({ kind: s.linkKind, url: s.url })),
+      [
+        { kind: 'web', url: 'https://github.com/owner/cv98765' },
+        { kind: 'web', url: 'https://example.com/ep12345' }
+      ]
+    );
+  });
+
+  it('stops HTTP/bare URLs cleanly before adjacent Emoji and Unicode punctuation, unwraps bilibili://browser web URLs & stays linear-time', () => {
+    const emojiTail =
+      '网盘 https://pan.quark.cn/s/39716370e9e3\uD83D\uDC4D 官网 https://www.updream.cn\u2026\u2026 ' +
+      '工具 https://example.com/a\u2014\u2014推荐 裸链 www.updream.cn\u00B7详情';
+    const emojiSegs = tokenizeRichText(emojiTail, [], true, false, 0);
+    const emojiLinks = emojiSegs.filter((s) => s.segKind === 'link_text');
+    assert.deepEqual(
+      emojiLinks.map((s) => s.url),
+      [
+        'https://pan.quark.cn/s/39716370e9e3',
+        'https://www.updream.cn',
+        'https://example.com/a',
+        'https://www.updream.cn'
+      ]
+    );
+
+    const wrappedBrowser =
+      'bilibili://browser/?url=https%3A%2F%2Fwww.bilibili.com%2Fblackboard%2Factivity-demo.html';
+    assert.equal(unwrapBiliWebWrapperUrl(wrappedBrowser), 'https://www.bilibili.com/blackboard/activity-demo.html');
+    const wrappedPlan = planLinkOpen(wrappedBrowser);
+    assert.equal(wrappedPlan.mode, 'system_browser');
+    assert.equal(wrappedPlan.url, 'https://www.bilibili.com/blackboard/activity-demo.html');
+
+    const doubleEncoded =
+      'bilibili://main/h5awaken?url=https%253A%252F%252Fpan.quark.cn%252Fs%252Fabc123';
+    assert.equal(unwrapBiliWebWrapperUrl(doubleEncoded), 'https://pan.quark.cn/s/abc123');
+
+    assert.equal(
+      unwrapBiliWebWrapperUrl('bilibili://browser/?url=https%3A%2F%2Fmall.bilibili.com%2Fdetail'),
+      '',
+      'commercial URL inside bilibili://browser must stay blocked'
+    );
+    assert.equal(
+      unwrapBiliWebWrapperUrl('bilibili://browser/?url=https%3A%2F%2Fsearch.bilibili.com%2Fall%3Fkeyword%3Da'),
+      '',
+      'search URL inside bilibili://browser must stay blocked'
+    );
+
+    const grpcJumpMeta = extractCommentJumpMeta({
+      message: '活动直达：点击参与',
+      jump_url: {
+        '点击参与': {
+          title: '年度专题活动',
+          pc_url: '',
+          app_url_schema: wrappedBrowser,
+          extra: { is_word_search: false }
+        }
+      }
+    });
+    assert.equal(grpcJumpMeta.isGoods, false);
+    assert.equal(grpcJumpMeta.jumpLinks.length, 1);
+    assert.equal(grpcJumpMeta.jumpLinks[0].kind, 'web');
+    assert.equal(grpcJumpMeta.jumpLinks[0].title, '年度专题活动');
+    assert.equal(grpcJumpMeta.jumpLinks[0].url, 'https://www.bilibili.com/blackboard/activity-demo.html');
+
+    const barePlan = planLinkOpen('pan.quark.cn/s/39716370e9e3');
+    assert.equal(barePlan.mode, 'system_browser');
+    assert.equal(barePlan.url, 'https://pan.quark.cn/s/39716370e9e3');
+
+    // JS redirect fallback for 200 HTML shortlink pages
+    assert.equal(
+      extractRedirectUrlFromHtml('<script>window.location.replace("https://www.bilibili.com/video/BV14hCPzSEm1");</script>', 'https://b23.tv/x'),
+      'https://www.bilibili.com/video/BV14hCPzSEm1'
+    );
+    assert.equal(
+      extractRedirectUrlFromHtml('<script>location.href = "//pan.quark.cn/s/39716370e9e3";</script>', 'https://b23.tv/x'),
+      'https://pan.quark.cn/s/39716370e9e3'
+    );
+
+    // Article prose paragraphs with bare domains mount RichEmoteText while plain prose/code stays lightweight Text
+    assert.equal(hasBareWebLinkCandidate('资源见 pan.quark.cn/s/39716370e9e3'), true);
+    assert.equal(hasBareWebLinkCandidate('版本 1.21.11 与 com.balabala.app'), false);
+    assert.equal(articleBlockNeedsRichText('开源仓库 github.com/owner/repo 欢迎体验'), true);
+    assert.equal(articleBlockNeedsRichText('版本 v1.8.17 修复了 main.cpp 和 com.balabala.app 问题'), false);
+
+    // Linear-time anti-ReDoS sanity check on pathological inputs
+    const t0 = Date.now();
+    tokenizeRichText('a'.repeat(1000) + '.com ' + 'a-'.repeat(400) + 'a.com ' + 'a.'.repeat(400) + '1', [], true, false, 0);
+    assert.ok((Date.now() - t0) < 200, 'bare-domain regex scan must stay linear-time without catastrophic backtracking');
+  });
+
+  it('guards #812 wiring across CommentLinkHelper, BiliLinkParser, BiliLinkNavigator, PlayerPage & ArticleRenderRules with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const files = [
+      'entry/src/main/ets/common/CommentLinkHelper.ets',
+      'entry/src/main/ets/common/BiliLinkParser.ets',
+      'entry/src/main/ets/common/BiliLinkNavigator.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/article/ArticleRenderRules.ets'
+    ];
+    for (const rel of files) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+    const navSrc = read('entry/src/main/ets/common/BiliLinkNavigator.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    assert.equal(navSrc.includes('onBeforeNavigate?: (resolvedKind?: string) => void;'), true);
+    assert.equal(navSrc.includes('opts.onBeforeNavigate(parsed.kind);'), true);
+    assert.equal(playerSrc.includes("targetKind === 'lottery' || targetKind === 'upower_qa'"), true);
+    assert.equal(read('entry/src/main/ets/feature/article/ArticleRenderRules.ets').includes('hasBareWebLinkCandidate(text)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 423: Dynamic Detail Entry Layout Stability & Trailing-Newline / Image-Ratio Governance (#814)
+// ============================================================================
+describe('Suite 423: Dynamic Detail Entry Layout Stability & Trailing-Newline / Image-Ratio Governance (#814)', () => {
+  it('normalizes trailing newlines/blank lines while preserving internal paragraphs, leading spaces and ZWS tokens', () => {
+    assert.equal(normalizeDynamicBodyText(''), '');
+    assert.equal(normalizeDynamicBodyText('   \n\r\n\t  '), '');
+    assert.equal(normalizeDynamicBodyText('line1\n'), 'line1');
+    assert.equal(normalizeDynamicBodyText('line1\r\n\r\n  \t \n'), 'line1');
+    assert.equal(normalizeDynamicBodyText('line1\n\nline2\n'), 'line1\n\nline2');
+    assert.equal(normalizeDynamicBodyText('  indented line\n'), '  indented line');
+    assert.equal(normalizeDynamicBodyText('\u200b互动抽奖\n'), '\u200b互动抽奖');
+  });
+
+  it('produces byte-identical text and caches natural image ratios across feed/all (trailing newline) and detail payloads including forwarded origItem', () => {
+    clearDynamicImageRatioCacheForTests();
+    const buildRawOpusDraw = (summaryText: string, opusTitle: string, withDims: boolean): Record<string, Object> => ({
+      id_str: '1287231484272312324',
+      type: 'DYNAMIC_TYPE_DRAW',
+      modules: {
+        module_author: { mid: 39627524, name: '测试UP', pub_time: '4小时前' },
+        module_dynamic: {
+          major: {
+            type: 'MAJOR_TYPE_OPUS',
+            opus: {
+              title: opusTitle,
+              summary: {
+                text: summaryText,
+                rich_text_nodes: [
+                  { type: 'RICH_TEXT_NODE_TYPE_TEXT', orig_text: summaryText, text: summaryText }
+                ]
+              },
+              pics: [
+                withDims
+                  ? { url: 'http://i0.hdslb.com/bfs/new_dyn/demo.jpg', width: 1200, height: 1800 }
+                  : { url: 'http://i0.hdslb.com/bfs/new_dyn/demo.jpg' }
+              ]
+            }
+          }
+        },
+        module_stat: {
+          like: { count: 92, status: false },
+          comment: { count: 11 },
+          forward: { count: 0 }
+        }
+      }
+    });
+
+    const fromFeed = parseDynamicItem(buildRawOpusDraw('第一段\n\n第二段结束！\n', '标题行\n', true));
+    const fromDetail = parseDynamicItem(buildRawOpusDraw('第一段\n\n第二段结束！', '标题行', true));
+    assert.ok(fromFeed !== null && fromDetail !== null);
+    assert.equal(fromFeed!.text, '标题行\n第一段\n\n第二段结束！');
+    assert.equal(fromDetail!.text, fromFeed!.text, 'feed/all and detail must parse to identical body text with zero trailing newline drift');
+    const normImg = 'https://i0.hdslb.com/bfs/new_dyn/demo.jpg@640w.webp';
+    assert.deepEqual(fromFeed!.images, [normImg]);
+    assert.ok(Math.abs(lookupDynamicImageRatio(normImg) - (1200 / 1800)) < 1e-6);
+
+    // Forwarded dynamic carrying trailing newline in orig opus summary also normalizes cleanly
+    const rawForward: Record<string, Object> = {
+      id_str: '1287231999999999999',
+      type: 'DYNAMIC_TYPE_FORWARD',
+      modules: {
+        module_author: { mid: 10086, name: '转发者', pub_time: '1小时前' },
+        module_dynamic: {
+          desc: { text: '转发一下\n\n' }
+        }
+      },
+      orig: buildRawOpusDraw('原动态正文\n', '', true)
+    };
+    const parsedFwd = parseDynamicItem(rawForward);
+    assert.ok(parsedFwd !== null && parsedFwd!.origItem !== undefined);
+    assert.equal(parsedFwd!.text, '转发一下');
+    assert.equal(parsedFwd!.origText, '原动态正文');
+    assert.equal(parsedFwd!.origItem!.text, '原动态正文');
+
+    // DynamicStatRegistry merge defensively normalizes legacy un-trimmed text
+    const reg = new DynamicStatRegistry();
+    const prevRaw = cloneDynamicItemWithStat(fromFeed!, { likeCount: 92, commentCount: 11, forwardCount: 0, isLiked: false });
+    prevRaw.text = '第一段\n';
+    const detailNoDims = parseDynamicItem(buildRawOpusDraw('第一段', '', false));
+    assert.ok(detailNoDims !== null);
+    const merged = reg.mergeDetailItem(prevRaw, detailNoDims!, 1000);
+    assert.equal(merged.text, '第一段');
+    // Cached ratio survives detail payloads without width/height
+    assert.ok(Math.abs(lookupDynamicImageRatio(merged.images[0]) - (1200 / 1800)) < 1e-6);
+  });
+
+  it('computes deterministic single-image reserved heights and enforces bounded ratio cache across screen forms', () => {
+    clearDynamicImageRatioCacheForTests();
+    assert.equal(extractDynamicImageRatio(0, 100), 0);
+    assert.equal(extractDynamicImageRatio(-10, 100), 0);
+    assert.equal(extractDynamicImageRatio(Number.NaN, 100), 0);
+    assert.equal(extractDynamicImageRatio(100, 10000), DYNAMIC_IMAGE_RATIO_MIN);
+    assert.equal(extractDynamicImageRatio(10000, 100), DYNAMIC_IMAGE_RATIO_MAX);
+
+    // Bounded LRU cache evicts oldest entry beyond DYNAMIC_IMAGE_RATIO_CACHE_MAX
+    for (let i = 0; i < DYNAMIC_IMAGE_RATIO_CACHE_MAX + 5; i++) {
+      rememberDynamicImageRatio('https://i0.hdslb.com/bfs/test_' + String(i) + '.jpg@640w.webp', 1600, 900);
+    }
+    assert.equal(lookupDynamicImageRatio('https://i0.hdslb.com/bfs/test_0.jpg@640w.webp'), 0);
+    assert.ok(Math.abs(lookupDynamicImageRatio('https://i0.hdslb.com/bfs/test_' + String(DYNAMIC_IMAGE_RATIO_CACHE_MAX + 4) + '.jpg@640w.webp') - (1600 / 900)) < 1e-6);
+
+    // Phone portrait (366vp Mate 80 Pro): card chrome vs continuous vs repost
+    assert.equal(computeDynamicDetailBodyContentWidthVp(366, 14, 0, true, false), 306);
+    assert.equal(computeDynamicDetailBodyContentWidthVp(366, 14, 0, false, false), 338);
+    assert.equal(computeDynamicDetailBodyContentWidthVp(366, 14, 0, true, true), 282);
+
+    // Foldable / tablet capped by readingMaxWidth (660 / 740)
+    assert.equal(computeDynamicDetailBodyContentWidthVp(800, 18, 660, true, false), 592);
+    assert.equal(computeDynamicDetailBodyContentWidthVp(1280, 24, 740, true, false), 660);
+
+    // Landscape 16:9 stays proportional below maxHeight; tall portrait caps cleanly at maxHeight (360 / 240)
+    assert.equal(resolveDynamicSingleImageHeightVp(16 / 9, 312, 360), 175.5);
+    assert.equal(resolveDynamicSingleImageHeightVp(9 / 16, 312, 360), 360);
+    assert.equal(resolveDynamicSingleImageHeightVp(9 / 16, 288, 240), 240);
+    assert.equal(resolveDynamicSingleImageHeightVp(0, 312, 360), 0);
+    assert.equal(resolveDynamicSingleImageHeightVp(-1, 312, 360), 0);
+  });
+
+  it('wires #814 normalization, image-ratio reservation & 640w opus cover consistency with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rulesSrc = read('entry/src/main/ets/feature/dynamic/DynamicDetailLayoutRules.ets');
+    const apiSrc = read('entry/src/main/ets/core/api/BiliDynamicApi.ets');
+    const statSrc = read('entry/src/main/ets/feature/dynamic/DynamicStatStore.ets');
+    const detailSrc = read('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+
+    assert.equal(apiSrc.includes('normalizeDynamicBodyText('), true);
+    assert.equal(apiSrc.includes('rememberDynamicImageRatio('), true);
+    assert.equal(apiSrc.includes("Format.imgUrl(asStr(cov['url']), 640)"), true, 'UP opus fallback cover width must match detail 640w to avoid reload jump');
+    assert.equal(statSrc.includes('normalizeDynamicBodyText('), true);
+    assert.equal(detailSrc.includes('singleImageReservedHeight(this.dyn.images[0], 360, false)'), true);
+    assert.equal(detailSrc.includes('singleImageReservedHeight(this.dyn.origItem.images[0], 240, true)'), true);
+    assert.equal(detailSrc.includes('normalizeDynamicBodyText(this.dyn.text)'), true);
+    assert.equal(detailSrc.includes('normalizeDynamicBodyText(this.dyn.origText)'), true);
+    assert.equal(detailSrc.includes('DIAG814'), false, 'temporary diagnostic logs must not exist');
+    assert.equal(apiSrc.includes('DIAG814'), false, 'temporary diagnostic logs must not exist');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DynamicDetailLayoutRules.ets', rulesSrc],
+      ['BiliDynamicApi.ets', apiSrc],
+      ['DynamicStatStore.ets', statSrc],
+      ['DynamicDetailPage.ets', detailSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 421: Home Custom Background Position Pan, Sliders & Preview Parity (#809)
+// ============================================================================
+describe('Suite 421: Home Custom Background Position Pan, Sliders & Preview Parity (#809)', () => {
+  it('wires HomeBackgroundManager image header size resolver into custom background pipeline (#809)', () => {
+    const managerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeBackgroundManager.ets'), 'utf8');
+    assert.equal(managerSrc.includes('resolveImageSize'), true);
+  });
+
+  it('computes cover positioning, drag deltas, preview frame ratios and EXIF axis swap (#809)', () => {
+    assert.equal(isHomeBgImageMode(HOME_BG_MODE_LOCAL), true);
+    assert.equal(isHomeBgImageMode(HOME_BG_MODE_RANDOM), true);
+    assert.equal(isHomeBgImageMode(HOME_BG_MODE_COLOR), false);
+    assert.equal(isHomeBgImageMode(HOME_BG_MODE_OFF), false);
+
+    assert.equal(normalizeHomeBgPosX(Number.NaN), HOME_BG_POS_X_DEFAULT);
+    assert.equal(normalizeHomeBgPosX(-15), 0);
+    assert.equal(normalizeHomeBgPosX(140), 100);
+    assert.equal(normalizeHomeBgPosX(24.6), 25);
+    assert.equal(normalizeHomeBgPosY(Number.POSITIVE_INFINITY), HOME_BG_POS_Y_DEFAULT);
+    assert.equal(normalizeHomeBgPosY(-3), 0);
+    assert.equal(normalizeHomeBgPosY(108), 100);
+
+    assert.equal(homeBgPosXLabel(0), '0%（最左）');
+    assert.equal(homeBgPosXLabel(50), '50%（居中）');
+    assert.equal(homeBgPosXLabel(100), '100%（最右）');
+    assert.equal(homeBgPosXLabel(20), '20%（偏左）');
+    assert.equal(homeBgPosXLabel(80), '80%（偏右）');
+    assert.equal(homeBgPosYLabel(0), '0%（最顶）');
+    assert.equal(homeBgPosYLabel(50), '50%（居中）');
+    assert.equal(homeBgPosYLabel(100), '100%（最底）');
+    assert.equal(homeBgPosYLabel(30), '30%（偏上）');
+    assert.equal(homeBgPosYLabel(70), '70%（偏下）');
+
+    // 16:9 wide image on 390x844 portrait phone overflows horizontally
+    const wideCenter = computeHomeBgCoverLayout(390, 844, 1920, 1080, 50, 50);
+    assert.equal(wideCenter.ready, true);
+    assert.equal(wideCenter.canPanX, true);
+    assert.equal(wideCenter.canPanY, false);
+    assert.equal(wideCenter.renderH, 844);
+    assert.ok(Math.abs(wideCenter.renderW - 844 * (16 / 9)) < 0.01);
+    assert.equal(wideCenter.translateX, 0);
+    assert.equal(wideCenter.translateY, 0);
+
+    const wideLeft = computeHomeBgCoverLayout(390, 844, 1920, 1080, 0, 50);
+    const leftEdgeAtZero = (390 - wideLeft.renderW) / 2 + wideLeft.translateX;
+    assert.ok(Math.abs(leftEdgeAtZero) < 0.01);
+    const wideRight = computeHomeBgCoverLayout(390, 844, 1920, 1080, 100, 50);
+    const rightEdgeAtFull = (390 + wideRight.renderW) / 2 + wideRight.translateX;
+    assert.ok(Math.abs(rightEdgeAtFull - 390) < 0.01);
+
+    // 9:16 portrait image on 1100x760 landscape tablet overflows vertically
+    const tallTop = computeHomeBgCoverLayout(1100, 760, 1080, 1920, 50, 0);
+    assert.equal(tallTop.ready, true);
+    assert.equal(tallTop.canPanX, false);
+    assert.equal(tallTop.canPanY, true);
+    assert.equal(tallTop.renderW, 1100);
+    const topEdgeAtZero = (760 - tallTop.renderH) / 2 + tallTop.translateY;
+    assert.ok(Math.abs(topEdgeAtZero) < 0.01);
+    const tallBottom = computeHomeBgCoverLayout(1100, 760, 1080, 1920, 50, 100);
+    const bottomEdgeAtFull = (760 + tallBottom.renderH) / 2 + tallBottom.translateY;
+    assert.ok(Math.abs(bottomEdgeAtFull - 760) < 0.01);
+
+    // Exact aspect match -> no pan on either axis
+    const exactMatch = computeHomeBgCoverLayout(400, 800, 1000, 2000, 0, 100);
+    assert.equal(exactMatch.ready, true);
+    assert.equal(exactMatch.canPanX, false);
+    assert.equal(exactMatch.canPanY, false);
+    assert.equal(exactMatch.translateX, 0);
+    assert.equal(exactMatch.translateY, 0);
+
+    // Unready fallback & extreme panorama aspect safety clamp
+    const unready = computeHomeBgCoverLayout(390, 844, 0, 0, 20, 80);
+    assert.equal(unready.ready, false);
+    assert.equal(unready.translateX, 0);
+    const ultraWide = computeHomeBgCoverLayout(390, 844, 20000, 1000, 0, 50);
+    assert.equal(ultraWide.ready, true);
+    assert.ok(Math.abs(ultraWide.renderW - 844 * HOME_BG_MAX_ASPECT_RATIO) < 0.01);
+
+    // Preview frame faithfully preserves home aspect ratio across phone / foldable / tablet
+    const phoneFrame = computeHomeBgPreviewFrame(334, 220, 390, 844, 14, 12);
+    assert.ok(phoneFrame.frameW <= 306 && phoneFrame.frameH <= 196);
+    assert.ok(Math.abs((phoneFrame.frameW / phoneFrame.frameH) - (390 / 844)) < 0.02);
+    const foldFrame = computeHomeBgPreviewFrame(620, 220, 700, 760, 14, 12);
+    assert.ok(Math.abs((foldFrame.frameW / foldFrame.frameH) - (700 / 760)) < 0.02);
+    const tabletFrame = computeHomeBgPreviewFrame(620, 220, 1100, 760, 14, 12);
+    assert.ok(Math.abs((tabletFrame.frameW / tabletFrame.frameH) - (1100 / 760)) < 0.02);
+
+    // Dragging finger right pulls left side into frame (posX decreases), clamping cleanly to [0, 100]
+    const dragRight = applyHomeBgDragDelta(50, 50, 100, 0, 200, 0);
+    assert.equal(dragRight.posX, 0);
+    assert.equal(dragRight.posY, 50);
+    const dragLeft = applyHomeBgDragDelta(50, 50, -50, 0, 200, 0);
+    assert.equal(dragLeft.posX, 75);
+    const dragUp = applyHomeBgDragDelta(50, 50, 0, -120, 0, 200);
+    assert.equal(dragUp.posY, 100);
+    const dragNoOverflow = applyHomeBgDragDelta(40, 60, 99, 99, 0.5, 0.5);
+    assert.equal(dragNoOverflow.posX, 40);
+    assert.equal(dragNoOverflow.posY, 60);
+
+    // EXIF axis swap and position hints
+    assert.equal(shouldSwapHomeBgExifAxes('6'), true);
+    assert.equal(shouldSwapHomeBgExifAxes('right-top'), true);
+    assert.equal(shouldSwapHomeBgExifAxes('left-bottom'), true);
+    assert.equal(shouldSwapHomeBgExifAxes('1'), false);
+    assert.equal(shouldSwapHomeBgExifAxes('top-left'), false);
+    assert.ok(resolveHomeBgPositionHint(true, false, true).includes('左右'));
+    assert.ok(resolveHomeBgPositionHint(false, true, true).includes('上下'));
+    assert.ok(resolveHomeBgPositionHint(false, false, true).includes('一致'));
+    assert.ok(resolveHomeBgPositionHint(false, false, false).includes('选择图片后'));
+
+    // Closed-loop persistence & UI anchor check for #809
+    const def = defaultAppSettings();
+    assert.equal(def.homeBgPosX, HOME_BG_POS_X_DEFAULT);
+    assert.equal(def.homeBgPosY, HOME_BG_POS_Y_DEFAULT);
+    const moved = defaultAppSettings();
+    moved.homeBgPosX = 18;
+    moved.homeBgPosY = 72;
+    const diff = computeChangedPrefsDomains(def, moved);
+    assert.equal(diff.appearance, true);
+    assert.equal(diff.general, false);
+    const reset = buildResetAppSettings(moved, def, defaultPrefsResetOptions());
+    assert.equal(reset.homeBgPosX, HOME_BG_POS_X_DEFAULT);
+    assert.equal(reset.homeBgPosY, HOME_BG_POS_Y_DEFAULT);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.equal(read('entry/src/main/ets/common/StorageKeys.ets').includes('HOME_BG_POS_X'), true);
+    assert.equal(read('entry/src/main/ets/common/StorageKeys.ets').includes('HOME_BG_POS_Y'), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsStore.ets').includes('StorageKeys.HOME_BG_POS_X'), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsStore.ets').includes('StorageKeys.HOME_BG_POS_Y'), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsDomains.ets').includes("'homeBgPosX'"), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets').includes("'homeBgPosX'"), true);
+    const viewSrc = read('entry/src/main/ets/feature/home/HomeBackgroundView.ets');
+    assert.equal(viewSrc.includes('computeHomeBgCoverLayout'), true);
+    assert.equal(viewSrc.includes('StorageKeys.HOME_BG_POS_X'), true);
+    assert.equal(viewSrc.includes('.clip(true)'), true);
+    const pageSrc = read('entry/src/main/ets/feature/settings/SettingsHomeBackgroundPage.ets');
+    assert.equal(pageSrc.includes("id('settings_home_bg_pos_x_slider')"), true);
+    assert.equal(pageSrc.includes("id('settings_home_bg_pos_y_slider')"), true);
+    assert.equal(pageSrc.includes("id('settings_home_bg_pos_reset_btn')"), true);
+    assert.equal(pageSrc.includes("id('settings_home_bg_preview_frame')"), true);
+    assert.equal(pageSrc.includes("id('settings_home_bg_preview_pan_x')"), true);
+  });
+});
+
+// ============================================================================
+// Suite 424: Cross-Issue Synthesis & Sibling Reconciliation (#805 / #809 / #812 / #814)
+// ============================================================================
+describe('Suite 424: Cross-Issue Synthesis & Sibling Reconciliation (#805 / #809 / #812 / #814)', () => {
+  it('reconciles #805 sponsor skip fade host with #812 comment link navigation in PlayerPage and sibling hosts', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+    const navSrc = read('entry/src/main/ets/common/BiliLinkNavigator.ets');
+
+    assert.equal(playerSrc.includes("overlayId: 'player_sponsor_skip_fade_veil'"), true);
+    assert.equal(playerSrc.includes('this.triggerSponsorSkipSeek('), true);
+    assert.equal(playerSrc.includes("targetKind === 'lottery' || targetKind === 'upower_qa'"), true);
+    assert.equal(playerSrc.includes('uiContext: this.getUIContext(),'), true);
+    assert.equal(playerSrc.includes('onBeforeNavigate: (resolvedKind?: string) => {'), true);
+    assert.equal(storySrc.includes("overlayId: 'story_sponsor_skip_fade_veil'"), true);
+    assert.equal(storySrc.includes('this.triggerStorySponsorSkip('), true);
+    assert.equal(pipSrc.includes("overlayId: 'pip_sponsor_skip_fade_veil'"), true);
+    assert.equal(pipSrc.includes('this.sponsorFadeHost.triggerOrSeekDirect('), true);
+    assert.equal(navSrc.includes("opts.onBeforeNavigate(parsed.kind);"), true);
+    assert.equal(navSrc.includes('await BiliLinkNavigator.openInSystemBrowser(resolved);'), true);
+  });
+
+  it('keeps #805 and #809 preference storage, backup, reset, domain isolation and search registry closed loops intact', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.sponsorSkipFadeOn, true);
+    assert.equal(def.homeBgPosX, HOME_BG_POS_X_DEFAULT);
+    assert.equal(def.homeBgPosY, HOME_BG_POS_Y_DEFAULT);
+    assert.equal(classifyPrefsFieldDomain('sponsorSkipFadeOn'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('homeBgPosX'), 'appearance');
+    assert.equal(classifyPrefsFieldDomain('homeBgPosY'), 'appearance');
+
+    const moved = defaultAppSettings();
+    moved.sponsorSkipFadeOn = false;
+    moved.homeBgPosX = 25;
+    moved.homeBgPosY = 80;
+    const diff = computeChangedPrefsDomains(def, moved);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, true);
+    assert.equal(diff.danmaku, false);
+    const reset = buildResetAppSettings(moved, def, defaultPrefsResetOptions());
+    assert.equal(reset.sponsorSkipFadeOn, true);
+    assert.equal(reset.homeBgPosX, HOME_BG_POS_X_DEFAULT);
+    assert.equal(reset.homeBgPosY, HOME_BG_POS_Y_DEFAULT);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    assert.equal(backupSrc.includes("'sponsorSkipFadeOn'"), true);
+    assert.equal(backupSrc.includes("'homeBgPosX'"), true);
+    assert.equal(backupSrc.includes("'homeBgPosY'"), true);
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    assert.equal(regSrc.includes("id: 'sr_sponsor_skip_fade'"), true);
+    assert.equal(regSrc.includes("id: 'sr_home_background'"), true);
+    assert.equal(regSrc.includes('左右上下位置调节'), true);
+    assert.equal(regSrc.includes('淡出淡入过渡'), true);
+  });
+
+  it('keeps #812 bare-domain links clickable after #814 dynamic text normalization and sibling article rich-text routing', () => {
+    const normalized = normalizeDynamicBodyText('  资源见 pan.quark.cn/s/abc123，仓库 github.com/owner/repo\n\n');
+    assert.equal(normalized.indexOf('\n'), -1);
+    assert.equal(normalized.indexOf('pan.quark.cn/s/abc123') >= 0, true);
+    assert.equal(hasBareWebLinkCandidate(normalized), true);
+    assert.equal(articleBlockNeedsRichText(normalized), true);
+    assert.equal(hasBareWebLinkCandidate('版本 1.8.19 与 com.balabala.app'), false);
+    assert.equal(isQualifiedBareWebUrl('github.com/owner/repo'), true);
+    const plan = planLinkOpen('pan.quark.cn/s/abc123');
+    assert.equal(plan.mode, 'system_browser');
+    assert.equal(plan.url, 'https://pan.quark.cn/s/abc123');
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const detailSrc = read('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    assert.equal(detailSrc.includes('normalizeDynamicBodyText(this.dyn.text)'), true);
+    assert.equal(detailSrc.includes('normalizeDynamicBodyText(this.dyn.origText)'), true);
+    assert.equal(read('entry/src/main/ets/feature/article/ArticleRenderRules.ets').includes('hasBareWebLinkCandidate(text)'), true);
+    assert.equal(read('entry/src/main/ets/common/CommentLinkHelper.ets').includes('unwrapBiliWebWrapperUrl('), true);
+  });
+
+  it('verifies all #805/#809/#812/#814 touched files contain zero literal Emoji', () => {
+    const files: string[] = [
+      'entry/src/main/ets/common/InAppPip.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/core/player/AvPlayerController.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/player/SponsorSkipFadeOverlay.ets',
+      'entry/src/main/ets/feature/player/SponsorSkipFadeRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsNewBadgeCatalog.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/settings/SettingsSponsorPage.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/feature/home/HomeBackgroundManager.ets',
+      'entry/src/main/ets/feature/home/HomeBackgroundRules.ets',
+      'entry/src/main/ets/feature/home/HomeBackgroundView.ets',
+      'entry/src/main/ets/feature/settings/SettingsHomeBackgroundPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets',
+      'entry/src/main/ets/common/BiliLinkNavigator.ets',
+      'entry/src/main/ets/common/BiliLinkParser.ets',
+      'entry/src/main/ets/common/CommentLinkHelper.ets',
+      'entry/src/main/ets/feature/article/ArticleRenderRules.ets',
+      'entry/src/main/ets/core/api/BiliDynamicApi.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailLayoutRules.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicStatStore.ets'
     ];
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {

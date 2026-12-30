@@ -1,5 +1,6 @@
 import { StorageKeys } from '../../common/StorageKeys';
 import { DynamicFeedItem } from '../../common/Types';
+import { normalizeDynamicBodyText } from './DynamicDetailLayoutRules';
 
 export const DYN_STAT_MUTATION_GUARD_MS: number = 15000;
 export const DYN_STAT_MAX_ENTRIES: number = 400;
@@ -957,6 +958,11 @@ export class DynamicStatRegistry {
       ? snap.pubTime
       : registryPubTime;
 
+    const cleanFullText: string = normalizeDynamicBodyText(full.text);
+    const cleanPrevText: string = normalizeDynamicBodyText(prev.text);
+    const cleanFullOrigText: string = normalizeDynamicBodyText(full.origText);
+    const cleanPrevOrigText: string = normalizeDynamicBodyText(prev.origText);
+
     const merged: DynamicFeedItem = {
       id: targetId,
       type: full.type !== '' ? full.type : prev.type,
@@ -966,7 +972,7 @@ export class DynamicStatRegistry {
       authorOfficialVerify: full.authorOfficialVerify !== undefined ? full.authorOfficialVerify : prev.authorOfficialVerify,
       pubTime: detailPubTime,
       pubAction: full.pubAction !== '' ? full.pubAction : prev.pubAction,
-      text: full.text !== '' ? full.text : prev.text,
+      text: cleanFullText !== '' ? cleanFullText : cleanPrevText,
       images: full.images.length > 0 ? full.images : prev.images,
       videoBvid: full.videoBvid !== '' ? full.videoBvid : prev.videoBvid,
       videoAid: full.videoAid > 0 ? full.videoAid : prev.videoAid,
@@ -988,7 +994,7 @@ export class DynamicStatRegistry {
       commentOid: full.commentOid !== '' ? full.commentOid : prev.commentOid,
       commentType: full.commentType > 0 ? full.commentType : prev.commentType,
       origAuthorName: full.origAuthorName !== '' ? full.origAuthorName : prev.origAuthorName,
-      origText: full.origText !== '' ? full.origText : prev.origText,
+      origText: cleanFullOrigText !== '' ? cleanFullOrigText : cleanPrevOrigText,
       origVideoBvid: full.origVideoBvid !== '' ? full.origVideoBvid : prev.origVideoBvid,
       origVideoTitle: full.origVideoTitle !== '' ? full.origVideoTitle : prev.origVideoTitle,
       origVideoCover: full.origVideoCover !== '' ? full.origVideoCover : prev.origVideoCover,

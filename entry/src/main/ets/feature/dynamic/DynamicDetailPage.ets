@@ -201,6 +201,12 @@ import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
 import { DynamicUpowerQaCard } from './DynamicQaCard';
 import { DynamicReserveCard } from './DynamicReserveCard';
+import {
+  computeDynamicDetailBodyContentWidthVp,
+  lookupDynamicImageRatio,
+  normalizeDynamicBodyText,
+  resolveDynamicSingleImageHeightVp
+} from './DynamicDetailLayoutRules';
 import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } from './DynamicStatStore';
 
 const EMPTY_JUMP_LINKS: CommentJumpLink[] = [];
@@ -724,6 +730,26 @@ export struct DynamicDetailPage {
       resolvePagePad(this.winWidthVp),
       resolveReadingMaxWidth(this.winWidthVp)
     );
+  }
+
+  private singleImageReservedHeight(
+    imgUrl: string,
+    maxHeightVp: number,
+    inRepost: boolean
+  ): number | undefined {
+    const ratio: number = lookupDynamicImageRatio(imgUrl);
+    if (ratio <= 0) {
+      return undefined;
+    }
+    const contentW: number = computeDynamicDetailBodyContentWidthVp(
+      this.winWidthVp,
+      resolvePagePad(this.winWidthVp),
+      resolveReadingMaxWidth(this.winWidthVp),
+      this.detailBodyBox().showCardChrome,
+      inRepost
+    );
+    const h: number = resolveDynamicSingleImageHeightVp(ratio, contentW, maxHeightVp);
+    return h > 0 ? h : undefined;
   }
 
   private pageRootBg(): string {
@@ -3529,9 +3555,9 @@ export struct DynamicDetailPage {
                   })
                 }
 
-                if (this.dyn.text !== '') {
+                if (normalizeDynamicBodyText(this.dyn.text) !== '') {
                   RichEmoteText({
-                    content: this.dyn.text,
+                    content: normalizeDynamicBodyText(this.dyn.text),
                     fontSizeVal: Tokens.fsSub,
                     fontColorVal: this.pal.fg,
                     lineHeightVal: 23,
@@ -3883,6 +3909,7 @@ export struct DynamicDetailPage {
                   Image(this.dyn.images[0])
                     .id('hl_dynd_img_' + this.dyn.id + '_0')
                     .width('100%')
+                    .height(this.singleImageReservedHeight(this.dyn.images[0], 360, false))
                     .constraintSize({ maxHeight: 360 })
                     .borderRadius(Tokens.rMd)
                     .objectFit(ImageFit.Cover)
@@ -3995,9 +4022,9 @@ export struct DynamicDetailPage {
                       .width('100%')
                       .alignItems(VerticalAlign.Center)
                     }
-                    if (this.dyn.origText !== '') {
+                    if (normalizeDynamicBodyText(this.dyn.origText) !== '') {
                       RichEmoteText({
-                        content: this.dyn.origText,
+                        content: normalizeDynamicBodyText(this.dyn.origText),
                         fontSizeVal: Tokens.fsFoot,
                         fontColorVal: this.pal.dim,
                         lineHeightVal: 20,
@@ -4133,6 +4160,7 @@ export struct DynamicDetailPage {
                       Image(this.dyn.origItem.images[0])
                         .id('hl_dynd_oimg_' + this.dyn.id + '_0')
                         .width('100%')
+                        .height(this.singleImageReservedHeight(this.dyn.origItem.images[0], 240, true))
                         .constraintSize({ maxHeight: 240 })
                         .borderRadius(Tokens.rSm)
                         .objectFit(ImageFit.Cover)

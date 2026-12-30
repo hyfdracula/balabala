@@ -424,7 +424,7 @@ export struct SettingsHomeFeedPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.picture_on_square'),
                   title: '首页自定义背景',
-                  subtitle: '支持本地图片、纯色或随机网络图片，并可调节背景透明度与遮罩暗化强度，适配深色模式',
+                  subtitle: '支持本地图片、纯色或随机网络图片，并可调节显示位置、透明度与遮罩暗化强度，适配深色模式',
                   valueText: summarizeHomeBackground(this.cfg.homeBgMode, this.cfg.homeBgColor),
                   showNewBadge: isSettingNewBadgeActive('home_background', AppCtx.appVersion()),
                   newBadgeId: 'settings_new_badge_home_background',

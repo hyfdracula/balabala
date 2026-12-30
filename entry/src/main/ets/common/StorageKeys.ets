@@ -47,6 +47,8 @@ export class StorageKeys {
   static readonly HOME_BG_COLOR: string = 'homeBgColor';
   static readonly HOME_BG_OPACITY: string = 'homeBgOpacity';
   static readonly HOME_BG_DIM: string = 'homeBgDim';
+  static readonly HOME_BG_POS_X: string = 'homeBgPosX';
+  static readonly HOME_BG_POS_Y: string = 'homeBgPosY';
 
   // ===================== 窗口尺寸、安全区与导航壳层 =====================
   static readonly TOP_INSET: string = 'topInset';
@@ -242,6 +244,7 @@ export class StorageKeys {
   static readonly SHOW_CONTROLS_ON_AUTO_PLAY: string = 'showControlsOnAutoPlay';
   static readonly PLAYER_SHOW_COVER: string = 'playerShowCover';
   static readonly SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments';
+  static readonly SPONSOR_SKIP_FADE_ON: string = 'sponsorSkipFadeOn';
   static readonly AUTO_SAVE_CACHE_TO_GALLERY: string = 'autoSaveCacheToGallery';
   static readonly BG_OFFLINE_DOWNLOAD: string = 'bgOfflineDownload';
   static readonly OFFLINE_BG_TASK_ACTIVE: string = 'offlineBgTaskActive';

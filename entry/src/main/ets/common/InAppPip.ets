@@ -1,3 +1,4 @@
+import { UIContext } from '@kit.ArkUI';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, normalizeDockBottomOffset } from './DockConfig';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
@@ -44,6 +45,11 @@ import {
 import { VideoGalleryHelper } from './VideoGalleryHelper';
 import { BiliVideoApi } from '../core/api/BiliVideoApi';
 import { SponsorBlockApi, isSponsorSegmentHit, resolveSponsorAction } from '../core/api/SponsorBlockApi';
+import {
+  SponsorSkipFadeHost,
+  SponsorSkipFadeModel,
+  SponsorSkipFadeOverlay
+} from '../feature/player/SponsorSkipFadeOverlay';
 import { DanmakuHitBridge, DanmakuOverlay } from '../core/danmaku/DanmakuOverlay';
 import {
   DanmakuPrefsSnapshot,
@@ -486,6 +492,14 @@ export struct InAppPipOverlay {
   @State private seekFeedbackLabel: string = '';
   @State private queueStatus: PipQueueStatus = resolvePipQueueStatus(undefined);
   @State private sponsorSegs: SponsorSegment[] = [];
+  @State private sponsorFadeModel: SponsorSkipFadeModel = new SponsorSkipFadeModel();
+  private sponsorFadeHost: SponsorSkipFadeHost = new SponsorSkipFadeHost(
+    this.sponsorFadeModel,
+    (): UIContext | null => this.resolvePipFadeUiContext(),
+    (targetMs: number) => {
+      this.executePipSponsorSeek(targetMs);
+    }
+  );
   @State private danmakuOn: boolean = PrefsStore.settings().danmakuOn;
   @State private pipHideDanmaku: boolean = PrefsStore.settings().pipHideDanmaku;
   @State private dmPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(PrefsStore.settings());
@@ -582,6 +596,7 @@ export struct InAppPipOverlay {
     this.clearHeroRevealGuardTimer();
     this.clearFgPipTimers();
     this.clearManualCloseTimer();
+    this.sponsorFadeHost.dispose();
     this.flushExpandTokenGraceNow();
     this.resetSeekFeedbackState();
     this.resetPipDanmakuSession(true);
@@ -666,6 +681,7 @@ export struct InAppPipOverlay {
 
   private onKeepScreenOnDepChange(): void {
     if (this.appInBackground) {
+      this.sponsorFadeHost.cancel(true);
       this.clearFgPipTimers();
     } else if (this.payload !== undefined) {
       const pipCfg: AppSettings = PrefsStore.settings();
@@ -1422,6 +1438,7 @@ export struct InAppPipOverlay {
     if (!Number.isFinite(deltaMs) || deltaMs === 0) {
       return;
     }
+    this.sponsorFadeHost.cancel(false);
     if (fromUserTap) {
       this.markControlInteraction();
       Haptics.tick();
@@ -1543,6 +1560,7 @@ export struct InAppPipOverlay {
     const p: InAppPipPayload | undefined = this.payload;
     if (p === undefined) {
       this.clearManualCloseTimer();
+      this.sponsorFadeHost.cancel(false);
       this.activeKey = '';
       this.surfaceId = '';
       this.colorPlan = this.colorHost.detach(true);
@@ -1615,6 +1633,7 @@ export struct InAppPipOverlay {
   }
 
   private async releasePlayer(invalidateSeq: boolean = true): Promise<void> {
+    this.sponsorFadeHost.cancel(false);
     this.clearFgPipTimers();
     if (invalidateSeq) {
       this.playSeq += 1;
@@ -1664,6 +1683,11 @@ export struct InAppPipOverlay {
         }
         this.syncAutoSystemPiP();
       },
+      onSeekDone: (landedMs: number) => {
+        if (seq === this.playSeq) {
+          this.sponsorFadeHost.notifySeekLanded(landedMs);
+        }
+      },
       onTimeUpdate: (ms: number) => {
         if (seq !== this.playSeq) {
           return;
@@ -1691,6 +1715,7 @@ export struct InAppPipOverlay {
           return;
         }
         this.currentMs = ms;
+        this.sponsorFadeHost.notifyTimeProgress(ms);
         if (!isLive && this.payload !== undefined && this.shouldEnablePipDanmakuNow(this.payload)) {
           this.dmHitBridge.setTimeMs(ms);
           this.ensurePipDanmakuForMs(this.payload.cid, this.payload.aid, ms, seq, true);
@@ -1751,6 +1776,7 @@ export struct InAppPipOverlay {
         if (seq !== this.playSeq) {
           return;
         }
+        this.sponsorFadeHost.cancel(false);
         this.isBuffering = false;
         this.controlsShown = true;
       },
@@ -2175,6 +2201,30 @@ export struct InAppPipOverlay {
     }
   }
 
+  private resolvePipFadeUiContext(): UIContext | null {
+    try {
+      return this.getUIContext();
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  private executePipSponsorSeek(targetMs: number): void {
+    if (this.avCtrl === null) {
+      return;
+    }
+    const maxDurMs: number = Math.max(this.durationMs, this.avCtrl.getCurrentDurationMs());
+    const clamped: number = Math.max(0, maxDurMs > 0 ? Math.min(maxDurMs, Math.round(targetMs)) : Math.round(targetMs));
+    this.currentMs = clamped;
+    this.dmHitBridge.setTimeMs(clamped);
+    this.danmakuSeekRev += 1;
+    this.pipDmCtrl.notifySeek(clamped);
+    if (this.payload !== undefined && this.shouldEnablePipDanmakuNow(this.payload)) {
+      this.ensurePipDanmakuForMs(this.payload.cid, this.payload.aid, clamped, this.playSeq, true);
+    }
+    this.avCtrl.seekTo(clamped);
+  }
+
   private checkSponsorSkip(ms: number): void {
     const cfg: AppSettings = PrefsStore.settings();
     if (!cfg.sponsorBlockOn || this.sponsorSegs.length === 0 || this.avCtrl === null) {
@@ -2186,7 +2236,24 @@ export struct InAppPipOverlay {
       const act: string = resolveSponsorAction(cfg.sponsorActions, s.category);
       if (act === 'auto' && !s.skipped && isSponsorSegmentHit(sec, s)) {
         s.skipped = true;
-        this.avCtrl.seekTo(s.endSec * 1000);
+        const targetMs: number = s.endSec * 1000;
+        const bgNow: boolean = this.appInBackground || AvPlayerController.isAppInBackground();
+        this.sponsorFadeHost.triggerOrSeekDirect(
+          targetMs,
+          {
+            sponsorSkipFadeOn: cfg.sponsorSkipFadeOn,
+            reduceMotion: cfg.reduceMotion,
+            backgroundOnly: bgNow,
+            audioOnlyMode: false,
+            pageActive: this.payload !== undefined,
+            suppressVisualTransition: this.heroHidden || this.systemPipActive || this.expanding,
+            firstFrameReady: this.isPlaying || this.currentMs > 0,
+            fromMs: ms,
+            targetMs: targetMs
+          },
+          this.animationSpeed,
+          true
+        );
         Toast.playerInfo('小窗空降已跳过：' + s.label);
         break;
       }
@@ -2202,6 +2269,7 @@ export struct InAppPipOverlay {
       return;
     }
     this.clearManualCloseTimer();
+    this.sponsorFadeHost.cancel(true);
     this.expanding = true;
     this.markControlInteraction();
     Haptics.tap();
@@ -2296,6 +2364,7 @@ export struct InAppPipOverlay {
       return null;
     }
     this.clearManualCloseTimer();
+    this.sponsorFadeHost.cancel(true);
     this.clearHideTimer();
     this.clearFgPipTimers();
     this.resetSeekFeedbackState();
@@ -3068,6 +3137,11 @@ export struct InAppPipOverlay {
                 }
               })
           }
+
+        SponsorSkipFadeOverlay({
+          model: this.sponsorFadeModel,
+          overlayId: 'pip_sponsor_skip_fade_veil'
+        })
 
         if (this.shouldShowInAppPipDanmakuOverlay()) {
           DanmakuOverlay({

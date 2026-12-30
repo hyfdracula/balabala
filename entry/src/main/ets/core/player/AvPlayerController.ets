@@ -156,6 +156,7 @@ export interface PlayerCallbacks {
   onCompleted: () => void;
   onError: (msg: string) => void;
   onFirstFrame?: () => void;
+  onSeekDone?: (landedMs: number) => void;
   onStutterDowngrade?: () => void;
   onVideoSize?: (width: number, height: number) => void;
   onQualityChanged?: (qn: number, label: string) => void;
@@ -4482,6 +4483,9 @@ export class AvPlayerController implements SystemMediaHost {
             clearTimeout(this.seekWatchdogTimer);
             this.seekWatchdogTimer = -1;
           }
+          if (this.callbacks.onSeekDone !== undefined) {
+            this.callbacks.onSeekDone(timeMs);
+          }
         }
       }
       // 兜底消除鸿蒙 AVPlayer 偶发漏发 BUFFERING_END 导致的“画面已恢复推进却一直转圈”（独立于 100ms 逐帧间隔，兼容 0.5x/0.75x 倍速）
@@ -4551,6 +4555,12 @@ export class AvPlayerController implements SystemMediaHost {
         this.pendingNextSeekMs = -1;
         this.seekTo(nextMs);
       } else {
+        const settledSeekMs: number = syncedDonePos
+          ? this.lastKnownPosMs
+          : (prevSeekTarget >= 0 ? prevSeekTarget : this.lastKnownPosMs);
+        if (this.callbacks.onSeekDone !== undefined) {
+          this.callbacks.onSeekDone(settledSeekMs);
+        }
         if (syncedDonePos) {
           this.pitchSidecar.onSeek(this.lastKnownPosMs);
           this.syncPitchAudioSidecar();

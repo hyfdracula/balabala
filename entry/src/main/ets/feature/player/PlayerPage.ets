@@ -1,4 +1,4 @@
-import { CommonModifier, curves, LengthMetrics } from '@kit.ArkUI';
+import { CommonModifier, curves, LengthMetrics, UIContext } from '@kit.ArkUI';
 import uiMaterial from '@ohos.arkui.uiMaterial';
 import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
@@ -464,6 +464,11 @@ import {
   formatDragSponsorBadgeText
 } from './PlayerSponsorBarRules';
 import { SponsorTrackSegmentsView } from './SponsorTrackSegmentsView';
+import {
+  SponsorSkipFadeHost,
+  SponsorSkipFadeModel,
+  SponsorSkipFadeOverlay
+} from './SponsorSkipFadeOverlay';
 import { PlayerSessionScope } from './PlayerSessionScope';
 import {
   checkAndRecordKeyEventDedup,
@@ -1414,6 +1419,14 @@ export struct PlayerPage {
   @State private pickedDanmakuAnchor: PickedDanmakuAnchor | null = null;
   @State private sponsorSegments: SponsorSegment[] = [];
   @State private activeSponsorSeg: SponsorSegment | null = null;
+  @State private sponsorFadeModel: SponsorSkipFadeModel = new SponsorSkipFadeModel();
+  private sponsorFadeHost: SponsorSkipFadeHost = new SponsorSkipFadeHost(
+    this.sponsorFadeModel,
+    (): UIContext | null => this.resolveFadeUiContext(),
+    (targetMs: number) => {
+      this.executeSeekAndSyncNow(targetMs, false);
+    }
+  );
   private sponsorLoadedKey: string = '';
   private sponsorFetchSeq: number = 0;
   @State private subtitleTracks: SubtitleTrackMeta[] = [];
@@ -2628,10 +2641,16 @@ export struct PlayerPage {
         }
         this.isBuffering = false;
         this.playError = '';
+        this.sponsorFadeHost.notifySeekLanded(this.currentMs);
         this.releaseManualStartStageHoldOnPlaybackStart();
         this.tryTriggerHeroPushEarlyReveal();
         this.flushPendingSecondaryLoads();
         this.scheduleNextItemPrewarm(this.currentBvid, this.currentCid);
+      },
+      onSeekDone: (landedMs: number) => {
+        if (!this.switchingVideoSession && !this.inPlaceSwitchRunning) {
+          this.sponsorFadeHost.notifySeekLanded(landedMs);
+        }
       },
       onCastDeviceChange: (state: avSession.ConnectionState, device: avSession.OutputDeviceInfo) => {
         if (state === avSession.ConnectionState.STATE_CONNECTED && device.devices !== undefined &&
@@ -2687,6 +2706,7 @@ export struct PlayerPage {
             this.currentMs = ms;
           }
         }
+        this.sponsorFadeHost.notifyTimeProgress(ms);
         this.onProgressTick(ms, false);
         this.ensureAutoHideArmedIfNeeded();
       },
@@ -2826,6 +2846,7 @@ export struct PlayerPage {
         }
       },
       onError: (msg: string) => {
+        this.sponsorFadeHost.cancel(false);
         this.bgListenState.restoringVideo = false;
         this.cancelKeyboardRightHold(true);
         this.awaitingManualStart = false;
@@ -3579,6 +3600,7 @@ export struct PlayerPage {
     Motion.endTransitionPriority('video_collapse');
     Motion.endTransitionPriority('portrait_expand');
     this.videoCollapseDriver.dispose();
+    this.sponsorFadeHost.dispose();
     this.capturingVideoFrame = false;
     this.modalBlockedOrientFlip = false;
     this.sessionScope.dispose();
@@ -10528,6 +10550,7 @@ export struct PlayerPage {
     }
     this.playError = '';
     if (next) {
+      this.sponsorFadeHost.cancel(true);
       this.manualStartHoldStage = false;
       this.dismissPickedDanmaku();
       this.resetVideoZoom(false);
@@ -10798,6 +10821,7 @@ export struct PlayerPage {
     this.bgListenState.systemBg = true;
     this.bgListenState.wasPlayingBeforeBg = wasPlaying;
     this.audioOnlyMode = true;
+    this.sponsorFadeHost.cancel(true);
     this.dismissPickedDanmaku();
     this.syncAutoSystemPiP();
     if (this.vrModeActive) { this.vrCtrl.setPaused(true); }
@@ -10868,6 +10892,7 @@ export struct PlayerPage {
     }
     this.bgListenState.restoringVideo = false;
     this.audioOnlyMode = true;
+    this.sponsorFadeHost.cancel(true);
     this.dismissPickedDanmaku();
     this.syncAutoSystemPiP();
     if (this.vrModeActive) { this.vrCtrl.setPaused(true); }
@@ -14451,6 +14476,7 @@ export struct PlayerPage {
     forceAutoPlay: boolean = false,
     overrideStartMs: number = -1
   ): Promise<void> {
+    this.sponsorFadeHost.cancel(false);
     const sessionSeq: number = this.sessionScope.nextSession();
     this.videoSessionSeq = sessionSeq;
     this.manualStartRequestedSeq = -1;
@@ -15412,6 +15438,7 @@ export struct PlayerPage {
     this.heroPopTargetPip = willHeroPip;
     this.heroPopDeferTeardown = willHeroPip;
     this.popCommitted = true;
+    this.sponsorFadeHost.cancel(true);
     this.cancelPendingFgPipTimers();
     this.unmountVolPanel();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
@@ -15973,6 +16000,7 @@ export struct PlayerPage {
     overridePageIndex: number = 0,
     suppressAutoPlay: boolean = false
   ): Promise<void> {
+    this.sponsorFadeHost.cancel(false);
     const sessionSeq: number = this.sessionScope.nextSession();
     this.videoSessionSeq = sessionSeq;
     this.manualStartRequestedSeq = -1;
@@ -17450,7 +17478,7 @@ export struct PlayerPage {
       if (!backgroundOnly) {
         this.activeSponsorSeg = null;
       }
-      this.seekAndSync(hit.endSec * 1000);
+      this.triggerSponsorSkipSeek(hit.endSec * 1000, backgroundOnly);
       if (!backgroundOnly) {
         Haptics.soft();
         Toast.playerInfo('空降助手已跳过：' + hit.label);
@@ -17712,8 +17740,50 @@ export struct PlayerPage {
     }
   }
 
+  private resolveFadeUiContext(): UIContext | null {
+    if (this.pageDisposed) {
+      return null;
+    }
+    try {
+      return this.getUIContext();
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  private triggerSponsorSkipSeek(targetMs: number, backgroundOnly: boolean): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    const fromMs: number = this.latestTimeUpdateMs > 0 ? this.latestTimeUpdateMs : this.currentMs;
+    this.sponsorFadeHost.triggerOrSeekDirect(
+      targetMs,
+      {
+        sponsorSkipFadeOn: cfg.sponsorSkipFadeOn,
+        reduceMotion: cfg.reduceMotion,
+        backgroundOnly: backgroundOnly || this.appBackgrounded || AvPlayerController.isAppInBackground(),
+        audioOnlyMode: this.audioOnlyMode,
+        pageActive: this.pageActive && !this.pageDisposed && !this.popCommitted,
+        suppressVisualTransition: this.heroActive ||
+          this.heroPopFrozen ||
+          this.switchingVideoSession ||
+          this.inPlaceSwitchRunning ||
+          this.windowRotating ||
+          this.isOrientationTransitioning ||
+          SafeArea.isRotationInProgress() ||
+          this.isVideoCollapsedActive() ||
+          this.isSystemPipInFlight() ||
+          this.enteringPip,
+        firstFrameReady: this.firstFrameReady,
+        fromMs: fromMs,
+        targetMs: targetMs
+      },
+      this.animationSpeed,
+      false
+    );
+  }
+
   private seekAndSync(targetMs: number, fromUserSeek: boolean = false): void {
     let destMs: number = targetMs;
+    let sponsorAutoJumped: boolean = false;
     const cfg: AppSettings = PrefsStore.settings();
     if (fromUserSeek && cfg.sponsorBlockOn && cfg.sponsorSeekAutoSkip && this.sponsorSegments.length > 0) {
       const targetSec: number = destMs / 1000;
@@ -17723,12 +17793,30 @@ export struct PlayerPage {
         if (act === 'auto' && isSponsorSegmentHit(targetSec, s)) {
           s.skipped = true;
           destMs = s.endSec * 1000;
+          sponsorAutoJumped = true;
           Haptics.soft();
           Toast.playerInfo('拖入空降片段，已自动跳过：' + s.label);
           break;
         }
       }
     }
+    if (sponsorAutoJumped) {
+      const clampedJump: number = Math.max(0, Math.min(this.durationMs > 0 ? this.durationMs : destMs, destMs));
+      this.clearAutoNextBanner();
+      if (this.param.isLive !== true && this.currentBvid !== '' && clampedJump >= 1000) {
+        const seekDurSec: number = this.durationMs > 0
+          ? Math.floor(this.durationMs / 1000)
+          : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
+        WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, clampedJump / 1000, seekDurSec, false, this.currentEpId);
+      }
+      this.triggerSponsorSkipSeek(clampedJump, false);
+      return;
+    }
+    this.sponsorFadeHost.cancel(false);
+    this.executeSeekAndSyncNow(destMs, fromUserSeek);
+  }
+
+  private executeSeekAndSyncNow(destMs: number, fromUserSeek: boolean): void {
     const clamped: number = Math.max(0, Math.min(this.durationMs > 0 ? this.durationMs : destMs, destMs));
     if (fromUserSeek) {
       this.clearAutoNextBanner();
@@ -18453,17 +18541,21 @@ export struct PlayerPage {
       linkKind: link.kind,
       picUrls: link.picUrls,
       picRid: link.picRid,
+      uiContext: this.getUIContext(),
       isPlayerOrStoryTop: true,
       onDecorateUpSpace: (up: UpSpaceRouteParam) => {
         this.attachPlayingVideoToUpSpaceParam(up);
       },
-      onBeforeNavigate: () => {
+      onBeforeNavigate: (resolvedKind?: string) => {
         if (closeSubSheet) {
           this.prepareReopenSubSheetOnReturn();
           this.closeSubReplySheet(false);
         }
-        if (this.isFullscreen && (link.kind === 'mention' || link.kind === 'space' ||
-          link.kind === 'article' || link.kind === 'opus' || link.kind === 'dynamic')) {
+        const targetKind: string = (resolvedKind !== undefined && resolvedKind !== '') ? resolvedKind : link.kind;
+        if (this.isFullscreen && (link.kind === 'mention' || targetKind === 'mention' || targetKind === 'space' ||
+          targetKind === 'article' || targetKind === 'opus' || targetKind === 'dynamic' ||
+          targetKind === 'lottery' || targetKind === 'upower_qa' || targetKind === 'upower' ||
+          targetKind === 'music_detail')) {
           this.isFullscreen = false;
           this.abortFsCommentDrawerImmediate(false);
           this.infoPanelMounted = true;
@@ -20661,6 +20753,7 @@ export struct PlayerPage {
       return;
     }
     this.enteringPip = true;
+    this.sponsorFadeHost.cancel(true);
     this.unmountVolPanel();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     const customUi: SystemPipDanmakuController | null = this.resolveSystemPipCustomUi();
@@ -27627,6 +27720,12 @@ export struct PlayerPage {
               .translate({ x: this.videoPanX, y: this.videoPanY })
               .opacity(this.heroPopSnapOpacity)
           }
+
+          // 跳过空降片段淡出淡入过渡黑幕（仅挂载于视频表面之上、弹幕与控件之下，HitTestMode.None 零手势拦截）
+          SponsorSkipFadeOverlay({
+            model: this.sponsorFadeModel,
+            overlayId: 'player_sponsor_skip_fade_veil'
+          })
           }
           .width('100%')
           .height((!this.videoCollapseCompositing && this.isVideoCollapseStageShrunk()) ? this.effectiveStageH() : '100%')
@@ -28888,9 +28987,10 @@ export struct PlayerPage {
               .onClick(() => {
                 if (this.activeSponsorSeg !== null) {
                   Haptics.soft();
+                  const segEndMs: number = this.activeSponsorSeg.endSec * 1000;
                   this.activeSponsorSeg.skipped = true;
-                  this.seekAndSync(this.activeSponsorSeg.endSec * 1000);
                   this.activeSponsorSeg = null;
+                  this.triggerSponsorSkipSeek(segEndMs, false);
                 }
               })
             }
@@ -31206,6 +31306,7 @@ export struct PlayerPage {
       if (isAppBackground) {
         // 应用退至后台或息屏：区分「后台播放/听视频模式」与「站内路由跳转」，禁止误调用 silenceAndPauseNow
         this.appBackgrounded = true;
+        this.sponsorFadeHost.cancel(true);
         this.cancelPendingFgPipTimers();
         this.unmountVolPanel();
         this.clearFsClockTimer();
@@ -31231,6 +31332,7 @@ export struct PlayerPage {
         return;
       }
       this.pageActive = false;
+      this.sponsorFadeHost.cancel(false);
       if (this.fsCommentCompositing) {
         this.abortFsCommentDrawerImmediate(this.fsCommentDrawerOpen && this.canOpenFsCommentDrawerNow());
       }

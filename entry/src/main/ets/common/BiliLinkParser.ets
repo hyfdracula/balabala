@@ -1021,6 +1021,16 @@ export function extractRedirectUrlFromHtml(html: string, baseUrl: string): strin
       return ogUrl.startsWith('//') ? ('https:' + ogUrl) : ogUrl;
     }
   }
+  const jsRedirectMatch: RegExpMatchArray | null =
+    html.match(/(?:window\.|top\.|self\.)?location(?:\.href)?\s*=\s*["']((?:https?:)?\/\/[^"'\s<>]+)["']/i) ??
+    html.match(/(?:window\.|top\.|self\.)?location\.(?:replace|assign)\(\s*["']((?:https?:)?\/\/[^"'\s<>]+)["']\s*\)/i);
+  if (jsRedirectMatch !== null && jsRedirectMatch.length > 1) {
+    const jsUrlRaw: string = jsRedirectMatch[1].replace(/&amp;/gi, '&').trim();
+    const jsUrl: string = jsUrlRaw.startsWith('//') ? ('https:' + jsUrlRaw) : jsUrlRaw;
+    if (jsUrl !== '' && jsUrl !== baseUrl.trim()) {
+      return jsUrl;
+    }
+  }
   return '';
 }
 

@@ -1,4 +1,5 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -22,6 +23,7 @@ import {
 } from '../../core/api/SponsorBlockApi';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { shouldShowSponsorSegmentOnBar } from '../player/PlayerSponsorBarRules';
+import { isSettingNewBadgeActive } from './SettingsNewBadgeCatalog';
 import {
   OptionSheetContent,
   PickOption,
@@ -322,6 +324,20 @@ export struct SettingsSponsorPage {
                 cardDelay: this.cardDelayOf('c_main', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSeekAutoSkip = v; }); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.film'),
+                title: '跳过片段时淡出淡入过渡',
+                subtitle: '自动或手动跳过赞助等空降片段时，画面平滑淡出至黑幕再淡入衔接，缓解硬切闪眼（开启减弱动效时自动跳过过渡）',
+                isOn: this.cfg.sponsorSkipFadeOn,
+                disabled: !this.cfg.sponsorBlockOn,
+                showNewBadge: isSettingNewBadgeActive('sponsor_skip_fade', AppCtx.appVersion()),
+                newBadgeId: 'settings_new_badge_sponsor_skip_fade',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_main', 40),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSkipFadeOn = v; }); }
+              })
+                .id('settings_sponsor_skip_fade_toggle')
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.paintpalette'),

@@ -37,6 +37,14 @@ export interface SettingsNewBadgeEntry {
  * 新功能设置项「新」字微标注册表（按版本倒序维护，超窗条目可随时清理或保留自动失效）。
  */
 export const SETTINGS_NEW_BADGE_CATALOG: SettingsNewBadgeEntry[] = [
+  // ===== v1.8.17 新增设置项 =====
+  {
+    id: 'sponsor_skip_fade',
+    parentIds: ['sponsor'],
+    routes: ['settings_sponsor'],
+    searchId: 'sr_sponsor_skip_fade',
+    sinceVersion: '1.8.17'
+  },
   // ===== v1.8.16 新增设置项 =====
   {
     id: 'player_panel_top_rounded',

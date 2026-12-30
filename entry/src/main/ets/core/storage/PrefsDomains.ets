@@ -66,7 +66,9 @@ const APPEARANCE_FIELDS: Set<string> = new Set<string>([
   'homeBgRandomPath',
   'homeBgColor',
   'homeBgOpacity',
-  'homeBgDim'
+  'homeBgDim',
+  'homeBgPosX',
+  'homeBgPosY'
 ]);
 
 const DANMAKU_FIELDS: Set<string> = new Set<string>([
@@ -323,6 +325,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'sponsorBlockOn',
   'sponsorAutoSkip',
   'sponsorShowBarSegments',
+  'sponsorSkipFadeOn',
   'sponsorBlockServer',
   'sponsorUserId',
   'sponsorActions',
