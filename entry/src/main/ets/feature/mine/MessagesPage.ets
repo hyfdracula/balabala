@@ -793,7 +793,17 @@ export struct MessagesPage {
     this.clearingHiddenWhisper = true;
     Haptics.confirm();
     try {
-      const targets: UnreadWhisperTarget[] = await BiliUserApi.fetchUnreadWhisperTargets();
+      const clearedBaseline: number = Math.max(this.lastServerWhisperUnread, this.unreadWhisper, this.hiddenWhisperUnread);
+      try {
+        await BiliUserApi.clearWhisperPageUnread(1);
+      } catch (_pageErr) {
+      }
+      let targets: UnreadWhisperTarget[] = [];
+      try {
+        targets = await BiliUserApi.fetchUnreadWhisperTargets();
+      } catch (_targetErr) {
+        targets = [];
+      }
       const batchSize: number = 4;
       for (let i = 0; i < targets.length; i += batchSize) {
         const batch: UnreadWhisperTarget[] = targets.slice(i, i + batchSize);
@@ -801,23 +811,61 @@ export struct MessagesPage {
           batch.map((t: UnreadWhisperTarget) => BiliUserApi.ackWhisperSession(t.talkerId, t.maxSeqno, t.sessionType))
         );
       }
+      const refreshed: boolean = await this.reloadWhisperAfterClear();
       if (!this.pageDisposed) {
-        const clearedBaseline: number = Math.max(this.lastServerWhisperUnread, this.unreadWhisper);
-        this.hiddenWhisperUnread = 0;
-        if (this.visibleWhisperUnreadSum(this.sessions) === 0) {
-          BiliUserApi.markMessageUnreadKindCleared('whisper', clearedBaseline);
-          this.lastServerWhisperUnread = 0;
-        }
-        this.syncWhisperUnreadFromSessions(this.sessions, this.visibleWhisperUnreadSum(this.sessions) === 0);
+        const visibleSum: number = this.visibleWhisperUnreadSum(this.sessions);
+        const whisperTabLoaded: boolean = this.loadedTabs.has('whisper');
+        const fullyCleared: boolean = refreshed && this.hiddenWhisperUnread <= 0 &&
+          (!whisperTabLoaded || visibleSum === 0);
         AppStorage.setOrCreate('mineAssetsTick', Date.now());
-        Haptics.success();
-        Toast.ok('已标记私信未读为已读');
+        if (fullyCleared) {
+          BiliUserApi.markMessageUnreadKindCleared('whisper', clearedBaseline);
+          Haptics.success();
+          Toast.ok('已标记私信未读为已读');
+        } else {
+          Haptics.warn();
+          Toast.err('标记已读未完成，请稍后重试');
+        }
+      }
+    } catch (_e) {
+      if (!this.pageDisposed) {
+        Haptics.warn();
+        Toast.err('标记已读失败，请稍后重试');
       }
     } finally {
       if (!this.pageDisposed) {
         this.clearingHiddenWhisper = false;
       }
     }
+  }
+
+  /** 整页已读后重新拉取会话列表与未读汇总，仅在服务端明确确认后更新本地未读状态 */
+  private async reloadWhisperAfterClear(): Promise<boolean> {
+    this.unreadFetchSeq += 1;
+    const needSessions: boolean = this.loadedTabs.has('whisper') || this.sessions.length > 0;
+    const bdPromise: Promise<MessageUnreadBreakdown> = BiliUserApi.fetchMessageUnreadBreakdown();
+    const emptySessions: WhisperSessionsResult = { ok: true, items: [] };
+    const sessionsPromise: Promise<WhisperSessionsResult> = needSessions
+      ? BiliUserApi.fetchWhisperSessionsResult()
+      : Promise.resolve(emptySessions);
+    const bd: MessageUnreadBreakdown = await bdPromise;
+    const sessionsRes: WhisperSessionsResult = await sessionsPromise;
+    if (this.pageDisposed || !bd.whisperOk || !sessionsRes.ok) {
+      return false;
+    }
+    if (needSessions) {
+      this.sessions = sessionsRes.items;
+      this.serverWhisperFetched = true;
+    }
+    const visibleSum: number = this.visibleWhisperUnreadSum(this.sessions);
+    const nextHidden: number = needSessions ? Math.max(0, bd.whisper - visibleSum) : bd.whisper;
+    const nextWhisper: number = needSessions ? visibleSum + nextHidden : bd.whisper;
+    this.hiddenWhisperUnread = nextHidden;
+    this.unreadWhisper = nextWhisper;
+    this.lastServerWhisperUnread = bd.whisper;
+    AppStorage.setOrCreate('msgUnreadWhisper', nextWhisper);
+    this.syncMineUnreadTotal();
+    return true;
   }
 
   private clearFeedTabUnread(kind: string, clearedHint: number = 0): number {
@@ -2808,25 +2856,33 @@ export struct MessagesPage {
         }));
       }
 
-      const ackedKeys: Set<string> = new Set<string>();
-      let whisperFailedUnread: number = 0;
       let whisperFailedTasks: number = 0;
       const ackWhisperAll = async (): Promise<void> => {
+        let pageClearOk: boolean = false;
+        try {
+          pageClearOk = await BiliUserApi.clearWhisperPageUnread(1);
+        } catch (_clearErr) {
+          pageClearOk = false;
+        }
+        let residualTargets: UnreadWhisperTarget[] = pageClearOk ? [] : unreadTargets;
+        try {
+          residualTargets = await BiliUserApi.fetchUnreadWhisperTargets();
+        } catch (_residualErr) {
+          residualTargets = pageClearOk ? [] : unreadTargets;
+        }
         const batchSize: number = 4;
-        for (let i = 0; i < unreadTargets.length; i += batchSize) {
-          const batch: UnreadWhisperTarget[] = unreadTargets.slice(i, i + batchSize);
+        for (let i = 0; i < residualTargets.length; i += batchSize) {
+          const batch: UnreadWhisperTarget[] = residualTargets.slice(i, i + batchSize);
           const resList: boolean[] = await Promise.all(
             batch.map((t: UnreadWhisperTarget) => BiliUserApi.ackWhisperSession(t.talkerId, t.maxSeqno, t.sessionType))
           );
           for (let j = 0; j < batch.length; j++) {
             const t: UnreadWhisperTarget = batch[j];
             if (resList[j]) {
-              ackedKeys.add(String(t.talkerId) + '_' + String(t.sessionType));
               succeededCount += 1;
             } else {
               failedCount += 1;
               whisperFailedTasks += 1;
-              whisperFailedUnread += t.unreadCount;
             }
           }
         }
@@ -2837,39 +2893,18 @@ export struct MessagesPage {
       await feedDone;
       await whisperDone;
 
-      const whisperRemaining: number = whisperFailedTasks > 0 ? whisperFailedUnread : 0;
+      const whisperRefreshed: boolean = await this.reloadWhisperAfterClear();
+      let whisperRemaining: number = whisperRefreshed ? this.unreadWhisper : whisperBaseline;
       if (whisperRemaining === 0) {
+        failedCount = Math.max(0, failedCount - whisperFailedTasks);
         BiliUserApi.markMessageUnreadKindCleared('whisper', whisperBaseline);
+      } else if (whisperFailedTasks === 0) {
+        failedCount += 1;
       }
       const nextTotal: number = replyRemaining + atRemaining + likeRemaining + whisperRemaining;
 
       if (!this.pageDisposed) {
-        if (ackedKeys.size > 0 && this.sessions.length > 0) {
-          const updatedSessions: WhisperSessionItem[] = [];
-          for (let i = 0; i < this.sessions.length; i++) {
-            const cur: WhisperSessionItem = this.sessions[i];
-            const key: string = String(cur.talkerId) + '_' + String(cur.sessionType ?? 1);
-            if (ackedKeys.has(key) && cur.unreadCount > 0) {
-              updatedSessions.push({
-                talkerId: cur.talkerId,
-                sessionType: cur.sessionType ?? 1,
-                uname: cur.uname,
-                face: cur.face,
-                lastMsg: cur.lastMsg,
-                lastTimeSec: cur.lastTimeSec,
-                unreadCount: 0,
-                topTs: cur.topTs ?? 0,
-                maxSeqno: cur.maxSeqno ?? ''
-              });
-            } else {
-              updatedSessions.push(cur);
-            }
-          }
-          this.sessions = updatedSessions;
-        }
         this.clearAllLocalFeedDots();
-        this.hiddenWhisperUnread = 0;
-        this.lastServerWhisperUnread = whisperRemaining;
         this.unreadReply = replyRemaining;
         this.unreadAt = atRemaining;
         this.unreadLike = likeRemaining;
