@@ -19,6 +19,26 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  clampFreeWindowDecorHeightVp,
+  FREE_WINDOW_DECOR_HEIGHT_MAX_VP,
+  FREE_WINDOW_DECOR_HEIGHT_MIN_VP,
+  FREE_WINDOW_DECOR_HEIGHT_VP,
+  FREE_WINDOW_FALLBACK_TITLE_BTN_RESERVE_VP,
+  FreeWindowFullscreenTracker,
+  FreeWindowStatusCodes,
+  PC_IMMERSIVE_TITLE_BAR_DEFAULT,
+  PC_UI_SCALE_FOLLOW_GLOBAL,
+  resolveDanmakuDirtyBand,
+  resolveDanmakuFrameTimestampNs,
+  resolveEffectiveTargetUiScale,
+  resolveFreeWindowInsetsVp,
+  resolveFreeWindowMode,
+  resolveHomeFeedOverscanVp,
+  resolveTitleButtonRightReserveVp,
+  shouldHideFreeWindowDecor,
+  shouldUseLightweightFeedCardShadow
+} from '../entry/src/main/ets/common/FreeWindowPolicy.ets';
+import {
   LISTEN_UP_SOURCE_MAX_COUNT,
   LISTEN_UP_SOURCE_SORT_CLICK,
   LISTEN_UP_SOURCE_SORT_PUBDATE,
@@ -541,11 +561,15 @@ import {
 import {
   BANGUMI_SUB_SPECS,
   HOT_SUB_SPECS,
+  isHomeSubIndexMounted,
   LIVE_SUB_SPECS,
+  markHomeSubMountedMask,
   RANK_SUB_SPECS,
   resolveHomeSubChannelSyncPlan,
   resolveHomeSubIndex,
   resolveInitialHomeSubSelection,
+  shouldMountHomeChannelPane,
+  shouldPrewarmHomeChannelPane,
   subSpecsForTab
 } from '../entry/src/main/ets/feature/home/HomeSubChannelRules.ets';
 import {
@@ -617,9 +641,7 @@ import {
   DANMAKU_SPRITE_MAX_BUILDS_PER_FRAME,
   DANMAKU_SPRITE_MAX_HEIGHT_VP,
   DANMAKU_SPRITE_MAX_WIDTH_VP,
-  resolveDanmakuDirtyBand,
   resolveDanmakuDisplaySyncFrameRate,
-  resolveDanmakuFrameTimestampNs,
   shouldCacheDanmakuSprite,
   shouldRebuildDanmakuSpritesOnStyleChange
 } from '../entry/src/main/ets/core/danmaku/DanmakuRenderCacheRules.ets';
@@ -1773,6 +1795,7 @@ import {
   resolvePlayerPanelUsesSurfaceBg,
   resolveSettingsBoxLayout,
   resolveSiblingCommentBoxLayout,
+  resolveStoryCommentSheetFullWidthDocked,
   resolveSubReplyHeaderPadH,
   resolveSubReplyPreviewRadius,
   resolveSubReplyPreviewStyle,
@@ -2666,6 +2689,22 @@ import {
   resolveSystemBarVisibility,
   shouldHidePlayerStatusBarScope
 } from '../entry/src/main/ets/feature/player/PlayerStatusBarPolicy.ets';
+import {
+  PLAYER_SHOW_COVER_DEFAULT,
+  formatAutoPlayOnEnterSubtitle,
+  formatPlayerShowCoverStatusLabel,
+  formatPlayerShowCoverSubtitle,
+  formatPlayerShowCoverToast,
+  formatStoryMoreShowCoverSubtitle,
+  normalizePlayerShowCover,
+  resolveShowFirstFrameOnPrepare,
+  shouldAllowPlayerCoverHeroTransition,
+  shouldAllowPlayerInPlaceCoverAnim,
+  shouldAllowStoryCoverHeroTransition,
+  shouldRenderLiveStageCover,
+  shouldRenderPlayerStageCover,
+  shouldRenderStorySlideCover
+} from '../entry/src/main/ets/feature/player/PlayerCoverDisplayPolicy.ets';
 import {
   PLAYER_PANEL_LAYOUT_AUTO,
   PLAYER_PANEL_LAYOUT_BOTTOM_DUAL,
@@ -3825,7 +3864,12 @@ import {
   shouldSuppressHistoryTapAfterLongPress,
   updateSearchHistoryItem
 } from '../entry/src/main/ets/feature/search/SearchHistoryHelpers.ets';
-import { computeSegmentScrollTarget } from '../entry/src/main/ets/common/SlidingSegmentHelpers.ets';
+import {
+  SEG_FADING_EDGE_LEN_VP,
+  SEG_RIGHT_CHEVRON_SLOT_VP,
+  computeSegmentScrollTarget,
+  resolveSegmentScrollEdgeState
+} from '../entry/src/main/ets/common/SlidingSegmentHelpers.ets';
 import {
   playerClampSliderValueMs,
   resolveDeferredTimeSyncMs,
@@ -4046,7 +4090,6 @@ import {
   PREFS_FLUSH_BUSY_DEFER_MS,
   PREFS_FLUSH_MAX_BUSY_DEFERS,
   TOUCH_PREWARM_CONFIRM_DELAY_MS,
-  markHomeSubVisitedMask,
   resolveCommentThumbSourceSize,
   resolveDynamicMediaSourceSize,
   resolveFeedCoverSourceSize,
@@ -4062,8 +4105,6 @@ import {
   shouldDeferHomeSnapshotDuringScroll,
   shouldDeferPrefsFlushForBusyUi,
   shouldFlushTouchPrewarmOnUp,
-  shouldMountHomeChannelPane,
-  shouldMountHomeSubCanvas,
   shouldNotifyPlayerIntroScroll,
   shouldPaceRollingReadAheadForUiBusy,
   shouldRunHomeWindowSyncOnScroll,
@@ -61682,10 +61723,17 @@ describe('Suite 326: Unified Official Continuous UI Across Sub-Reply, AI Tab & S
     assert.ok(sTight.padTop < sComp.padTop && sComp.padTop < sStd.padTop && sStd.padTop < sRel.padTop);
     assert.ok(sTight.padBottom < sComp.padBottom && sComp.padBottom < sStd.padBottom && sStd.padBottom < sRel.padBottom);
 
-    const chCard = resolveSubReplySheetChrome('card', true, false);
-    assert.equal(chCard.overrideRadius, false);
-    assert.equal(chCard.showDragBar, true);
-    assert.equal(chCard.suppressSideBorder, false);
+    const chCardBottom = resolveSubReplySheetChrome('card', false, false);
+    assert.equal(chCardBottom.overrideRadius, false);
+    assert.equal(chCardBottom.showDragBar, true);
+    assert.equal(chCardBottom.suppressSideBorder, false);
+
+    const chCardFlush = resolveSubReplySheetChrome('card', true, false);
+    assert.equal(chCardFlush.overrideRadius, true);
+    assert.equal(chCardFlush.topRadiusVp, 0);
+    assert.equal(chCardFlush.showDragBar, false);
+    assert.equal(chCardFlush.suppressSideBorder, true);
+    assert.equal(chCardFlush.headerPadTop, 12);
 
     const chFlush = resolveSubReplySheetChrome('continuous', true, false);
     assert.equal(chFlush.overrideRadius, true);
@@ -74661,19 +74709,17 @@ describe('Suite 394: Post-v1.8.17 Deep Smoothness & Frame-Drop Elimination (#822
     assert.equal(resolveInitialColdStartWindowEnd('grid3', 3, 822, 165, 30), 15);
     assert.equal(resolveInitialColdStartWindowEnd('grid2', 4, 900, 195, 40), 16, 'tablet 4-col fills visible rows cleanly');
 
-    assert.equal(shouldMountHomeChannelPane(true, false, false, 0, 0), true, 'active tab mounts immediately on Frame 0');
-    assert.equal(shouldMountHomeChannelPane(false, false, false, 1, 0), false, 'neighbor stays unmounted on Frame 0 before prewarm');
-    assert.equal(shouldMountHomeChannelPane(false, false, true, 1, 0), true, 'direct neighbor prewarms after Frame 0');
-    assert.equal(shouldMountHomeChannelPane(false, false, true, 2, 0), false, 'non-adjacent tabs remain unmounted until approached');
-    assert.equal(shouldMountHomeChannelPane(false, true, false, 4, 0), true, 'previously mounted tab stays alive');
+    assert.equal(shouldMountHomeChannelPane(true, false), true, 'active tab mounts immediately on Frame 0');
+    assert.equal(shouldMountHomeChannelPane(false, false), false, 'neighbor stays unmounted on Frame 0 before prewarm');
+    assert.equal(shouldMountHomeChannelPane(false, true), true, 'previously mounted tab stays alive');
 
-    const mask0 = markHomeSubVisitedMask(0, 0);
-    assert.equal(shouldMountHomeSubCanvas(0, 0, mask0), true);
-    assert.equal(shouldMountHomeSubCanvas(1, 0, mask0), false, 'unvisited sub-channel stays unmounted');
-    assert.equal(shouldMountHomeSubCanvas(3, 3, mask0), true, 'active sub-channel always mounts');
-    const mask03 = markHomeSubVisitedMask(mask0, 3);
-    assert.equal(shouldMountHomeSubCanvas(3, 0, mask03), true, 'visited sub-channel stays alive');
-    assert.equal(shouldMountHomeSubCanvas(7, 0, mask03), false);
+    const mask0 = markHomeSubMountedMask(0, 0);
+    assert.equal(isHomeSubIndexMounted(mask0, 0, 0), true);
+    assert.equal(isHomeSubIndexMounted(mask0, 1, 0), false, 'unvisited sub-channel stays unmounted');
+    assert.equal(isHomeSubIndexMounted(mask0, 3, 3), true, 'active sub-channel always mounts');
+    const mask03 = markHomeSubMountedMask(mask0, 3);
+    assert.equal(isHomeSubIndexMounted(mask03, 3, 0), true, 'visited sub-channel stays alive');
+    assert.equal(isHomeSubIndexMounted(mask03, 7, 0), false);
 
     assert.equal(shouldSyncLoadFeedCardCover(), false, 'feed covers must not synchronously decode on main thread');
   });
@@ -74724,7 +74770,7 @@ describe('Suite 394: Post-v1.8.17 Deep Smoothness & Frame-Drop Elimination (#822
 
     const homeTabSrc = read('entry/src/main/ets/feature/home/HomeTabPage.ets');
     assert.equal(homeTabSrc.includes('HOME_NEIGHBOR_PREWARM_DELAY_MS'), true);
-    assert.equal(homeTabSrc.includes('shouldMountHomeChannelPane('), true);
+    assert.equal(homeTabSrc.includes('shouldPrewarmHomeChannelPane('), true);
 
     const homeCacheSrc = read('entry/src/main/ets/core/storage/HomeRcmdCache.ets');
     assert.equal(homeCacheSrc.includes('externalScrollCooldownActive'), true);
@@ -74746,11 +74792,12 @@ describe('Suite 394: Post-v1.8.17 Deep Smoothness & Frame-Drop Elimination (#822
     const homeCanvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
     assert.equal(homeCanvasSrc.includes('stepHomeViewportWindow({'), true);
     assert.equal(homeCanvasSrc.includes('resolveInitialColdStartWindowEnd('), true);
-    assert.equal(homeCanvasSrc.includes('shouldMountHomeSubCanvas(idx, this.activeSubIdx, this.mountedSubMask)'), true);
-    assert.equal(homeCanvasSrc.includes('if (this.paneMounted || this.isActive)'), true);
+    assert.equal(homeCanvasSrc.includes('isHomeSubIndexMounted(this.mountedSubIdxMask, idx, this.activeSubIdx)'), true);
+    assert.equal(homeCanvasSrc.includes('if (this.paneMounted)'), true);
 
     const morphSrc = read('entry/src/main/ets/feature/home/MorphVideoCard.ets');
-    assert.equal(morphSrc.includes('resolveHomeLayoutColumns(this.layoutMode)'), true);
+    assert.equal(morphSrc.includes('private coverSourceSize(): ImageDecodeSize'), true);
+    assert.equal(morphSrc.includes('resolveFeedCoverSourceSize('), true);
     assert.equal(morphSrc.includes('shouldSyncLoadFeedCardCover()'), true);
 
     const dynCardSrc = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
@@ -75112,11 +75159,15 @@ describe('Suite 397: Player Video Collapse Reactivity Decoupling (#825), Danmaku
     assert.equal(resolveDanmakuFrameTimestampNs(100, 80, 92), 100);
 
     const bandTop = resolveDanmakuDirtyBand(1080, 24, 240, 20, 236);
-    assert.deepEqual(bandTop, { y: 16, h: 228 });
+    assert.equal(bandTop.fullClear, false);
+    assert.equal(bandTop.y, 2);
+    assert.equal(bandTop.h, 256);
     assert.ok(bandTop.h < 1080 * 0.25);
 
     const bandIdle = resolveDanmakuDirtyBand(1080, 0, 0, 18, 180);
-    assert.deepEqual(bandIdle, { y: 14, h: 170 });
+    assert.equal(bandIdle.fullClear, false);
+    assert.equal(bandIdle.y, 0);
+    assert.equal(bandIdle.h, 198);
 
     const dmSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'), 'utf8');
     assert.equal(dmSrc.includes('resolveDanmakuDirtyBand('), true);
@@ -75771,7 +75822,7 @@ describe('Suite 400: ShellTopBar Dynamic/Mine/Listen Overflow Prevention & Scrol
 
     const segSrc = read('entry/src/main/ets/common/SlidingSegment.ets');
     const segNorm = segSrc.replace(/\r\n/g, '\n');
-    assert.equal(segNorm.includes("SymbolGlyph($r('sys.symbol.chevron_right'))\n                .fontSize(10)\n                .fontColor([this.pal.accent])\n                .opacity(0.85)\n                .hitTestBehavior(HitTestMode.None)"), true);
+    assert.equal(segNorm.includes("SymbolGlyph($r('sys.symbol.chevron_right'))\n                .fontSize(10.5)\n                .fontColor([this.pal.accent])\n                .opacity(0.88)\n                .hitTestBehavior(HitTestMode.None)"), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const [name, src] of [
@@ -77443,8 +77494,10 @@ describe('Suite 409: Manual-Play Stage Cover Stability & Hero Surface Alignment 
     assert.equal(playerSrc.includes('isPortraitExpandCompositing: this.portraitExpandCompositing'), true);
     assert.equal(playerSrc.includes('holdDefaultStageForManualCover: this.manualStartHoldStage'), true);
     assert.equal(playerSrc.includes('this.handleStageCoverLoadError()'), true);
-    assert.equal(playerSrc.includes(".opacity(this.shouldHideStageCoverForFlyer() ? 0 : 1)\n              .hitTestBehavior(HitTestMode.None)") ||
-      playerSrc.includes(".opacity(this.shouldHideStageCoverForFlyer() ? 0 : 1)\r\n              .hitTestBehavior(HitTestMode.None)"), true,
+    const stageCoverIdx: number = playerSrc.indexOf('Image(this.resolvedStageCover())');
+    const stageCoverSnippet: string = stageCoverIdx >= 0 ? playerSrc.slice(stageCoverIdx, stageCoverIdx + 1600) : '';
+    assert.equal(stageCoverSnippet.includes('.opacity(this.shouldHideStageCoverForFlyer() ? 0 : 1)') &&
+      stageCoverSnippet.includes('.hitTestBehavior(HitTestMode.None)'), true,
       'Stage cover Image must declare HitTestMode.None (#648 + #778)');
 
     const files = [
@@ -78373,6 +78426,855 @@ describe('Suite 414: Cross-Issue Synthesis & Sibling Elevation Regression (#828 
       'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'
     ]) {
       assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 415: Player Stage Cover Display Toggle & Direct First-Frame Preview (#779)
+// ============================================================================
+describe('Suite 415: Player Stage Cover Display Toggle & Direct First-Frame Preview (#779)', () => {
+  it('defaults playerShowCover to true and normalizes invalid values safely', () => {
+    assert.equal(PLAYER_SHOW_COVER_DEFAULT, true);
+    assert.equal(normalizePlayerShowCover(undefined), true);
+    assert.equal(normalizePlayerShowCover(null), true);
+    assert.equal(normalizePlayerShowCover(true), true);
+    assert.equal(normalizePlayerShowCover(false), false);
+  });
+
+  it('decides stage cover rendering across PlayerPage, StoryPage, LivePlayerPage & Hero/Switch animations', () => {
+    // PlayerPage default ON preserves pre-first-frame cover & heroPopFrozen underlay
+    assert.equal(shouldRenderPlayerStageCover({
+      playerShowCover: true, firstFrameReady: false, heroPopFrozen: false, audioOnlyMode: false, hasCoverSrc: true
+    }), true);
+    assert.equal(shouldRenderPlayerStageCover({
+      playerShowCover: true, firstFrameReady: true, heroPopFrozen: false, audioOnlyMode: false, hasCoverSrc: true
+    }), false);
+    assert.equal(shouldRenderPlayerStageCover({
+      playerShowCover: true, firstFrameReady: true, heroPopFrozen: true, audioOnlyMode: false, hasCoverSrc: true
+    }), true);
+    assert.equal(shouldRenderPlayerStageCover({
+      playerShowCover: true, firstFrameReady: false, heroPopFrozen: false, audioOnlyMode: true, hasCoverSrc: true
+    }), false);
+    assert.equal(shouldRenderPlayerStageCover({
+      playerShowCover: true, firstFrameReady: false, heroPopFrozen: false, audioOnlyMode: false, hasCoverSrc: false
+    }), false);
+
+    // PlayerPage OFF never renders stage cover overlay so underlying video surface shows first frame directly
+    assert.equal(shouldRenderPlayerStageCover({
+      playerShowCover: false, firstFrameReady: false, heroPopFrozen: false, audioOnlyMode: false, hasCoverSrc: true
+    }), false);
+    assert.equal(shouldRenderPlayerStageCover({
+      playerShowCover: false, firstFrameReady: false, heroPopFrozen: true, audioOnlyMode: false, hasCoverSrc: true
+    }), false);
+
+    // Cover-based Hero push/pop & in-place switch cover overlays disable when playerShowCover is false
+    assert.equal(shouldAllowPlayerCoverHeroTransition(true, true), true);
+    assert.equal(shouldAllowPlayerCoverHeroTransition(true, false), false);
+    assert.equal(shouldAllowPlayerCoverHeroTransition(false, true), false);
+    assert.equal(shouldAllowPlayerInPlaceCoverAnim(true), true);
+    assert.equal(shouldAllowPlayerInPlaceCoverAnim(false), false);
+    assert.equal(shouldAllowStoryCoverHeroTransition(true, true, true), true);
+    assert.equal(shouldAllowStoryCoverHeroTransition(true, true, false), false);
+    assert.equal(shouldAllowStoryCoverHeroTransition(true, false, true), false);
+
+    // StoryPage slide cover obeys playerShowCover while respecting card-hero flyer mask & error states
+    assert.equal(shouldRenderStorySlideCover({
+      playerShowCover: true, frameVisible: false, heroPopFrozen: false, isCurrentSlide: true,
+      hasPlayError: false, maskedByCardHeroFlyer: false, hasCoverSrc: true
+    }), true);
+    assert.equal(shouldRenderStorySlideCover({
+      playerShowCover: true, frameVisible: true, heroPopFrozen: false, isCurrentSlide: true,
+      hasPlayError: true, maskedByCardHeroFlyer: false, hasCoverSrc: true
+    }), true);
+    assert.equal(shouldRenderStorySlideCover({
+      playerShowCover: true, frameVisible: false, heroPopFrozen: false, isCurrentSlide: true,
+      hasPlayError: false, maskedByCardHeroFlyer: true, hasCoverSrc: true
+    }), false);
+    assert.equal(shouldRenderStorySlideCover({
+      playerShowCover: false, frameVisible: false, heroPopFrozen: false, isCurrentSlide: true,
+      hasPlayError: false, maskedByCardHeroFlyer: false, hasCoverSrc: true
+    }), false);
+    assert.equal(shouldRenderStorySlideCover({
+      playerShowCover: false, frameVisible: true, heroPopFrozen: true, isCurrentSlide: true,
+      hasPlayError: true, maskedByCardHeroFlyer: false, hasCoverSrc: true
+    }), false);
+
+    // LivePlayerPage room cover obeys playerShowCover
+    assert.equal(shouldRenderLiveStageCover({
+      playerShowCover: true, firstFrameReady: false, audioOnlyMode: false, hasRoomCover: true
+    }), true);
+    assert.equal(shouldRenderLiveStageCover({
+      playerShowCover: false, firstFrameReady: false, audioOnlyMode: false, hasRoomCover: true
+    }), false);
+    assert.equal(shouldRenderLiveStageCover({
+      playerShowCover: true, firstFrameReady: true, audioOnlyMode: false, hasRoomCover: true
+    }), false);
+    assert.equal(shouldRenderLiveStageCover({
+      playerShowCover: true, firstFrameReady: false, audioOnlyMode: true, hasRoomCover: true
+    }), false);
+  });
+
+  it('resolves native AVPlayer showFirstFrameOnPrepare for DASH, MP4, Live, Local fd:// and manual-start resume (#779)', () => {
+    // Pure audio stream never requests video first frame
+    assert.equal(resolveShowFirstFrameOnPrepare({
+      pureAudioStream: true, isLiveStream: false, pendingSeekMs: 0, autoPlayNextPrepare: false, playerShowCover: false
+    }), false);
+    // Live stream always enables first frame on prepare
+    assert.equal(resolveShowFirstFrameOnPrepare({
+      pureAudioStream: false, isLiveStream: true, pendingSeekMs: 0, autoPlayNextPrepare: false, playerShowCover: false
+    }), true);
+    // Fresh VOD / local file from start (<=1500ms) always enables first frame on prepare
+    assert.equal(resolveShowFirstFrameOnPrepare({
+      pureAudioStream: false, isLiveStream: false, pendingSeekMs: 0, autoPlayNextPrepare: false, playerShowCover: true
+    }), true);
+    assert.equal(resolveShowFirstFrameOnPrepare({
+      pureAudioStream: false, isLiveStream: false, pendingSeekMs: 1500, autoPlayNextPrepare: true, playerShowCover: true
+    }), true);
+    // Auto-play with resume seek (>1500ms) keeps false so 00:00 frame does not flash before seeking
+    assert.equal(resolveShowFirstFrameOnPrepare({
+      pureAudioStream: false, isLiveStream: false, pendingSeekMs: 42000, autoPlayNextPrepare: true, playerShowCover: false
+    }), false);
+    // Manual-start with resume seek & cover enabled keeps false (cover hides until seek/play)
+    assert.equal(resolveShowFirstFrameOnPrepare({
+      pureAudioStream: false, isLiveStream: false, pendingSeekMs: 42000, autoPlayNextPrepare: false, playerShowCover: true
+    }), false);
+    // Manual-start with resume seek & cover disabled enables first frame so stage never sits black
+    assert.equal(resolveShowFirstFrameOnPrepare({
+      pureAudioStream: false, isLiveStream: false, pendingSeekMs: 42000, autoPlayNextPrepare: false, playerShowCover: false
+    }), true);
+  });
+
+  it('produces clear localized UI labels & persists playerShowCover in narrow playback domain with full wiring and zero Emoji (#779)', () => {
+    assert.equal(formatPlayerShowCoverStatusLabel(true), '显示（默认）');
+    assert.equal(formatPlayerShowCoverStatusLabel(false), '首帧直显');
+    assert.equal(formatPlayerShowCoverSubtitle(false).includes('视频画面第一帧'), true);
+    assert.equal(formatPlayerShowCoverSubtitle(true).includes('第一帧'), true);
+    assert.equal(formatAutoPlayOnEnterSubtitle(true).includes('停留在封面'), true);
+    assert.equal(formatAutoPlayOnEnterSubtitle(false).includes('停留在视频首帧'), true);
+    assert.equal(formatPlayerShowCoverToast(false, true).includes('视频首帧'), true);
+    assert.equal(formatPlayerShowCoverToast(true, false).includes('封面显示'), true);
+    assert.equal(formatStoryMoreShowCoverSubtitle(false).includes('第一帧'), true);
+
+    assert.equal(classifyPrefsFieldDomain('playerShowCover'), 'playback');
+    const baseCfg = { playerShowCover: true } as unknown as Record<string, unknown>;
+    const nextCfg = { playerShowCover: false } as unknown as Record<string, unknown>;
+    const domainDiff = computeChangedPrefsDomains(baseCfg as never, nextCfg as never);
+    assert.equal(domainDiff.playback, true);
+    assert.equal(domainDiff.appearance, false);
+    assert.equal(domainDiff.danmaku, false);
+    assert.equal(domainDiff.filter, false);
+    assert.equal(domainDiff.general, false);
+
+    const filesToCheck: Array<[string, string]> = [
+      ['PlayerCoverDisplayPolicy.ets', 'entry/src/main/ets/feature/player/PlayerCoverDisplayPolicy.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['PrefsTelemetryRules.ets', 'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['PlayerMoreOptionsSheet.ets', 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'],
+      ['StoryMoreSheet.ets', 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'],
+      ['AvPlayerController.ets', 'entry/src/main/ets/core/player/AvPlayerController.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets']
+    ];
+    const srcMap = new Map<string, string>();
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, rel] of filesToCheck) {
+      const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      srcMap.set(name, content);
+      assert.equal(emojiRe.test(content), false, name + ' must contain zero literal Emoji');
+    }
+
+    assert.equal(srcMap.get('StorageKeys.ets')!.includes("PLAYER_SHOW_COVER: string = 'playerShowCover'"), true);
+    assert.equal(srcMap.get('PrefsStore.ets')!.includes('playerShowCover: PLAYER_SHOW_COVER_DEFAULT'), true);
+    assert.equal(srcMap.get('PrefsStore.ets')!.includes("mergeBool('playerShowCover', def.playerShowCover)"), true);
+    assert.equal(srcMap.get('PrefsStore.ets')!.includes('static setPlayerShowCover(enabled: boolean): void'), true);
+    assert.equal(srcMap.get('PrefsStore.ets')!.includes('StorageKeys.PLAYER_SHOW_COVER'), true);
+    assert.equal(srcMap.get('PrefsDomains.ets')!.includes("'playerShowCover'"), true);
+    assert.equal(srcMap.get('PrefsBackupHelper.ets')!.includes("'playerShowCover'"), true);
+    assert.equal(srcMap.get('PrefsTelemetryRules.ets')!.includes("'playerShowCover'"), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes(".id('settings_player_show_cover_toggle')"), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes('c.playerShowCover = v;'), true);
+    assert.equal(srcMap.get('SettingsRegistry.ets')!.includes("id: 'sr_player_show_cover'"), true);
+    assert.equal(srcMap.get('SettingsRegistry.ets')!.includes("anchorId: 'player_show_cover'"), true);
+    assert.equal(srcMap.get('PlayerMoreOptionsSheet.ets')!.includes('player_more_show_cover_toggle'), true);
+    assert.equal(srcMap.get('PlayerMoreOptionsSheet.ets')!.includes('live_more_show_cover_toggle'), true);
+    assert.equal(srcMap.get('PlayerMoreOptionsSheet.ets')!.includes('PrefsStore.setPlayerShowCover(nextOn)'), true);
+    assert.equal(srcMap.get('StoryMoreSheet.ets')!.includes(".id('story_more_show_cover_toggle')"), true);
+    assert.equal((srcMap.get('StoryMoreSheet.ets')!.match(/story_more_show_cover_toggle/g) ?? []).length, 1);
+    assert.equal((srcMap.get('AvPlayerController.ets')!.match(/resolveShowFirstFrameOnPrepare\(/g) ?? []).length, 3);
+    assert.equal(srcMap.get('AvPlayerController.ets')!.includes('setPlaybackStrategy({ showFirstFrameOnPrepare: true })'), true);
+    assert.equal(srcMap.get('PlayerPage.ets')!.includes('this.shouldRenderStageCoverNow()'), true);
+    assert.equal(srcMap.get('PlayerPage.ets')!.includes('shouldAllowPlayerCoverHeroTransition('), true);
+    assert.equal(srcMap.get('PlayerPage.ets')!.includes('shouldAllowPlayerInPlaceCoverAnim('), true);
+    assert.equal(srcMap.get('StoryPage.ets')!.includes('shouldRenderStorySlideCover('), true);
+    assert.equal(srcMap.get('LivePlayerPage.ets')!.includes('shouldRenderLiveStageCover('), true);
+  });
+});
+
+
+describe('Suite 416: Home Zone Directory Bottom Reserve, Non-Overlapping Sub-Bar & Two-Level Lazy Mount (#785)', () => {
+  it('computes non-oscillating right chevron slot, native fadingEdge length & edge visibility across overflow states', () => {
+    const fits = resolveSegmentScrollEdgeState(208, 200, 4, 0);
+    assert.equal(fits.hasOverflow, false);
+    assert.equal(fits.rightReserveVp, 0);
+    assert.equal(fits.canScrollLeft, false);
+    assert.equal(fits.canScrollRight, false);
+    assert.equal(fits.fadingEdgeVp, 0);
+
+    const start = resolveSegmentScrollEdgeState(346, 1800, 4, 0);
+    assert.equal(start.hasOverflow, true);
+    assert.equal(start.rightReserveVp, SEG_RIGHT_CHEVRON_SLOT_VP);
+    assert.equal(start.innerViewW, 346 - 4 - SEG_RIGHT_CHEVRON_SLOT_VP);
+    assert.equal(start.maxScroll, 1800 - start.innerViewW);
+    assert.equal(start.canScrollLeft, false);
+    assert.equal(start.canScrollRight, true);
+    assert.equal(start.fadingEdgeVp, SEG_FADING_EDGE_LEN_VP);
+
+    const mid = resolveSegmentScrollEdgeState(346, 1800, 4, 420);
+    assert.equal(mid.hasOverflow, true);
+    assert.equal(mid.rightReserveVp, SEG_RIGHT_CHEVRON_SLOT_VP);
+    assert.equal(mid.canScrollLeft, true);
+    assert.equal(mid.canScrollRight, true);
+    assert.equal(mid.fadingEdgeVp, SEG_FADING_EDGE_LEN_VP);
+
+    const end = resolveSegmentScrollEdgeState(346, 1800, 4, start.maxScroll);
+    assert.equal(end.hasOverflow, true);
+    assert.equal(end.rightReserveVp, SEG_RIGHT_CHEVRON_SLOT_VP);
+    assert.equal(end.canScrollLeft, true);
+    assert.equal(end.canScrollRight, false);
+    assert.equal(end.fadingEdgeVp, SEG_FADING_EDGE_LEN_VP);
+
+    const tiny = resolveSegmentScrollEdgeState(90, 240, 4, 0);
+    assert.equal(tiny.hasOverflow, true);
+    assert.equal(tiny.rightReserveVp, 0);
+    assert.equal(tiny.canScrollRight, true);
+    assert.ok(tiny.fadingEdgeVp >= 8 && tiny.fadingEdgeVp <= SEG_FADING_EDGE_LEN_VP);
+
+    const bad = resolveSegmentScrollEdgeState(0, 300, 4, Number.NaN);
+    assert.equal(bad.hasOverflow, false);
+    assert.equal(bad.rightReserveVp, 0);
+  });
+
+  it('reveals faded right-edge labels accurately when rightReserve is active while preserving legacy math', () => {
+    const fullyVisible = computeSegmentScrollTarget({
+      itemX: 120,
+      itemW: 52,
+      viewportW: 346,
+      contentW: 1800,
+      trackPad: 4,
+      currentScrollX: 0,
+      rightReserve: SEG_RIGHT_CHEVRON_SLOT_VP
+    });
+    assert.equal(fullyVisible, null);
+
+    const fadedRight = computeSegmentScrollTarget({
+      itemX: 256,
+      itemW: 60,
+      viewportW: 346,
+      contentW: 1800,
+      trackPad: 4,
+      currentScrollX: 0,
+      rightReserve: SEG_RIGHT_CHEVRON_SLOT_VP
+    });
+    assert.ok(fadedRight !== null && fadedRight > 0 && fadedRight <= 20);
+
+    const lastItem = computeSegmentScrollTarget({
+      itemX: 1736,
+      itemW: 64,
+      viewportW: 346,
+      contentW: 1800,
+      trackPad: 4,
+      currentScrollX: 0,
+      rightReserve: SEG_RIGHT_CHEVRON_SLOT_VP
+    });
+    assert.equal(lastItem, 1800 - (346 - 4 - SEG_RIGHT_CHEVRON_SLOT_VP));
+  });
+
+  it('guarantees HomeZoneDirectoryView bottom reserve strictly clears dock, raised dock, audio bar & bottom masks (#785)', () => {
+    for (const bottomInset of [0, 20, 28, 38]) {
+      for (const offset of [-24, 0, 12, 24]) {
+        for (const audioActive of [false, true]) {
+          const reserve = resolveShellTabBottomReserveVp(bottomInset, 94, 20, offset, false, audioActive, false);
+          const dockMargin = Math.max(4, bottomInset + 10 + offset);
+          const maskH = resolveShellBottomMaskHeightVp('gradient', bottomInset, dockMargin, 58, false, false, audioActive);
+          assert.ok(
+            reserve >= maskH + 12,
+            `zone bottom reserve (${reserve}) must clear gradient mask (${maskH}) at inset=${bottomInset}, offset=${offset}, audio=${audioActive}`
+          );
+        }
+      }
+    }
+    const sideRailReserve = resolveShellTabBottomReserveVp(24, 94, 20, 0, true, false, false);
+    assert.ok(sideRailReserve >= 44, 'tablet side-rail mode still reserves gesture bar + breathing room');
+  });
+
+  it('gates inactive HomeChannelPane & composite sub-panes with two-level lazy mount to prevent cold-start THREAD_BLOCK_3S', () => {
+    assert.equal(shouldMountHomeChannelPane(false, false), false);
+    assert.equal(shouldMountHomeChannelPane(true, false), true);
+    assert.equal(shouldMountHomeChannelPane(false, true), true);
+
+    let mask = markHomeSubMountedMask(0, 0);
+    assert.equal(isHomeSubIndexMounted(mask, 0, 0), true);
+    assert.equal(isHomeSubIndexMounted(mask, 1, 0), false);
+    assert.equal(isHomeSubIndexMounted(mask, 11, 0), false);
+    assert.equal(isHomeSubIndexMounted(mask, 2, 2), true);
+
+    mask = markHomeSubMountedMask(mask, 5);
+    assert.equal(isHomeSubIndexMounted(mask, 0, 5), true);
+    assert.equal(isHomeSubIndexMounted(mask, 5, 5), true);
+    assert.equal(isHomeSubIndexMounted(mask, 3, 5), false);
+    assert.equal(isHomeSubIndexMounted(mask, -1, 0), false);
+    assert.equal(markHomeSubMountedMask(Number.NaN, 2), 1 << 2);
+  });
+
+  it('enforces top-aligned Scroll, Row-backed ShellBottomSpacer, native fadingEdge, lazy mount & zero Emoji (#785)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const zoneDirSrc = read('entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets');
+    const segSrc = read('entry/src/main/ets/common/SlidingSegment.ets');
+    const segHelpSrc = read('entry/src/main/ets/common/SlidingSegmentHelpers.ets');
+    const chromeSrc = read('entry/src/main/ets/common/Chrome.ets');
+    const topBarSrc = read('entry/src/main/ets/feature/shell/ShellTopBar.ets');
+    const subRulesSrc = read('entry/src/main/ets/feature/home/HomeSubChannelRules.ets');
+    const feedSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    const tabPageSrc = read('entry/src/main/ets/feature/home/HomeTabPage.ets');
+
+    assert.equal(zoneDirSrc.includes('.align(Alignment.Top)'), true,
+      'HomeZoneDirectoryView Scroll must align to Alignment.Top to prevent tall/wide screens centering content into dock');
+    assert.equal(zoneDirSrc.includes('ShellBottomSpacer({ baseExtraVp: 20, winWidthVp: this.winWidthVp })'), true);
+
+    assert.equal(segSrc.includes('resolveSegmentScrollEdgeState('), true);
+    assert.equal(segSrc.includes('.fadingEdge('), true,
+      'scrollable SlidingSegment must use native hardware alpha fadingEdge instead of opaque tint patches');
+    assert.equal(segSrc.includes(".id('sliding_segment_scroll_right_hint')"), true);
+    assert.equal(segSrc.includes('edgeFadeSolidColor'), false,
+      'legacy hardcoded translucent tint overlay must be removed from SlidingSegment');
+
+    assert.equal(chromeSrc.includes('export struct ShellBottomSpacer'), true);
+    assert.equal(chromeSrc.includes('export struct SubPageBottomSpacer'), true);
+    assert.equal(chromeSrc.includes('Blank().height(this.resolvedHeightVp())'), false,
+      'ShellBottomSpacer & SubPageBottomSpacer must use explicit Row box instead of Blank inside custom @Component');
+
+    assert.equal(topBarSrc.includes('sizePreset: this.subBarSizePreset()'), true);
+
+    assert.equal(feedSrc.includes('shouldMountHomeChannelPane('), true,
+      'HomeChannelPane must lazy-mount inactive channels to prevent cold-start AppFreeze');
+    assert.equal(feedSrc.includes('isHomeSubIndexMounted(this.mountedSubIdxMask, idx, this.activeSubIdx)'), true,
+      'Composite HomeChannelPane must lazy-mount unvisited sub-panes inside stable Stack slots');
+    assert.equal(feedSrc.includes('pendingEnsureLoad'), true);
+    assert.equal(tabPageSrc.includes('shouldPrewarmHomeChannelPane('), true,
+      'HomeTabPage must use HomeSubChannelRules prewarm helper instead of removed ScrollPerfRules legacy helper');
+    assert.equal(tabPageSrc.includes("from '../../common/ScrollPerfRules'") &&
+      tabPageSrc.includes('shouldMountHomeChannelPane'), false,
+      'HomeTabPage must not import removed ScrollPerfRules shouldMountHomeChannelPane');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['HomeZoneDirectoryView.ets', zoneDirSrc],
+      ['SlidingSegment.ets', segSrc],
+      ['SlidingSegmentHelpers.ets', segHelpSrc],
+      ['Chrome.ets', chromeSrc],
+      ['ShellTopBar.ets', topBarSrc],
+      ['HomeSubChannelRules.ets', subRulesSrc],
+      ['HomeFeedCanvas.ets', feedSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 417: Story & Player Comment Sheet Flat-Top & Unified Component Parity (#803)
+// ============================================================================
+describe('Suite 417: Story & Player Comment Sheet Flat-Top & Unified Component Parity (#803)', () => {
+  it('unifies below-video flush sheet chrome to 0vp flat top edge across card & continuous while preserving non-video floating sheets (#803)', () => {
+    // 1. Story full-width docked判定：直板/阔折叠/小折叠全宽、大屏铺满均贴边直角；仅宽屏半开居中浮层保持圆角
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(390, false), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(390, true), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(326, false), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(440, false), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(599, false), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(600, false), false);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(710, false), false);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(840, false), false);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(600, true), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(710, true), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(840, true), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(Number.NaN, false), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(0, false), true);
+
+    // 2. 视频下方全宽贴合抽屉（Story 全宽贴边评论 & PlayerPage 竖屏 16:9 下方楼中楼）：card 与 continuous 均对齐 0vp 直角边
+    const styles: Array<string | undefined | null> = [
+      PLAYER_INFO_BOX_CARD,
+      PLAYER_INFO_BOX_CONTINUOUS,
+      undefined,
+      null,
+      'invalid'
+    ];
+    for (const st of styles) {
+      const flushChrome = resolveSubReplySheetChrome(st, true, false);
+      assert.equal(flushChrome.overrideRadius, true, `flush chrome must override radius for style=${String(st)}`);
+      assert.equal(flushChrome.topRadiusVp, PLAYER_INFO_PANEL_TOP_RADIUS_VP, `flush topRadiusVp must match 0vp for style=${String(st)}`);
+      assert.equal(flushChrome.showDragBar, false, `flush chrome must hide dragBar for style=${String(st)}`);
+      assert.equal(flushChrome.suppressSideBorder, true, `flush chrome must suppress side borders for style=${String(st)}`);
+      assert.equal(flushChrome.headerPadTop, 12, `flush chrome headerPadTop must stay 12vp for style=${String(st)}`);
+
+      const sideChrome = resolveSubReplySheetChrome(st, true, true);
+      assert.equal(sideChrome.overrideRadius, false);
+      assert.equal(sideChrome.topRadiusVp, 0);
+      assert.equal(sideChrome.showDragBar, false);
+    }
+
+    // 3. 非视频下方普通弹窗（动态/专栏/消息/宽屏半开居中浮层）保持原有 card 柔和圆角与 continuous 8vp 策略
+    const cardFloat = resolveSubReplySheetChrome(PLAYER_INFO_BOX_CARD, false, false);
+    assert.equal(cardFloat.overrideRadius, false);
+    assert.equal(cardFloat.showDragBar, true);
+    assert.equal(cardFloat.suppressSideBorder, false);
+    assert.equal(cardFloat.headerPadTop, 20);
+
+    const contFloat = resolveSubReplySheetChrome(PLAYER_INFO_BOX_CONTINUOUS, false, false);
+    assert.equal(contFloat.overrideRadius, true);
+    assert.equal(contFloat.topRadiusVp, 8);
+    assert.equal(contFloat.showDragBar, true);
+    assert.equal(contFloat.suppressSideBorder, false);
+    assert.equal(contFloat.headerPadTop, 16);
+  });
+
+  it('wires StoryPage, StoryCommentSheet & StorySubDialogView to PlayerCommentBoxLayout, flat docked chrome & dislike/metadata parity with zero Emoji (#803)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets'), 'utf8');
+    const storyPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const storySheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const storyDlgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySubDialogView.ets'), 'utf8');
+
+    // StoryPage full-width docked 0vp flat chrome wiring
+    assert.equal(storyPageSrc.includes('resolveStoryCommentSheetFullWidthDocked('), true);
+    assert.equal(storyPageSrc.includes('flushDocked: this.isStoryCommentFullWidthDocked()'), true);
+    assert.equal(storyPageSrc.includes('opts.dragBar = sheetChrome.showDragBar'), true);
+    assert.equal(storyPageSrc.includes('opts.borderWidth = { top: 0.5, left: 0, right: 0, bottom: 0 }'), true);
+
+    // StoryCommentSheet unified card/continuous main comment layout & surface bg & dislike parity
+    assert.equal(storySheetSrc.includes('resolvePlayerCommentBoxLayout('), true);
+    assert.equal(storySheetSrc.includes('resolvePlayerPanelUsesSurfaceBg('), true);
+    assert.equal(storySheetSrc.includes('resolveSubReplySheetChrome('), true);
+    assert.equal(storySheetSrc.includes('Mat.cardBg(this.hdsOn, this.pal)'), true);
+    assert.equal(storySheetSrc.includes('Mat.cardBorder(this.hdsOn, this.pal)'), true);
+    assert.equal(storySheetSrc.includes('forceGlass: !this.mainSpacing().showCardChrome && this.hdsOn'), true);
+    assert.equal(storySheetSrc.includes('story_comment_like_btn_'), true);
+    assert.equal(storySheetSrc.includes('story_comment_dislike_btn_'), true);
+    assert.equal(storySheetSrc.includes('story_comment_reply_btn_'), true);
+    assert.equal(storySheetSrc.includes('story_sub_dislike_btn_'), true);
+    assert.equal(storySheetSrc.includes('swapCommentLikeDislike'), true);
+    assert.equal(storySheetSrc.includes('showDislike: true'), true);
+    assert.equal(storySheetSrc.includes('BiliVideoApi.dislikeComment('), true);
+
+    // StorySubDialogView dislike parity
+    assert.equal(storyDlgSrc.includes('story_dlg_dislike_btn_'), true);
+    assert.equal(storyDlgSrc.includes('swapCommentLikeDislike'), true);
+    assert.equal(storyDlgSrc.includes('onToggleDislike'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerInfoBoxStylePolicy.ets', policySrc],
+      ['StoryPage.ets', storyPageSrc],
+      ['StoryCommentSheet.ets', storySheetSrc],
+      ['StorySubDialogView.ets', storyDlgSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+describe('Suite 418: PC / Freeform Window Immersion, Independent UI Scale, Fullscreen Decor/Taskbar Hide & Home/Danmaku Perf (#804)', () => {
+  const STATUS_CODES: FreeWindowStatusCodes = {
+    fullScreen: 1,
+    maximize: 2,
+    floating: 4,
+    splitScreen: 5
+  };
+
+  it('resolves freeform mode, decor visibility, right title-button reserve & zero-gap insets accurately (#804)', () => {
+    // 1. Freeform detection prioritizes API boolean and falls back to 2in1 / MAXIMIZE
+    assert.equal(resolveFreeWindowMode(true, 'tablet', STATUS_CODES.floating, STATUS_CODES.maximize), true);
+    assert.equal(resolveFreeWindowMode(false, '2in1', STATUS_CODES.maximize, STATUS_CODES.maximize), false);
+    assert.equal(resolveFreeWindowMode(null, '2in1', STATUS_CODES.floating, STATUS_CODES.maximize), true);
+    assert.equal(resolveFreeWindowMode(undefined, 'tablet', STATUS_CODES.maximize, STATUS_CODES.maximize), true);
+    assert.equal(resolveFreeWindowMode(undefined, 'tablet', STATUS_CODES.fullScreen, STATUS_CODES.maximize), false);
+
+    // 2. Decor height clamp stays inside HarmonyOS [37, 112] vp
+    assert.equal(clampFreeWindowDecorHeightVp(0), FREE_WINDOW_DECOR_HEIGHT_VP);
+    assert.equal(clampFreeWindowDecorHeightVp(NaN), FREE_WINDOW_DECOR_HEIGHT_VP);
+    assert.equal(clampFreeWindowDecorHeightVp(24), FREE_WINDOW_DECOR_HEIGHT_MIN_VP);
+    assert.equal(clampFreeWindowDecorHeightVp(200), FREE_WINDOW_DECOR_HEIGHT_MAX_VP);
+    assert.equal(clampFreeWindowDecorHeightVp(52.8), 52);
+
+    // 3. Decor visibility hides in freeform immersive mode & always during fullscreen/Story, never on phone/tablet
+    assert.equal(shouldHideFreeWindowDecor(false, true, false, false), false);
+    assert.equal(shouldHideFreeWindowDecor(false, true, true, true), false);
+    assert.equal(shouldHideFreeWindowDecor(true, true, false, false), true);
+    assert.equal(shouldHideFreeWindowDecor(true, false, false, false), false);
+    assert.equal(shouldHideFreeWindowDecor(true, false, true, false), true);
+    assert.equal(shouldHideFreeWindowDecor(true, false, false, true), true);
+
+    // 4. Title-button right reserve: 0 outside freeform / visible decor / fullscreen; exact rect math + fallback when hidden
+    assert.equal(resolveTitleButtonRightReserveVp(false, true, false, false, 12, 116), 0);
+    assert.equal(resolveTitleButtonRightReserveVp(true, false, false, false, 12, 116), 0);
+    assert.equal(resolveTitleButtonRightReserveVp(true, true, true, false, 12, 116), 0);
+    assert.equal(resolveTitleButtonRightReserveVp(true, true, false, true, 12, 116), 0);
+    assert.equal(resolveTitleButtonRightReserveVp(true, true, false, false, 0, 0), FREE_WINDOW_FALLBACK_TITLE_BTN_RESERVE_VP);
+    assert.equal(resolveTitleButtonRightReserveVp(true, true, false, false, 12, 116), 136);
+    assert.equal(resolveTitleButtonRightReserveVp(true, true, false, false, 4, 20), 48);
+    assert.equal(resolveTitleButtonRightReserveVp(true, true, false, false, 100, 200), 220);
+
+    // 5. Insets normalization: zero-gap in freeform PC mode vs preserved fallback on phone/tablet
+    assert.deepEqual(
+      resolveFreeWindowInsetsVp(true, false, 0, 0, 0, 40, 36, 20),
+      { topVp: 0, botVp: 0, sysBarVp: 0 }
+    );
+    assert.deepEqual(
+      resolveFreeWindowInsetsVp(false, false, 0, 0, 0, 40, 36, 20),
+      { topVp: 40, botVp: 20, sysBarVp: 36 }
+    );
+    assert.deepEqual(
+      resolveFreeWindowInsetsVp(false, false, 38, 38, 22, 40, 36, 20),
+      { topVp: 38, botVp: 22, sysBarVp: 38 }
+    );
+  });
+
+  it('tracks PC fullscreen transitions (floating/maximize/split/external exit) without breaking non-freeform (#804)', () => {
+    const tracker = new FreeWindowFullscreenTracker();
+
+    // Non-freeform mode is strictly a no-op
+    assert.equal(tracker.planEnter(false, STATUS_CODES.fullScreen, STATUS_CODES), 'none');
+    assert.equal(tracker.planExit(false, STATUS_CODES.fullScreen, STATUS_CODES), 'none');
+
+    // Floating PC window -> ENTER_IMMERSIVE -> recover()
+    assert.equal(tracker.planEnter(true, STATUS_CODES.floating, STATUS_CODES), 'maximize_immersive');
+    assert.equal(tracker.getSavedPreStatus(), 'floating');
+    assert.equal(tracker.hasPendingRestore(), true);
+    assert.equal(tracker.planExit(true, STATUS_CODES.fullScreen, STATUS_CODES), 'recover');
+    assert.equal(tracker.hasPendingRestore(), false);
+
+    // Maximized PC window -> ENTER_IMMERSIVE -> EXIT_IMMERSIVE
+    assert.equal(tracker.planEnter(true, STATUS_CODES.maximize, STATUS_CODES), 'maximize_immersive');
+    assert.equal(tracker.getSavedPreStatus(), 'maximize');
+    assert.equal(tracker.planExit(true, STATUS_CODES.fullScreen, STATUS_CODES), 'exit_immersive');
+    assert.equal(tracker.hasPendingRestore(), false);
+
+    // Split PC window -> ENTER_IMMERSIVE -> EXIT_IMMERSIVE
+    assert.equal(tracker.planEnter(true, STATUS_CODES.splitScreen, STATUS_CODES), 'maximize_immersive');
+    assert.equal(tracker.planExit(true, STATUS_CODES.fullScreen, STATUS_CODES), 'exit_immersive');
+
+    // Already system FULL_SCREEN -> keep untouched on exit
+    assert.equal(tracker.planEnter(true, STATUS_CODES.fullScreen, STATUS_CODES), 'none');
+    assert.equal(tracker.getSavedPreStatus(), 'fullscreen');
+    assert.equal(tracker.planExit(true, STATUS_CODES.fullScreen, STATUS_CODES), 'none');
+
+    // External exit (ESC / top hover bar) consumes pending restore & requests player UI sync
+    assert.equal(tracker.planEnter(true, STATUS_CODES.floating, STATUS_CODES), 'maximize_immersive');
+    assert.equal(tracker.onExternalStatusChange(STATUS_CODES.floating, true, true, STATUS_CODES), true);
+    assert.equal(tracker.hasPendingRestore(), false);
+    assert.equal(tracker.planExit(true, STATUS_CODES.floating, STATUS_CODES), 'none');
+  });
+
+  it('isolates PC independent UI scale and accelerates PC home feed & 120Hz danmaku rendering (#804)', () => {
+    // 1. Independent PC UI scale isolated from tablet/phone mode
+    assert.equal(PC_UI_SCALE_FOLLOW_GLOBAL, 0);
+    assert.equal(PC_IMMERSIVE_TITLE_BAR_DEFAULT, true);
+    assert.equal(resolveEffectiveTargetUiScale(1.0, 1.4, true), 1.4);
+    assert.equal(resolveEffectiveTargetUiScale(1.0, 1.4, false), 1.0);
+    assert.equal(resolveEffectiveTargetUiScale(1.15, 0, true), 1.15);
+    assert.equal(resolveEffectiveTargetUiScale(0, 0, true), 0);
+
+    // 2. Bounded home feed overscan & lightweight card shadow in PC mode (phone/tablet unchanged)
+    const pcOverscan = resolveHomeFeedOverscanVp(1250, 5, true);
+    assert.ok(pcOverscan.topVp <= 480 && pcOverscan.topVp >= 300);
+    assert.ok(pcOverscan.bottomVp <= 620 && pcOverscan.bottomVp >= 420);
+    const phoneOverscan = resolveHomeFeedOverscanVp(840, 2, false);
+    assert.equal(phoneOverscan.topVp, Math.round(840 * 0.65));
+    assert.equal(phoneOverscan.bottomVp, Math.round(840 * 0.85));
+    assert.equal(shouldUseLightweightFeedCardShadow(true), true);
+    assert.equal(shouldUseLightweightFeedCardShadow(false), false);
+
+    // 3. 120Hz PC danmaku DisplaySync cadence + dirty-band partial clear + targetTimestamp pacing
+    assert.deepEqual(resolveDanmakuDisplaySyncFrameRate(120, true), { expected: 120, min: 60, max: 120 });
+    assert.deepEqual(resolveDanmakuDisplaySyncFrameRate(90, true), { expected: 90, min: 60, max: 90 });
+    assert.deepEqual(resolveDanmakuDisplaySyncFrameRate(120, false), { expected: 60, min: 60, max: 120 });
+
+    const partialBand = resolveDanmakuDirtyBand(1200, 10, 320, 12, 300);
+    assert.equal(partialBand.fullClear, false);
+    assert.equal(partialBand.y, 0);
+    assert.equal(partialBand.h, 338);
+    const fullBand = resolveDanmakuDirtyBand(1000, 10, 920, 10, 920);
+    assert.equal(fullBand.fullClear, true);
+    assert.equal(fullBand.h, 1000);
+
+    assert.equal(resolveDanmakuFrameTimestampNs(1000, 1016, 990), 1016);
+    assert.equal(resolveDanmakuFrameTimestampNs(1050, 980, 990), 1050);
+    assert.equal(resolveDanmakuFrameTimestampNs(1050, undefined, 990), 1050);
+  });
+
+  it('closes full PrefsStore/Domains/Backup/Reset/Telemetry/Settings/SafeArea/TopBar/Perf wiring with zero Emoji (#804)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.pcUiScale, 0);
+    assert.equal(def.pcImmersiveTitleBar, true);
+
+    const mod = defaultAppSettings();
+    mod.pcUiScale = 1.4;
+    mod.pcImmersiveTitleBar = false;
+    const domDiff = computeChangedPrefsDomains(def, mod);
+    assert.equal(domDiff.appearance, true);
+    assert.equal(domDiff.playback, false);
+    assert.equal(domDiff.danmaku, false);
+    assert.equal(domDiff.filter, false);
+    assert.equal(domDiff.general, false);
+
+    const safeDef = extractSafePrefsMap(def, def);
+    const safeMod = extractSafePrefsMap(mod, def);
+    assert.deepEqual(computeDiffSafePrefKeys(safeMod, safeDef).sort(), ['pcImmersiveTitleBar', 'pcUiScale']);
+    assert.deepEqual(collectNewlyTouchedPrefKeys(def, mod, [], def).sort(), ['pcImmersiveTitleBar', 'pcUiScale']);
+
+    const reset = buildResetAppSettings(mod, def, defaultPrefsResetOptions());
+    assert.equal(reset.pcUiScale, 0);
+    assert.equal(reset.pcImmersiveTitleBar, true);
+
+    const readText = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const safeAreaSrc = readText('entry/src/main/ets/common/SafeArea.ets');
+    assert.ok(safeAreaSrc.includes("on('freeWindowModeChange'"));
+    assert.ok(safeAreaSrc.includes("off('freeWindowModeChange'"));
+    assert.ok(safeAreaSrc.includes("on('windowTitleButtonRectChange'"));
+    assert.ok(safeAreaSrc.includes("off('windowTitleButtonRectChange'"));
+    assert.ok(safeAreaSrc.includes('setWindowDecorVisible'));
+    assert.ok(safeAreaSrc.includes('setWindowDecorHeight'));
+    assert.ok(safeAreaSrc.includes('setWindowTitleMoveEnabled'));
+    assert.ok(safeAreaSrc.includes('setDecorButtonStyle'));
+    assert.ok(safeAreaSrc.includes('window.MaximizePresentation.ENTER_IMMERSIVE'));
+    assert.ok(safeAreaSrc.includes('window.MaximizePresentation.EXIT_IMMERSIVE'));
+    assert.ok(safeAreaSrc.includes('win.recover()'));
+
+    const entryAbilitySrc = readText('entry/src/main/ets/entryability/EntryAbility.ets');
+    assert.ok(entryAbilitySrc.includes('PrefsStore.setPcImmersiveTitleBarHook'));
+    assert.ok(entryAbilitySrc.includes('SafeArea.syncFreeWindowChromeAfterLoad'));
+    assert.equal((entryAbilitySrc.match(/PrefsStore\.setPcImmersiveTitleBarHook\(null\)/g) ?? []).length, 1);
+
+    const displayScaleSrc = readText('entry/src/main/ets/common/DisplayScale.ets');
+    assert.ok(displayScaleSrc.includes('export const UI_SCALE_MAX: number = 1.60;'));
+    assert.ok(displayScaleSrc.includes('applyPcUiScale'));
+    assert.ok(displayScaleSrc.includes('onFreeWindowModeChanged'));
+    assert.equal(displayScaleSrc.includes("from './DiagLog'"), false, 'DisplayScale must stay cycle-free from DiagLog/PrefsStore TDZ');
+    assert.equal(displayScaleSrc.includes('PrefsStore'), false, 'DisplayScale must stay cycle-free from PrefsStore');
+    assert.equal(displayScaleSrc.includes('SafeArea'), false, 'DisplayScale must stay cycle-free from SafeArea');
+
+    const appearanceSrc = readText('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+    assert.ok(appearanceSrc.includes("id('settings_appearance_pc_ui_scale_row')"));
+    assert.ok(appearanceSrc.includes("id('settings_appearance_pc_immersive_title_toggle')"));
+    assert.ok(appearanceSrc.includes("id('pc_ui_scale_sheet_reset_btn')"));
+
+    const morphSrc = readText('entry/src/main/ets/feature/home/MorphVideoCard.ets');
+    assert.ok(morphSrc.includes('.sourceSize(this.coverSourceSize())'));
+    assert.ok(morphSrc.includes('shouldUseLightweightFeedCardShadow'));
+
+    const feedSrc = readText('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    assert.ok(feedSrc.includes('resolveHomeFeedOverscanVp'));
+
+    const dmSrc = readText('entry/src/main/ets/core/danmaku/DanmakuOverlay.ets');
+    assert.ok(dmSrc.includes('resolveDanmakuDirtyBand'));
+    assert.ok(dmSrc.includes('resolveDanmakuFrameTimestampNs'));
+    assert.ok(dmSrc.includes('StorageKeys.FREE_WINDOW_MODE'));
+
+    const topBarFiles = [
+      'entry/src/main/ets/feature/shell/ShellTopBar.ets',
+      'entry/src/main/ets/common/Chrome.ets',
+      'entry/src/main/ets/feature/settings/SettingsWidgets.ets',
+      'entry/src/main/ets/feature/search/SearchPage.ets',
+      'entry/src/main/ets/feature/player/PlayerPanelHeader.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets',
+      'entry/src/main/ets/feature/mine/HistoryPage.ets',
+      'entry/src/main/ets/feature/mine/FavoritesPage.ets',
+      'entry/src/main/ets/feature/mine/FavDetailPage.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/feature/mine/PersonalHubPage.ets',
+      'entry/src/main/ets/feature/mine/WatchLaterPage.ets',
+      'entry/src/main/ets/feature/settings/XiaoXingAssistantPage.ets'
+    ];
+    for (const rel of topBarFiles) {
+      assert.ok(readText(rel).includes('TITLE_BTN_RIGHT_RESERVE_VP'), `${rel} must reserve PC title button space`);
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const touchedFiles = [
+      'entry/src/main/ets/common/FreeWindowPolicy.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/common/DisplayScale.ets',
+      'entry/src/main/ets/common/SafeArea.ets',
+      'entry/src/main/ets/entryability/EntryAbility.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuRenderCacheRules.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/home/MorphVideoCard.ets',
+      ...topBarFiles
+    ];
+    for (const rel of touchedFiles) {
+      assert.equal(emojiRe.test(readText(rel)), false, `${rel} must not contain literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 419: Cross-Issue Synthesis & Sibling Reconciliation (#779 / #785 / #803 / #804)
+// ============================================================================
+describe('Suite 419: Cross-Issue Synthesis & Sibling Reconciliation (#779 / #785 / #803 / #804)', () => {
+  it('reconciles #779 cover display toggle with #803 flat full-width Story comment sheet across Player & Story siblings', () => {
+    assert.equal(PLAYER_SHOW_COVER_DEFAULT, true);
+    assert.equal(shouldRenderPlayerStageCover({
+      playerShowCover: true, firstFrameReady: false, heroPopFrozen: false, audioOnlyMode: false, hasCoverSrc: true
+    }), true);
+    assert.equal(shouldRenderPlayerStageCover({
+      playerShowCover: false, firstFrameReady: false, heroPopFrozen: false, audioOnlyMode: false, hasCoverSrc: true
+    }), false);
+    assert.equal(shouldRenderStorySlideCover({
+      playerShowCover: false, frameVisible: true, heroPopFrozen: false, isCurrentSlide: true,
+      hasPlayError: true, maskedByCardHeroFlyer: false, hasCoverSrc: true
+    }), false);
+    assert.equal(shouldRenderLiveStageCover({
+      playerShowCover: false, firstFrameReady: false, audioOnlyMode: false, hasRoomCover: true
+    }), false);
+    assert.equal(resolveShowFirstFrameOnPrepare({
+      pureAudioStream: false, isLiveStream: false, pendingSeekMs: 42000, autoPlayNextPrepare: false, playerShowCover: false
+    }), true);
+
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(390, false), true);
+    assert.equal(resolveStoryCommentSheetFullWidthDocked(840, false), false);
+    const flush = resolveSubReplySheetChrome('card', true, false);
+    assert.equal(flush.overrideRadius, true);
+    assert.equal(flush.topRadiusVp, PLAYER_INFO_PANEL_TOP_RADIUS_VP);
+    assert.equal(flush.topRadiusVp, 0);
+    assert.equal(flush.showDragBar, false);
+    assert.equal(flush.suppressSideBorder, true);
+
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    assert.equal(playerSrc.includes('this.shouldRenderStageCoverNow()'), true);
+    assert.equal(playerSrc.includes('shouldAllowPlayerCoverHeroTransition('), true);
+    assert.equal(storySrc.includes('shouldRenderStorySlideCover('), true);
+    assert.equal(storySrc.includes('flushDocked: this.isStoryCommentFullWidthDocked()'), true);
+    assert.equal(sheetSrc.includes('resolvePlayerCommentBoxLayout('), true);
+    assert.equal(sheetSrc.includes('resolvePlayerPanelUsesSurfaceBg('), true);
+  });
+
+  it('keeps #785 two-level Home lazy mount coherent with #804 free-window overscan, title reserve & lightweight card shadow', () => {
+    assert.equal(shouldMountHomeChannelPane(true, false), true);
+    assert.equal(shouldMountHomeChannelPane(false, false), false);
+    assert.equal(shouldMountHomeChannelPane(false, true), true);
+    assert.equal(shouldPrewarmHomeChannelPane(false, 1, 0), false);
+    assert.equal(shouldPrewarmHomeChannelPane(true, 1, 0), true);
+    assert.equal(shouldPrewarmHomeChannelPane(true, 0, 0), false);
+    assert.equal(shouldPrewarmHomeChannelPane(true, 2, 0), false);
+    const mask = markHomeSubMountedMask(markHomeSubMountedMask(0, 0), 4);
+    assert.equal(isHomeSubIndexMounted(mask, 0, 4), true);
+    assert.equal(isHomeSubIndexMounted(mask, 4, 4), true);
+    assert.equal(isHomeSubIndexMounted(mask, 2, 4), false);
+
+    const pcOverscan = resolveHomeFeedOverscanVp(1250, 5, true);
+    assert.ok(pcOverscan.topVp >= 300 && pcOverscan.topVp <= 480);
+    assert.ok(pcOverscan.bottomVp >= 420 && pcOverscan.bottomVp <= 620);
+    assert.equal(resolveTitleButtonRightReserveVp(false, true, false, false, 12, 116), 0);
+    assert.equal(resolveTitleButtonRightReserveVp(true, true, false, false, 12, 116), 136);
+    assert.equal(shouldUseLightweightFeedCardShadow(true), true);
+    assert.equal(shouldUseLightweightFeedCardShadow(false), false);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const feedSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    const topBarSrc = read('entry/src/main/ets/feature/shell/ShellTopBar.ets');
+    const morphSrc = read('entry/src/main/ets/feature/home/MorphVideoCard.ets');
+    assert.equal(feedSrc.includes('resolveHomeFeedOverscanVp('), true);
+    assert.equal(feedSrc.includes('resolveHomeWindowOverscanVp('), true);
+    assert.equal(feedSrc.includes('shouldMountHomeChannelPane('), true);
+    assert.equal(feedSrc.includes('isHomeSubIndexMounted(this.mountedSubIdxMask, idx, this.activeSubIdx)'), true);
+    assert.equal(feedSrc.includes('pendingEnsureLoad'), true);
+    assert.equal(topBarSrc.includes('@StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp'), true);
+    assert.equal(topBarSrc.includes('sizePreset: this.subBarSizePreset()'), true);
+    assert.equal(morphSrc.includes('.sourceSize(this.coverSourceSize())'), true);
+    assert.equal(morphSrc.includes('shouldUseLightweightFeedCardShadow(this.freeWindowMode)'), true);
+  });
+
+  it('unifies #784 Danmaku anti-blank / dirty-band freeze semantics with #804 120Hz free-window pacing and SafeArea zero-gap insets', () => {
+    assert.deepEqual(resolveDanmakuDisplaySyncFrameRate(120, true), { expected: 120, min: 60, max: 120 });
+    assert.deepEqual(resolveDanmakuDisplaySyncFrameRate(120, false), { expected: 60, min: 60, max: 120 });
+    const partial = resolveDanmakuDirtyBand(1200, 10, 320, 12, 300);
+    assert.equal(partial.fullClear, false);
+    assert.equal(partial.y, 0);
+    assert.equal(partial.h, 338);
+    const full = resolveDanmakuDirtyBand(1000, 10, 920, 10, 920);
+    assert.equal(full.fullClear, true);
+    assert.equal(full.h, 1000);
+    assert.equal(resolveDanmakuFrameTimestampNs(1000, 1016, 990), 1016);
+    assert.equal(resolveDanmakuFrameTimestampNs(1050, 980, 990), 1050);
+
+    assert.deepEqual(
+      resolveFreeWindowInsetsVp(true, false, 0, 0, 0, 40, 36, 20),
+      { topVp: 0, botVp: 0, sysBarVp: 0 }
+    );
+    assert.deepEqual(
+      resolveFreeWindowInsetsVp(false, false, 0, 0, 0, 40, 36, 20),
+      { topVp: 40, botVp: 20, sysBarVp: 36 }
+    );
+    assert.equal(resolveFreeWindowMode(true, 'tablet', 4, 2), true);
+    assert.equal(resolveFreeWindowMode(undefined, 'tablet', 1, 2), false);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const dmSrc = read('entry/src/main/ets/core/danmaku/DanmakuOverlay.ets');
+    const safeAreaSrc = read('entry/src/main/ets/common/SafeArea.ets');
+    assert.equal(dmSrc.includes('repaintFrozenDanmakuDuringTransition'), true);
+    assert.equal(dmSrc.includes('resolveDanmakuDirtyBand('), true);
+    assert.equal(dmSrc.includes('resolveDanmakuFrameTimestampNs('), true);
+    assert.equal(dmSrc.includes('private onFreeWindowModeChange(): void'), true);
+    assert.equal(dmSrc.includes('StorageKeys.FREE_WINDOW_MODE'), true);
+    assert.equal(safeAreaSrc.includes('resolveSafeTopInsets({'), true);
+    assert.equal(safeAreaSrc.includes('resolveFreeWindowInsetsVp('), true);
+    assert.equal(safeAreaSrc.includes('applyFreeWindowFullscreenTransition('), true);
+    assert.equal(safeAreaSrc.includes("off('windowTitleButtonRectChange'"), true);
+  });
+
+  it('verifies all combined #779/#785/#803/#804 touched files contain zero literal Emoji', () => {
+    const files: string[] = [
+      'entry/src/main/ets/feature/player/PlayerCoverDisplayPolicy.ets',
+      'entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/feature/story/StoryCommentSheet.ets',
+      'entry/src/main/ets/feature/story/StorySubDialogView.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/home/MorphVideoCard.ets',
+      'entry/src/main/ets/feature/home/HomeSubChannelRules.ets',
+      'entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets',
+      'entry/src/main/ets/common/SlidingSegment.ets',
+      'entry/src/main/ets/common/SlidingSegmentHelpers.ets',
+      'entry/src/main/ets/common/SafeArea.ets',
+      'entry/src/main/ets/common/FreeWindowPolicy.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuRenderCacheRules.ets',
+      'entry/src/main/ets/feature/shell/ShellTopBar.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      assert.equal(emojiRe.test(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')), false, rel + ' must contain zero literal Emoji');
     }
   });
 });

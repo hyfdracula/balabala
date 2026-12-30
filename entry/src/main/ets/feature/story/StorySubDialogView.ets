@@ -87,6 +87,7 @@ export struct StorySubDialogView {
   onUnfoldAi: (key: string) => void = () => {};
   onBlockAiUser: (c: CommentItem, forceAsk: boolean) => void = () => {};
   onToggleLike: (c: CommentItem, idx: number) => void = () => {};
+  onToggleDislike: (c: CommentItem, idx: number) => void = () => {};
   onSelectReplyTarget: (c: CommentItem) => void = () => {};
   onConfirmDelete: (c: CommentItem) => void = () => {};
   onLoadMore: () => void = () => {};
@@ -428,9 +429,29 @@ export struct StorySubDialogView {
                     }
 
                     Row({ space: 4 }) {
+                      if (PrefsStore.settings().swapCommentLikeDislike) {
+                        Row() {
+                          SymbolGlyph(dc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                            .fontSize(15.5)
+                            .fontColor([dc.isDisliked === true ? this.pal.accent : this.dim2Color()])
+                        }
+                        .id('story_dlg_dislike_btn_' + dc.rpid)
+                        .accessibilityText(dc.isDisliked === true ? '取消点踩' : '点踩对话')
+                        .constraintSize({ minWidth: 40, minHeight: this.dialogSpacing().actionMinHeight })
+                        .padding({ top: this.dialogSpacing().actionPadV, bottom: this.dialogSpacing().actionPadV, left: 9, right: 9 })
+                        .margin({ left: -8 })
+                        .borderRadius(Tokens.rSm)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                        .onClick(() => {
+                          this.onToggleDislike(dc, dIdx);
+                        })
+                      }
+
                       Row({ space: 4 }) {
                         SymbolGlyph(dc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                          .fontSize(15)
+                          .fontSize(15.5)
                           .fontColor([dc.isLiked ? this.pal.accent : this.dim2Color()])
                         Text(dc.likeCount > 0 ? Format.count(dc.likeCount) : '赞')
                           .fontSize(12)
@@ -441,7 +462,7 @@ export struct StorySubDialogView {
                       .accessibilityText(dc.isLiked ? '取消点赞' : '点赞对话')
                       .constraintSize({ minWidth: 50, minHeight: this.dialogSpacing().actionMinHeight })
                       .padding({ top: this.dialogSpacing().actionPadV, bottom: this.dialogSpacing().actionPadV, left: 8, right: 12 })
-                      .margin({ left: -8 })
+                      .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
                       .borderRadius(Tokens.rSm)
                       .alignItems(VerticalAlign.Center)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -449,9 +470,28 @@ export struct StorySubDialogView {
                         this.onToggleLike(dc, dIdx);
                       })
 
+                      if (!PrefsStore.settings().swapCommentLikeDislike) {
+                        Row() {
+                          SymbolGlyph(dc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                            .fontSize(15.5)
+                            .fontColor([dc.isDisliked === true ? this.pal.accent : this.dim2Color()])
+                        }
+                        .id('story_dlg_dislike_btn_' + dc.rpid)
+                        .accessibilityText(dc.isDisliked === true ? '取消点踩' : '点踩对话')
+                        .constraintSize({ minWidth: 40, minHeight: this.dialogSpacing().actionMinHeight })
+                        .padding({ top: this.dialogSpacing().actionPadV, bottom: this.dialogSpacing().actionPadV, left: 9, right: 9 })
+                        .borderRadius(Tokens.rSm)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                        .onClick(() => {
+                          this.onToggleDislike(dc, dIdx);
+                        })
+                      }
+
                       Row({ space: 4 }) {
                         SymbolGlyph($r('sys.symbol.message'))
-                          .fontSize(13.5)
+                          .fontSize(14)
                           .fontColor([this.dim2Color()])
                         Text('回复')
                           .fontSize(12)
@@ -566,7 +606,7 @@ export struct StorySubDialogView {
                 )
               }
             }
-          }, (dc: CommentItem) => 'sdlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('sdlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + buildChargedCommentStateSig(dc) + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + (this.subDialogReplies.length > 0 && this.subDialogReplies[this.subDialogReplies.length - 1].rpid === dc.rpid ? 'end' : 'ln') + '_' + this.aiCommentFilterMode + '_' + (this.isAiUnfolded('sdlg_' + dc.rpid) ? 'ua' : '') + '_' + (this.isAiFolded(dc, 'sdlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'sdlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
+          }, (dc: CommentItem) => 'sdlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('sdlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + buildChargedCommentStateSig(dc) + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + (this.subDialogReplies.length > 0 && this.subDialogReplies[this.subDialogReplies.length - 1].rpid === dc.rpid ? 'end' : 'ln') + '_' + this.aiCommentFilterMode + '_' + (this.isAiUnfolded('sdlg_' + dc.rpid) ? 'ua' : '') + '_' + (this.isAiFolded(dc, 'sdlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'sdlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
 
           ListItem() {
             Column() {

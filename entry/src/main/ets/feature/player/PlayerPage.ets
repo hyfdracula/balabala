@@ -835,6 +835,11 @@ import {
   shouldSingleTapStageStartPlayback,
   shouldSuppressControlsRevealDuringLongPress
 } from './PlayerControlsVisibilityPolicy';
+import {
+  shouldAllowPlayerCoverHeroTransition,
+  shouldAllowPlayerInPlaceCoverAnim,
+  shouldRenderPlayerStageCover
+} from './PlayerCoverDisplayPolicy';
 import { PlayerMusicSheetHost } from './PlayerMusicSheet';
 import { PlayerPlaylistFloatingBar, PlayerPlaylistSheetHost } from './PlayerPlaylistSheet';
 import { PlayerOfflineListPanel } from './PlayerOfflineListPanel';
@@ -1112,6 +1117,7 @@ export struct PlayerPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_SHOW_COVER) playerShowCover: boolean = PrefsStore.settings().playerShowCover;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -1124,6 +1130,8 @@ export struct PlayerPage {
   @StorageLink('dislikedVideosTick') dislikedVideosTick: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBgStorageChanged') appBgStorageLink: boolean = false;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
+  @StorageLink(StorageKeys.FREE_WINDOW_FS_EXTERNAL_EXIT_TICK) @Watch('onExternalFreeWindowFsExit') freeWinFsExtExitTick: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
@@ -3845,7 +3853,9 @@ export struct PlayerPage {
     }
     const seq: number = this.inPlaceSwitchSeq;
     const resolvedNew: string = newCover !== '' ? HomeRcmdCache.resolveCover(newCover) : '';
-    const canFlyCover: boolean = snap !== null &&
+    const allowCoverAnim: boolean = shouldAllowPlayerInPlaceCoverAnim(this.playerShowCover);
+    const canFlyCover: boolean = allowCoverAnim &&
+      snap !== null &&
       resolvedNew !== '' &&
       !this.isFullscreen &&
       !this.videoCollapsed &&
@@ -3933,7 +3943,7 @@ export struct PlayerPage {
       return animPlan;
     }
 
-    if (!this.audioOnlyMode && (prevSnap !== null || prevCover !== '')) {
+    if (allowCoverAnim && !this.audioOnlyMode && (prevSnap !== null || prevCover !== '')) {
       if (prevSnap !== null) { this.switchOutSnap = prevSnap; } else { this.switchOutCover = prevCover; }
       this.switchOutFit = outFit;
       this.switchOutTx = 0;
@@ -4006,7 +4016,7 @@ export struct PlayerPage {
       this.finishInPlaceSwitchAnim(seq);
     });
 
-    if (!this.audioOnlyMode && (prevSnap !== null || prevCover !== '')) {
+    if (!this.audioOnlyMode && (prevSnap !== null || (shouldAllowPlayerInPlaceCoverAnim(this.playerShowCover) && prevCover !== ''))) {
       if (prevSnap !== null) { this.switchOutSnap = prevSnap; } else { this.switchOutCover = prevCover; }
       this.switchOutFit = outFit;
       this.switchOutTx = 0;
@@ -4146,7 +4156,17 @@ export struct PlayerPage {
 
   private shouldHideVideoSurfaceForHero(): boolean {
     return this.heroPushSurfaceDeferred ||
-      (this.heroPopFrozen && (this.audioOnlyMode || this.heroPopSnap !== null || this.resolvedStageCover() !== ''));
+      (this.heroPopFrozen && (this.audioOnlyMode || this.heroPopSnap !== null || (this.playerShowCover && this.resolvedStageCover() !== '')));
+  }
+
+  private shouldRenderStageCoverNow(): boolean {
+    return shouldRenderPlayerStageCover({
+      playerShowCover: this.playerShowCover,
+      firstFrameReady: this.firstFrameReady,
+      heroPopFrozen: this.heroPopFrozen,
+      audioOnlyMode: this.audioOnlyMode,
+      hasCoverSrc: this.resolvedStageCover() !== ''
+    });
   }
 
   private recordCompletedProgressNow(): void {
@@ -4390,7 +4410,7 @@ export struct PlayerPage {
   }
 
   private canHeroPopToCard(): boolean {
-    if (this.heroSource === null || !HeroTransition.isEnabled() || this.isFullscreen ||
+    if (this.heroSource === null || !shouldAllowPlayerCoverHeroTransition(HeroTransition.isEnabled(), this.playerShowCover) || this.isFullscreen ||
       this.videoCollapsed || this.videoCollapseCompositing || this.videoCollapseProgress > 0.001 || this.switchedInPlace || this.enteringPip ||
       this.exitingToMiniWindow) {
       return false;
@@ -4814,7 +4834,7 @@ export struct PlayerPage {
     this.heroFlyActive = false;
     this.heroFlyRevealing = false;
     this.heroPushLanded = false;
-    if (this.adoptedFromInAppPip || this.isFullscreen || !HeroTransition.isEnabled()) {
+    if (this.adoptedFromInAppPip || this.isFullscreen || !shouldAllowPlayerCoverHeroTransition(HeroTransition.isEnabled(), this.playerShowCover)) {
       HeroTransition.clearPendingPlayerSource();
       return;
     }
@@ -4931,7 +4951,7 @@ export struct PlayerPage {
     const handler: HeroPlayerHandler = {
       canPush: (): boolean => {
         return this.heroSource !== null &&
-          HeroTransition.isEnabled() &&
+          shouldAllowPlayerCoverHeroTransition(HeroTransition.isEnabled(), this.playerShowCover) &&
           !this.isFullscreen &&
           !this.adoptedFromInAppPip &&
           !this.heroPushStarted;
@@ -20091,6 +20111,13 @@ export struct PlayerPage {
     this.scheduleAutoHideControls();
   }
 
+  private onExternalFreeWindowFsExit(): void {
+    if (this.pageDisposed || !this.pageActive || !this.isFullscreen || this.freeWinFsExtExitTick <= 0) {
+      return;
+    }
+    this.applyFullscreenState(false, false);
+  }
+
   private applyFullscreenState(
     targetFullscreen: boolean,
     fromRotation: boolean,
@@ -25568,7 +25595,8 @@ export struct PlayerPage {
     .alignItems(HorizontalAlign.Start)
     .padding({
       left: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.playerLayout()),
-      right: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.playerLayout()),
+      right: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.playerLayout()) +
+        ((!this.isFullscreen && !this.isWideSplitLayout()) ? this.titleBtnRightReserveVp : 0),
       top: this.topControlsBarPadTop(),
       bottom: this.ctrlVerticalMetrics().topPadBottom
     })
@@ -27525,36 +27553,38 @@ export struct PlayerPage {
               .hitTestBehavior(HitTestMode.None)
           }
 
-          // 首帧前封面占位，以及一镜到底退场冻结时作为无缝底图（独立飞行层在途时保活预解码并隐去底层封面，杜绝背景双影与闪黑）
+          // 首帧前封面占位，以及一镜到底退场冻结时作为无缝底图（关闭「播放页显示封面」后跳过封面直接显露首帧画面）
           if ((!this.firstFrameReady || this.heroPopFrozen) && !this.audioOnlyMode) {
-            Image(this.resolvedStageCover())
-              .width(this.stageCoverWidth())
-              .height(this.stageCoverHeight())
-              .objectFit(this.stageCoverLayout().fit)
-              .autoResize(true)
-              .syncLoad(this.shouldSyncLoadCoverSrc(this.resolvedStageCover()))
-              .onComplete((ev) => {
-                if (ev !== undefined && Number.isFinite(ev.width) && ev.width > 0 && Number.isFinite(ev.height) && ev.height > 0) {
-                  this.stageCoverNatW = ev.width;
-                  this.stageCoverNatH = ev.height;
-                }
-                if (ev === undefined || ev.loadingStatus === 1) {
-                  markCoverDecodedReady(this.resolvedStageCover());
-                }
-              })
-              .onError(() => {
-                this.handleStageCoverLoadError();
-              })
-              .opacity(this.shouldHideStageCoverForFlyer() ? 0 : 1)
-              .hitTestBehavior(HitTestMode.None)
-              .scale({
-                x: this.switchInStageScale * this.portraitOnlyCoverScale() * (this.fsCommentCompositing ? this.fsCommentStageVideoPose().coverScaleX : 1),
-                y: this.switchInStageScale * this.portraitOnlyCoverScale() * (this.fsCommentCompositing ? this.fsCommentStageVideoPose().coverScaleY : 1)
-              })
-              .translate({
-                x: this.switchInStageTx + (this.fsCommentCompositing ? this.fsCommentStageVideoPose().coverTranslateX : 0),
-                y: this.portraitOnlyCoverCenterTy()
-              })
+            if (this.shouldRenderStageCoverNow()) {
+              Image(this.resolvedStageCover())
+                .width(this.stageCoverWidth())
+                .height(this.stageCoverHeight())
+                .objectFit(this.stageCoverLayout().fit)
+                .autoResize(true)
+                .syncLoad(this.shouldSyncLoadCoverSrc(this.resolvedStageCover()))
+                .onComplete((ev) => {
+                  if (ev !== undefined && Number.isFinite(ev.width) && ev.width > 0 && Number.isFinite(ev.height) && ev.height > 0) {
+                    this.stageCoverNatW = ev.width;
+                    this.stageCoverNatH = ev.height;
+                  }
+                  if (ev === undefined || ev.loadingStatus === 1) {
+                    markCoverDecodedReady(this.resolvedStageCover());
+                  }
+                })
+                .onError(() => {
+                  this.handleStageCoverLoadError();
+                })
+                .opacity(this.shouldHideStageCoverForFlyer() ? 0 : 1)
+                .hitTestBehavior(HitTestMode.None)
+                .scale({
+                  x: this.switchInStageScale * this.portraitOnlyCoverScale() * (this.fsCommentCompositing ? this.fsCommentStageVideoPose().coverScaleX : 1),
+                  y: this.switchInStageScale * this.portraitOnlyCoverScale() * (this.fsCommentCompositing ? this.fsCommentStageVideoPose().coverScaleY : 1)
+                })
+                .translate({
+                  x: this.switchInStageTx + (this.fsCommentCompositing ? this.fsCommentStageVideoPose().coverTranslateX : 0),
+                  y: this.portraitOnlyCoverCenterTy()
+                })
+            }
           }
 
           // 播放页内切换视频/返回上一视频时的离场实播帧或封面层（优先滑出实播快照消除实播->静态封面硬切跳变）
@@ -30201,7 +30231,8 @@ export struct PlayerPage {
                     .width('100%')
                     .padding({
                       left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-                      right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+                      right: (this.isCompactSplitPanel() ? 10 : Tokens.pagePad) +
+                        (this.panelMetrics.wideSplit ? this.titleBtnRightReserveVp : 0),
                       top: this.shouldShowPanelTopHandle() ? 4 : ((this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10),
                       bottom: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 5 : 8
                     })

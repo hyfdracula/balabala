@@ -31,6 +31,7 @@ import {
 } from '../../common/TabletNavPolicy';
 import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
+import { HomeFeedOverscanSpec, resolveHomeFeedOverscanVp } from '../../common/FreeWindowPolicy';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import {
@@ -53,11 +54,9 @@ import {
   COLD_START_BG_WARM_DELAY_MS,
   HOME_COLD_START_EXPAND_DELAY_MS,
   HOME_COLD_START_STEP_ROWS,
-  markHomeSubVisitedMask,
   resolveHomeWindowOverscanVp,
   resolveInitialColdStartWindowEnd,
   shouldDeferHomeSnapshotDuringScroll,
-  shouldMountHomeSubCanvas,
   shouldRunHomeWindowSyncOnScroll,
   stepHomeViewportWindow
 } from '../../common/ScrollPerfRules';
@@ -118,8 +117,11 @@ import {
   HomeSubSpec,
   HomeSubSyncPlan,
   InitialHomeSubResolution,
+  isHomeSubIndexMounted,
+  markHomeSubMountedMask,
   resolveHomeSubChannelSyncPlan,
   resolveInitialHomeSubSelection,
+  shouldMountHomeChannelPane,
   subSpecsForTab
 } from './HomeSubChannelRules';
 import {
@@ -168,12 +170,12 @@ interface MergedRcmdResult {
 export class HomePaneBridge {
   pendingSubStr: string | undefined = undefined;
   pendingSubNum: number | undefined = undefined;
+  pendingEnsureLoad: boolean = false;
+  pendingEnsureBloom: boolean = false;
   private subStrHandler: ((next: string) => void) | null = null;
   private subNumHandler: ((next: number) => void) | null = null;
   private paneWakeupHandler: (() => void) | null = null;
   private ensureLoadedHandler: ((triggerBloom: boolean) => void) | null = null;
-  private pendingEnsureLoaded: boolean = false;
-  private pendingEnsureBloom: boolean = false;
   ensureLoaded: (triggerBloom: boolean) => void = (triggerBloom: boolean) => {
     if (this.paneWakeupHandler !== null) {
       this.paneWakeupHandler();
@@ -182,7 +184,7 @@ export class HomePaneBridge {
       this.ensureLoadedHandler(triggerBloom);
       return;
     }
-    this.pendingEnsureLoaded = true;
+    this.pendingEnsureLoad = true;
     this.pendingEnsureBloom = this.pendingEnsureBloom || triggerBloom;
   };
   bindPaneWakeup(onWakeup: () => void): void {
@@ -193,9 +195,9 @@ export class HomePaneBridge {
   }
   bindEnsureLoaded(handler: (triggerBloom: boolean) => void): void {
     this.ensureLoadedHandler = handler;
-    if (this.pendingEnsureLoaded) {
+    if (this.pendingEnsureLoad) {
       const bloom: boolean = this.pendingEnsureBloom;
-      this.pendingEnsureLoaded = false;
+      this.pendingEnsureLoad = false;
       this.pendingEnsureBloom = false;
       handler(bloom);
     }
@@ -313,6 +315,7 @@ export struct HomeFeedCanvas {
   @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink(StorageKeys.HOME_REFRESH_ROWS) homeRefreshRows: number = HOME_REFRESH_ROWS_DEFAULT;
+  @StorageLink(StorageKeys.FREE_WINDOW_MODE) @Watch('onFreeWindowModeChange') freeWindowMode: boolean = false;
   @StorageLink(StorageKeys.HOME_REFRESH_DIVIDER) @Watch('onRefreshDividerSettingChange') homeRefreshDivider: boolean = false;
 
   @State private subIdStr: string = 'popular';
@@ -387,6 +390,14 @@ export struct HomeFeedCanvas {
   private cachedProbeCardH: number = 184;
   private cachedProbeGapY: number = 11;
   private cachedProbeCols: number = 2;
+  private cachedVisItemsRef: VideoCardItem[] | null = null;
+  private cachedVisItemsLen: number = -1;
+  private cachedVisHeroCount: number = -1;
+  private cachedVisStart: number = -1;
+  private cachedVisEnd: number = -1;
+  private cachedVisFirstId: string = '';
+  private cachedVisLastId: string = '';
+  private cachedVisSlice: VideoCardItem[] = [];
   private refreshDividerCount: number = 0;
   private pendingScrollFollowItems: VideoCardItem[] = [];
   private pendingScrollPubdateItems: VideoCardItem[] = [];
@@ -438,8 +449,14 @@ export struct HomeFeedCanvas {
     }
     this.syncViewportFromUpstream();
     this.bindBridge();
+    const wantPendingLoad: boolean = this.bridge.pendingEnsureLoad;
+    const wantPendingBloom: boolean = this.bridge.pendingEnsureBloom;
+    this.bridge.pendingEnsureLoad = false;
+    this.bridge.pendingEnsureBloom = false;
     if (this.isActive) {
-      this.ensureLoaded(this.tabId === 'rcmd');
+      this.ensureLoaded(this.tabId === 'rcmd' || wantPendingBloom);
+    } else if (wantPendingLoad) {
+      this.ensureLoaded(wantPendingBloom);
     }
   }
 
@@ -1168,7 +1185,9 @@ export struct HomeFeedCanvas {
     const vpH: number = this.scrollViewportH > 160 ? this.scrollViewportH : 780;
     const gridTopOff: number = FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()) + this.heroOffsetVp();
     const relY: number = Math.max(0, scrollY - gridTopOff);
-    const overscan = resolveHomeWindowOverscanVp(vpH);
+    const overscan: HomeFeedOverscanSpec = (this.freeWindowMode || this.cachedProbeCols >= 4)
+      ? resolveHomeFeedOverscanVp(vpH, this.cachedProbeCols, this.freeWindowMode)
+      : resolveHomeWindowOverscanVp(vpH);
     const overscanTop: number = overscan.topVp;
     const overscanBottom: number = overscan.bottomVp;
     return computeWindowBoundsWithDivider(
@@ -1182,6 +1201,10 @@ export struct HomeFeedCanvas {
       this.cachedProbeGapY,
       dividerAfter
     );
+  }
+
+  private onFreeWindowModeChange(): void {
+    this.syncViewportWindow(this.lastScrollY, true);
   }
 
   /** 分块渐进可视窗裁剪：滑动期每次按 1 行（2~3 张卡片）小步长配合 @Reusable 池就地复用，彻底消除整批建树/销毁引发的瞬时掉帧 */
@@ -1657,17 +1680,41 @@ export struct HomeFeedCanvas {
   }
 
   private visibleGridItems(): VideoCardItem[] {
-    const grid: VideoCardItem[] = this.gridItems();
-    const len: number = grid.length;
+    const heroN: number = this.heroCount();
+    const totalLen: number = this.items.length;
+    const len: number = totalLen > heroN ? (totalLen - heroN) : 0;
     if (len === 0) {
       return [];
     }
     const s: number = this.windowStart < 0 ? 0 : (this.windowStart >= len ? Math.max(0, len - 1) : this.windowStart);
     const e: number = this.windowEnd <= s ? Math.min(len, s + 24) : Math.min(len, this.windowEnd);
-    if (s === 0 && e >= len) {
-      return grid;
+    const absStart: number = heroN + s;
+    const absEnd: number = heroN + e;
+    const firstId: string = absStart < totalLen ? this.items[absStart].id : '';
+    const lastId: string = absEnd > absStart && (absEnd - 1) < totalLen ? this.items[absEnd - 1].id : '';
+    if (
+      this.cachedVisItemsRef === this.items &&
+      this.cachedVisItemsLen === totalLen &&
+      this.cachedVisHeroCount === heroN &&
+      this.cachedVisStart === s &&
+      this.cachedVisEnd === e &&
+      this.cachedVisFirstId === firstId &&
+      this.cachedVisLastId === lastId
+    ) {
+      return this.cachedVisSlice;
     }
-    return grid.slice(s, e);
+    const nextSlice: VideoCardItem[] = (absStart === 0 && absEnd >= totalLen)
+      ? this.items
+      : this.items.slice(absStart, absEnd);
+    this.cachedVisItemsRef = this.items;
+    this.cachedVisItemsLen = totalLen;
+    this.cachedVisHeroCount = heroN;
+    this.cachedVisStart = s;
+    this.cachedVisEnd = e;
+    this.cachedVisFirstId = firstId;
+    this.cachedVisLastId = lastId;
+    this.cachedVisSlice = nextSlice;
+    return nextSlice;
   }
 
   private lookupCardIndex(id: string): number {
@@ -3662,7 +3709,7 @@ export struct HomeChannelPane {
   @State private activeSubIdx: number = 0;
   @State private activeZoneTid: number = 0;
   @State private paneMounted: boolean = false;
-  @State private mountedSubMask: number = 0;
+  @State private mountedSubIdxMask: number = 0;
 
   private subSpecs: HomeSubSpec[] = [];
   private subBridges: Map<string, HomePaneBridge> = new Map<string, HomePaneBridge>();
@@ -3717,10 +3764,16 @@ export struct HomeChannelPane {
 
   private bindZoneHubBridge(): void {
     this.bridge.bindEnsureLoaded((triggerBloom: boolean) => {
+      const wasPaneMounted: boolean = this.paneMounted;
       this.mountPaneNow();
-      const b: HomePaneBridge | undefined = this.activeZoneSubBridge();
-      if (b !== undefined) {
-        b.ensureLoaded(triggerBloom);
+      if (this.activeZoneTid !== 0) {
+        const b: HomePaneBridge = this.ensureZoneSubBridge(this.activeZoneTid);
+        if (wasPaneMounted) {
+          b.ensureLoaded(triggerBloom);
+        } else {
+          b.pendingEnsureLoad = true;
+          b.pendingEnsureBloom = triggerBloom;
+        }
       }
     });
     this.bridge.scrollToTop = (andRefresh: boolean) => {
@@ -3798,19 +3851,19 @@ export struct HomeChannelPane {
     };
   }
 
-  private markSubMounted(idx: number): void {
-    const nextMask: number = markHomeSubVisitedMask(this.mountedSubMask, idx);
-    if (nextMask !== this.mountedSubMask) {
-      this.mountedSubMask = nextMask;
-    }
-  }
-
   private mountPaneNow(): void {
+    if (this.subSpecs.length > 0) {
+      const nextMask: number = markHomeSubMountedMask(this.mountedSubIdxMask, this.activeSubIdx);
+      if (nextMask !== this.mountedSubIdxMask) {
+        this.mountedSubIdxMask = nextMask;
+      }
+      if (!this.paneMounted) {
+        this.subSwiperBuiltIdx = this.activeSubIdx;
+        this.subSwiperInitIdx = this.activeSubIdx;
+      }
+    }
     if (!this.paneMounted) {
       this.paneMounted = true;
-    }
-    if (this.subSpecs.length > 0) {
-      this.markSubMounted(this.activeSubIdx);
     }
   }
 
@@ -3824,7 +3877,7 @@ export struct HomeChannelPane {
     this.subSpecs = subSpecsForTab(this.tabId);
     this.desiredSubStr = this.selectedSubStr;
     this.desiredSubNum = this.selectedSubNum;
-    this.paneMounted = this.isActive || this.isNearActive;
+    this.paneMounted = false;
     this.bridge.bindPaneWakeup(() => {
       this.mountPaneNow();
     });
@@ -3835,6 +3888,9 @@ export struct HomeChannelPane {
         ? Math.floor(pendingNum)
         : Math.floor(this.selectedSubNum);
       this.bindZoneHubBridge();
+      if (shouldMountHomeChannelPane(this.isActive, this.isNearActive)) {
+        this.mountPaneNow();
+      }
       return;
     }
     if (this.subSpecs.length > 0) {
@@ -3850,16 +3906,23 @@ export struct HomeChannelPane {
       this.desiredSubStr = resolved.subStr;
       this.desiredSubNum = resolved.subNum;
       this.activeSubIdx = resolved.index;
-      this.mountedSubMask = markHomeSubVisitedMask(0, resolved.index);
       this.subSwiperInitIdx = resolved.index;
       this.subSwiperBuiltIdx = resolved.index;
       this.subSwiperActualIdx = -1;
       this.subSwiperDispatchedIdx = -1;
       this.subSwiperReady = false;
+      this.mountedSubIdxMask = markHomeSubMountedMask(0, resolved.index);
       for (let i = 0; i < this.subSpecs.length; i++) {
         this.ensureSubBridge(this.subSpecs[i].key);
       }
       this.bindCompositeBridge();
+      if (shouldMountHomeChannelPane(this.isActive, this.isNearActive)) {
+        this.mountPaneNow();
+      }
+      return;
+    }
+    if (shouldMountHomeChannelPane(this.isActive, this.isNearActive)) {
+      this.mountPaneNow();
     }
   }
 
@@ -3915,7 +3978,7 @@ export struct HomeChannelPane {
   }
 
   private onPaneActiveChange(): void {
-    if (this.isActive) {
+    if (shouldMountHomeChannelPane(this.isActive, this.paneMounted) && !this.paneMounted) {
       this.mountPaneNow();
     }
     if (this.subSpecs.length > 0 && this.isActive) {
@@ -3949,10 +4012,14 @@ export struct HomeChannelPane {
     if (plan.targetIdx < 0) {
       return;
     }
+    const wasSubMounted: boolean = this.paneMounted && isHomeSubIndexMounted(this.mountedSubIdxMask, plan.targetIdx, this.activeSubIdx);
+    const nextMask: number = markHomeSubMountedMask(this.mountedSubIdxMask, plan.targetIdx);
+    if (nextMask !== this.mountedSubIdxMask) {
+      this.mountedSubIdxMask = nextMask;
+    }
     if (plan.subChanged) {
       this.activeSubIdx = plan.targetIdx;
     }
-    this.markSubMounted(plan.targetIdx);
     if (this.subSwiperInitIdx !== plan.targetIdx) {
       this.subSwiperInitIdx = plan.targetIdx;
     }
@@ -3964,7 +4031,12 @@ export struct HomeChannelPane {
       this.mountPaneNow();
       const targetBridge: HomePaneBridge | undefined = this.subBridges.get(plan.targetKey);
       if (targetBridge !== undefined) {
-        targetBridge.ensureLoaded(false);
+        if (wasSubMounted) {
+          targetBridge.ensureLoaded(false);
+        } else {
+          targetBridge.pendingEnsureLoad = true;
+          targetBridge.pendingEnsureBloom = false;
+        }
       }
     }
     if (plan.needsSwiperSync) {
@@ -3986,10 +4058,18 @@ export struct HomeChannelPane {
 
   private bindCompositeBridge(): void {
     this.bridge.bindEnsureLoaded((triggerBloom: boolean) => {
+      const wasPaneMounted: boolean = this.paneMounted;
+      const wasSubMounted: boolean = wasPaneMounted &&
+        isHomeSubIndexMounted(this.mountedSubIdxMask, this.activeSubIdx, this.activeSubIdx);
       this.mountPaneNow();
       const b: HomePaneBridge | undefined = this.activeSubBridge();
       if (b !== undefined) {
-        b.ensureLoaded(triggerBloom);
+        if (wasPaneMounted && wasSubMounted) {
+          b.ensureLoaded(triggerBloom);
+        } else {
+          b.pendingEnsureLoad = true;
+          b.pendingEnsureBloom = triggerBloom;
+        }
       }
     });
     this.bridge.scrollToTop = (andRefresh: boolean) => {
@@ -4074,7 +4154,7 @@ export struct HomeChannelPane {
 
   build() {
     Stack() {
-      if (this.paneMounted || this.isActive) {
+      if (this.paneMounted) {
         if (this.isZoneHub()) {
           if (this.activeZoneTid === 0) {
             HomeZoneDirectoryView({
@@ -4131,7 +4211,7 @@ export struct HomeChannelPane {
           Swiper(this.subSwiperCtrl) {
             ForEach(this.subSpecs, (spec: HomeSubSpec, idx: number) => {
               Stack() {
-                if (shouldMountHomeSubCanvas(idx, this.activeSubIdx, this.mountedSubMask)) {
+                if (isHomeSubIndexMounted(this.mountedSubIdxMask, idx, this.activeSubIdx)) {
                   HomeFeedCanvas({
                     tabId: this.tabId,
                     initialSubStr: spec.strId,

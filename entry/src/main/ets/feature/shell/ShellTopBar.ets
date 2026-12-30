@@ -188,6 +188,7 @@ export struct ShellTopBar {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageLink(StorageKeys.EFFECTIVE_FONT_SCALE) effectiveFontScale: number = 1.0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
@@ -622,7 +623,7 @@ export struct ShellTopBar {
       labels.push(homeTabLabel(ids[i]));
     }
     return resolveHomeTopCapsuleLayout({
-      winWidthVp: this.winWidthVp,
+      winWidthVp: Math.max(240, this.winWidthVp - this.titleBtnRightReserveVp),
       pagePadVp: resolvePagePad(this.winWidthVp),
       topBarWidth: this.normalizedTopBarWidth(),
       btnSizeVp: this.homeTopBtnSize(),
@@ -666,7 +667,7 @@ export struct ShellTopBar {
 
   private listenLayoutSpec(): ListenTopBarLayout {
     return resolveListenTopBarLayout({
-      winWidthVp: this.winWidthVp,
+      winWidthVp: Math.max(240, this.winWidthVp - this.titleBtnRightReserveVp),
       pagePadVp: resolvePagePad(this.winWidthVp),
       topBarWidth: this.normalizedTopBarWidth(),
       audioActive: this.audioActive,
@@ -710,7 +711,7 @@ export struct ShellTopBar {
 
   private dynLayoutSpec(): DynamicTopBarLayout {
     return resolveDynamicTopBarLayout({
-      winWidthVp: this.winWidthVp,
+      winWidthVp: Math.max(240, this.winWidthVp - this.titleBtnRightReserveVp),
       pagePadVp: resolvePagePad(this.winWidthVp),
       topBarWidth: this.normalizedTopBarWidth(),
       loggedIn: this.dynLoggedIn,
@@ -778,7 +779,7 @@ export struct ShellTopBar {
 
   private mineLayoutSpec(): MineTopBarLayout {
     return resolveMineTopBarLayout({
-      winWidthVp: this.winWidthVp,
+      winWidthVp: Math.max(240, this.winWidthVp - this.titleBtnRightReserveVp),
       pagePadVp: resolvePagePad(this.winWidthVp),
       extraBtnCount: this.topBarCustomItemsForTab(2).length,
       hasNativeMsg: this.mineNativeMsgVisible(),
@@ -901,6 +902,7 @@ export struct ShellTopBar {
         .hitTestBehavior(HitTestMode.Transparent)
       }
       .width('100%')
+      .padding({ right: this.titleBtnRightReserveVp })
       .hitTestBehavior(HitTestMode.Transparent)
       .alignItems(VerticalAlign.Center)
 
@@ -992,6 +994,7 @@ export struct ShellTopBar {
                 compact: true,
                 floatingGlass: true,
                 scrollable: true,
+                sizePreset: this.subBarSizePreset(),
                 onSelect: (id: string) => {
                   const nextNum: number = Number(id);
                   if (Number.isFinite(nextNum) && this.homeZoneTid !== nextNum) {
@@ -1137,7 +1140,9 @@ export struct ShellTopBar {
     }
     .width(this.dynBarScrollable() ? undefined : '100%')
     .constraintSize(this.dynBarScrollable() ? { minWidth: '100%' } : {})
-    .padding(this.dynBarScrollable() ? { right: 2 } : {})
+    .padding(this.dynBarScrollable()
+      ? { right: 2 + this.titleBtnRightReserveVp }
+      : { right: this.titleBtnRightReserveVp })
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
   }
@@ -1264,7 +1269,9 @@ export struct ShellTopBar {
     }
     .width(this.mineBarScrollable() ? undefined : '100%')
     .constraintSize(this.mineBarScrollable() ? { minWidth: '100%' } : {})
-    .padding(this.mineBarScrollable() ? { right: 2 } : {})
+    .padding(this.mineBarScrollable()
+      ? { right: 2 + this.titleBtnRightReserveVp }
+      : { right: this.titleBtnRightReserveVp })
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
   }
@@ -1345,7 +1352,9 @@ export struct ShellTopBar {
     }
     .width(this.listenBarScrollable() ? undefined : '100%')
     .constraintSize(this.listenBarScrollable() ? { minWidth: '100%' } : {})
-    .padding(this.listenBarScrollable() ? { right: 2 } : {})
+    .padding(this.listenBarScrollable()
+      ? { right: 2 + this.titleBtnRightReserveVp }
+      : { right: this.titleBtnRightReserveVp })
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
   }

@@ -2,10 +2,7 @@ import { resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
-import {
-  HOME_NEIGHBOR_PREWARM_DELAY_MS,
-  shouldMountHomeChannelPane
-} from '../../common/ScrollPerfRules';
+import { HOME_NEIGHBOR_PREWARM_DELAY_MS } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { resolveTabReselectDecision } from '../../common/TabReselectRefreshPolicy';
 import { Toast } from '../../common/Toast';
@@ -18,6 +15,7 @@ import { resolveHomeFeedOuterPadH } from '../player/PlayerInfoBoxStylePolicy';
 import { HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 import { HomePaneBridge, HomeChannelPane } from './HomeFeedCanvas';
 import { HomeBackgroundView } from './HomeBackgroundView';
+import { shouldPrewarmHomeChannelPane } from './HomeSubChannelRules';
 import {
   DEFAULT_HOME_TABS,
   DEFAULT_HOME_TABS_KEY,
@@ -566,9 +564,7 @@ export struct HomeTabPage {
             HomeChannelPane({
               tabId: tabId,
               isActive: this.activeTab === tabId,
-              isNearActive: shouldMountHomeChannelPane(
-                false,
-                false,
+              isNearActive: shouldPrewarmHomeChannelPane(
                 this.neighborPrewarmReady,
                 tabIdx,
                 this.tabIndexOf(this.activeTab)

@@ -3,6 +3,11 @@ import { image } from '@kit.ImageKit';
 import displaySync from '@ohos.graphics.displaySync';
 import { AppCtx } from '../../common/AppCtx';
 import { DiagLog } from '../../common/DiagLog';
+import {
+  DanmakuDirtyBand,
+  resolveDanmakuDirtyBand,
+  resolveDanmakuFrameTimestampNs
+} from '../../common/FreeWindowPolicy';
 import { SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
 import { DanmakuItem } from '../../common/Types';
@@ -27,12 +32,9 @@ import {
   canBuildDanmakuSpriteInFrame,
   computeDanmakuSpriteMetrics,
   DANMAKU_SPRITE_CACHE_MAX_ENTRIES,
-  DanmakuDirtyBand,
   DanmakuFrameRateRangeSpec,
   DanmakuSpriteMetrics,
-  resolveDanmakuDirtyBand,
   resolveDanmakuDisplaySyncFrameRate,
-  resolveDanmakuFrameTimestampNs,
   shouldCacheDanmakuSprite,
   shouldRebuildDanmakuSpritesOnStyleChange
 } from './DanmakuRenderCacheRules';
@@ -447,6 +449,7 @@ export struct DanmakuOverlay {
   @Prop @Watch('onStyleChanged') fontFamily: string = DANMAKU_FONT_DEFAULT;
   @StorageLink(StorageKeys.DANMAKU_FONT_REV) @Watch('onStyleChanged') danmakuFontRev: number = 0;
   @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBackgroundChange') appInBackground: boolean = false;
+  @StorageLink(StorageKeys.FREE_WINDOW_MODE) @Watch('onFreeWindowModeChange') freeWindowMode: boolean = false;
   @Prop @Watch('onStyleChanged') topMargin: number = 2;
   @Prop @Watch('onTopControlsAvoidChange') topControlsAvoid: number = 0;
   @Prop @Watch('onStyleChanged') bottomAvoid: number = 10;
@@ -975,7 +978,10 @@ export struct DanmakuOverlay {
     this.disposeDisplaySync();
     const ds: displaySync.DisplaySync = displaySync.create();
     try {
-      const fpsSpec: DanmakuFrameRateRangeSpec = resolveDanmakuDisplaySyncFrameRate(this.queryDisplayMaxRefreshHz());
+      const fpsSpec: DanmakuFrameRateRangeSpec = resolveDanmakuDisplaySyncFrameRate(
+        this.queryDisplayMaxRefreshHz(),
+        this.freeWindowMode
+      );
       ds.setExpectedFrameRateRange({ expected: fpsSpec.expected, min: fpsSpec.min, max: fpsSpec.max });
     } catch (_e) {
     }
@@ -984,6 +990,20 @@ export struct DanmakuOverlay {
       this.onFrame(tsNs, false);
     });
     this.sync = ds;
+  }
+
+  private onFreeWindowModeChange(): void {
+    if (this.sync === null) {
+      return;
+    }
+    try {
+      const fpsSpec: DanmakuFrameRateRangeSpec = resolveDanmakuDisplaySyncFrameRate(
+        this.queryDisplayMaxRefreshHz(),
+        this.freeWindowMode
+      );
+      this.sync.setExpectedFrameRateRange({ expected: fpsSpec.expected, min: fpsSpec.min, max: fpsSpec.max });
+    } catch (_e) {
+    }
   }
 
   private disposeDisplaySync(): void {

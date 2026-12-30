@@ -1,5 +1,5 @@
 import preferences from '@ohos.data.preferences';
-import { common } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -17,6 +17,19 @@ import {
 } from './CarDisplayPolicy';
 import { DiagLog } from './DiagLog';
 import { DisplayScale } from './DisplayScale';
+import {
+  FREE_WINDOW_DECOR_HEIGHT_VP,
+  FreeWindowFullscreenAction,
+  FreeWindowFullscreenTracker,
+  FreeWindowInsetsResult,
+  FreeWindowStatusCodes,
+  PC_IMMERSIVE_TITLE_BAR_DEFAULT,
+  clampFreeWindowDecorHeightVp,
+  resolveFreeWindowInsetsVp,
+  resolveFreeWindowMode,
+  resolveTitleButtonRightReserveVp,
+  shouldHideFreeWindowDecor
+} from './FreeWindowPolicy';
 import { KeepScreenOnCoordinator } from './KeepScreenOnGuard';
 import {
   LandscapeMultiWindowCoordinator,
@@ -166,7 +179,18 @@ export class SafeArea {
   private static mainWin: window.Window | null = null;
   private static avoidBound: boolean = false;
   private static rotationBound: boolean = false;
+  private static freeWindowBound: boolean = false;
+  private static titleBtnBound: boolean = false;
   private static readonly windowStatusCache: WindowStatusCache = new WindowStatusCache();
+  private static readonly freeWinFsTracker: FreeWindowFullscreenTracker = new FreeWindowFullscreenTracker();
+  private static freeWindowMode: boolean = false;
+  private static pcImmersiveTitleBar: boolean = PC_IMMERSIVE_TITLE_BAR_DEFAULT;
+  private static windowDecorHidden: boolean = false;
+  private static lastTitleBtnRightVp: number = 0;
+  private static lastTitleBtnWidthVp: number = 0;
+  private static lastAppliedDecorVisible: number = -1;
+  private static lastAppliedDecorDark: number = -1;
+  private static freeWinFsExtExitTick: number = 0;
   private static hasPendingBar: boolean = false;
   private static lastDark: boolean = false;
   private static lastBg: string = '#F4F6F9';
@@ -867,6 +891,7 @@ export class SafeArea {
     }
     if (SafeArea.mainWin !== null) {
       const win: window.Window = SafeArea.mainWin;
+      SafeArea.syncFreeWindowDecorState(win, false);
       void SafeArea.syncActiveSystemBarVisibility(win, false).then(() => {
         if (!stillHideStatus && !SafeArea.shouldHideStatusBar() && SafeArea.mainWin === win) {
           SafeArea.refreshInsetsAfterStatusBarRestore(win);
@@ -886,6 +911,7 @@ export class SafeArea {
     }
     if (SafeArea.mainWin !== null) {
       SafeArea.syncWindowBackground('#000000', false);
+      SafeArea.syncFreeWindowDecorState(SafeArea.mainWin, false);
       void SafeArea.syncActiveSystemBarVisibility(SafeArea.mainWin, false);
     }
   }
@@ -899,6 +925,9 @@ export class SafeArea {
     }
     if (!hadToken && !stillHiddenAll) {
       return;
+    }
+    if (SafeArea.mainWin !== null) {
+      SafeArea.syncFreeWindowDecorState(SafeArea.mainWin, false);
     }
     if (!stillHiddenAll && SafeArea.mainWin !== null) {
       const win: window.Window = SafeArea.mainWin;
@@ -1143,22 +1172,310 @@ export class SafeArea {
     SafeArea.onRotationFinishedHook = fn;
   }
 
+  private static freeWindowStatusCodes(): FreeWindowStatusCodes {
+    return {
+      fullScreen: window.WindowStatusType.FULL_SCREEN,
+      maximize: window.WindowStatusType.MAXIMIZE,
+      floating: window.WindowStatusType.FLOATING,
+      splitScreen: window.WindowStatusType.SPLIT_SCREEN
+    };
+  }
+
+  private static queryWindowStatusSafe(win: window.Window): number {
+    try {
+      if (canIUse('SystemCapability.Window.SessionManager')) {
+        return win.getWindowStatus();
+      }
+    } catch (_e) {
+    }
+    return window.WindowStatusType.UNDEFINED;
+  }
+
+  private static queryApiFreeWindowMode(win: window.Window): boolean | null {
+    try {
+      if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+        const res: boolean = win.isInFreeWindowMode();
+        if (typeof res === 'boolean') {
+          return res;
+        }
+      }
+    } catch (_e) {
+    }
+    return null;
+  }
+
+  static isInFreeWindowMode(): boolean {
+    return SafeArea.freeWindowMode;
+  }
+
+  private static publishFreeWindowMode(inFree: boolean): boolean {
+    const changed: boolean = SafeArea.freeWindowMode !== inFree;
+    SafeArea.freeWindowMode = inFree;
+    SafeArea.windowStatusCache.seedFreeWindowMode(inFree);
+    if (AppStorage.get<boolean>(StorageKeys.FREE_WINDOW_MODE) !== inFree) {
+      AppStorage.setOrCreate(StorageKeys.FREE_WINDOW_MODE, inFree);
+    }
+    DisplayScale.onFreeWindowModeChanged(inFree);
+    return changed;
+  }
+
+  private static publishTitleButtonReserve(): void {
+    const reserve: number = resolveTitleButtonRightReserveVp(
+      SafeArea.freeWindowMode,
+      SafeArea.windowDecorHidden,
+      SafeArea.fullscreenActive,
+      SafeArea.immersiveBarTokens.size > 0,
+      SafeArea.lastTitleBtnRightVp,
+      SafeArea.lastTitleBtnWidthVp
+    );
+    if (AppStorage.get<boolean>(StorageKeys.WINDOW_DECOR_HIDDEN) !== SafeArea.windowDecorHidden) {
+      AppStorage.setOrCreate(StorageKeys.WINDOW_DECOR_HIDDEN, SafeArea.windowDecorHidden);
+    }
+    if (AppStorage.get<number>(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) !== reserve) {
+      AppStorage.setOrCreate(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP, reserve);
+    }
+  }
+
+  private static refreshTitleButtonRect(win: window.Window): void {
+    if (!SafeArea.freeWindowMode) {
+      SafeArea.lastTitleBtnRightVp = 0;
+      SafeArea.lastTitleBtnWidthVp = 0;
+      SafeArea.publishTitleButtonReserve();
+      return;
+    }
+    try {
+      if (canIUse('SystemCapability.Window.SessionManager')) {
+        const rect: window.TitleButtonRect = win.getTitleButtonRect();
+        if (rect !== undefined && rect !== null) {
+          SafeArea.lastTitleBtnRightVp = Number.isFinite(rect.right) ? rect.right : 0;
+          SafeArea.lastTitleBtnWidthVp = Number.isFinite(rect.width) ? rect.width : 0;
+        }
+      }
+    } catch (_e) {
+    }
+    SafeArea.publishTitleButtonReserve();
+  }
+
+  private static syncFreeWindowDecorButtonTheme(win: window.Window, dark: boolean, force: boolean = false): void {
+    if (!SafeArea.freeWindowMode) {
+      return;
+    }
+    const targetDarkFlag: number = dark ? 1 : 0;
+    if (!force && SafeArea.lastAppliedDecorDark === targetDarkFlag) {
+      return;
+    }
+    try {
+      if (canIUse('SystemCapability.Window.SessionManager')) {
+        const style: window.DecorButtonStyle = {
+          colorMode: dark
+            ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+            : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
+        };
+        win.setDecorButtonStyle(style);
+        SafeArea.lastAppliedDecorDark = targetDarkFlag;
+      }
+    } catch (_e) {
+    }
+  }
+
+  private static syncFreeWindowDecorState(win: window.Window, force: boolean = false): void {
+    const wantHide: boolean = shouldHideFreeWindowDecor(
+      SafeArea.freeWindowMode,
+      SafeArea.pcImmersiveTitleBar,
+      SafeArea.fullscreenActive,
+      SafeArea.immersiveBarTokens.size > 0
+    );
+    const wantDecorVisible: boolean = !wantHide;
+    SafeArea.windowDecorHidden = SafeArea.freeWindowMode && wantHide;
+    if (SafeArea.freeWindowMode) {
+      const targetVisFlag: number = wantDecorVisible ? 1 : 0;
+      if (force || SafeArea.lastAppliedDecorVisible !== targetVisFlag) {
+        try {
+          if (canIUse('SystemCapability.Window.SessionManager')) {
+            win.setWindowDecorVisible(wantDecorVisible);
+            SafeArea.lastAppliedDecorVisible = targetVisFlag;
+          }
+        } catch (_e) {
+        }
+      }
+      if (wantHide && !SafeArea.fullscreenActive && SafeArea.immersiveBarTokens.size === 0) {
+        try {
+          if (canIUse('SystemCapability.Window.SessionManager')) {
+            win.setWindowDecorHeight(clampFreeWindowDecorHeightVp(FREE_WINDOW_DECOR_HEIGHT_VP));
+            win.setWindowTitleMoveEnabled(true);
+          }
+        } catch (_e) {
+        }
+      }
+      SafeArea.syncFreeWindowDecorButtonTheme(win, SafeArea.lastDark, force);
+    } else {
+      SafeArea.lastAppliedDecorVisible = -1;
+      SafeArea.lastAppliedDecorDark = -1;
+    }
+    SafeArea.refreshTitleButtonRect(win);
+  }
+
+  private static readonly onFreeWindowModeChange: (inFreeWindow: boolean) => void =
+    (inFreeWindow: boolean): void => {
+      SafeArea.windowStatusCache.updateFreeWindowModeFromEvent(inFreeWindow === true);
+      const changed: boolean = SafeArea.publishFreeWindowMode(inFreeWindow === true);
+      if (SafeArea.mainWin === null) {
+        return;
+      }
+      const win: window.Window = SafeArea.mainWin;
+      if (!inFreeWindow) {
+        SafeArea.freeWinFsTracker.reset();
+      }
+      SafeArea.syncFreeWindowDecorState(win, true);
+      if (changed) {
+        DiagLog.record('FREEWIN', 'mode=' + (inFreeWindow ? 'on' : 'off'));
+        SafeArea.refreshInsets(win, true);
+      }
+    };
+
+  private static readonly onTitleButtonRectChange: (rect: window.TitleButtonRect) => void =
+    (rect: window.TitleButtonRect): void => {
+      if (rect !== undefined && rect !== null) {
+        SafeArea.lastTitleBtnRightVp = Number.isFinite(rect.right) ? rect.right : 0;
+        SafeArea.lastTitleBtnWidthVp = Number.isFinite(rect.width) ? rect.width : 0;
+      }
+      SafeArea.publishTitleButtonReserve();
+    };
+
+  /** 设置电脑模式/自由窗口沉浸式标题栏开关并即时同步当前窗口装饰栏与三键避让宽度 */
+  static setPcImmersiveTitleBarEnabled(enabled: boolean): void {
+    const clean: boolean = enabled !== false;
+    const changed: boolean = SafeArea.pcImmersiveTitleBar !== clean;
+    SafeArea.pcImmersiveTitleBar = clean;
+    if (AppStorage.get<boolean>(StorageKeys.PC_IMMERSIVE_TITLE_BAR) !== clean) {
+      AppStorage.setOrCreate(StorageKeys.PC_IMMERSIVE_TITLE_BAR, clean);
+    }
+    if (SafeArea.mainWin !== null && (changed || SafeArea.freeWindowMode)) {
+      SafeArea.syncFreeWindowDecorState(SafeArea.mainWin, true);
+      if (SafeArea.freeWindowMode) {
+        SafeArea.refreshInsets(SafeArea.mainWin, true);
+      }
+    }
+  }
+
+  /**
+   * 必须在 `loadContent` 生效后调用：探测并订阅自由窗口模式、窗口三键矩形与沉浸式标题栏样式，
+   * 同步刷新无状态栏零冗余顶距并联动 `DisplayScale` 应用电脑模式独立缩放。
+   */
+  static syncFreeWindowChromeAfterLoad(win?: window.Window): void {
+    const targetWin: window.Window | null = win !== undefined ? win : SafeArea.mainWin;
+    if (targetWin === null) {
+      return;
+    }
+    const status: number = SafeArea.queryWindowStatusSafe(targetWin);
+    const inFree: boolean = resolveFreeWindowMode(
+      SafeArea.queryApiFreeWindowMode(targetWin),
+      SafeArea.resolvedDeviceType(),
+      status,
+      window.WindowStatusType.MAXIMIZE
+    );
+    SafeArea.publishFreeWindowMode(inFree);
+    if (!SafeArea.freeWindowBound) {
+      try {
+        if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+          targetWin.on('freeWindowModeChange', SafeArea.onFreeWindowModeChange);
+          SafeArea.freeWindowBound = true;
+          SafeArea.windowStatusCache.markFreeWindowEventBound(true);
+        }
+      } catch (_e) {
+      }
+    }
+    if (!SafeArea.titleBtnBound) {
+      try {
+        if (canIUse('SystemCapability.Window.SessionManager')) {
+          targetWin.on('windowTitleButtonRectChange', SafeArea.onTitleButtonRectChange);
+          SafeArea.titleBtnBound = true;
+        }
+      } catch (_e) {
+      }
+    }
+    SafeArea.syncFreeWindowDecorState(targetWin, true);
+    if (inFree) {
+      DiagLog.record('FREEWIN', 'init_chrome freeWin=1 status=' + String(status) +
+        ' decorHidden=' + (SafeArea.windowDecorHidden ? '1' : '0') +
+        ' btnRight=' + String(SafeArea.lastTitleBtnRightVp) + ' btnW=' + String(SafeArea.lastTitleBtnWidthVp));
+      SafeArea.refreshInsets(targetWin, true);
+    }
+  }
+
+  private static async applyFreeWindowFullscreenTransition(
+    win: window.Window,
+    enter: boolean
+  ): Promise<void> {
+    if (!SafeArea.freeWindowMode) {
+      return;
+    }
+    const codes: FreeWindowStatusCodes = SafeArea.freeWindowStatusCodes();
+    const curStatus: number = SafeArea.queryWindowStatusSafe(win);
+    const action: FreeWindowFullscreenAction = enter
+      ? SafeArea.freeWinFsTracker.planEnter(true, curStatus, codes)
+      : SafeArea.freeWinFsTracker.planExit(true, curStatus, codes);
+
+    if (enter) {
+      SafeArea.syncFreeWindowDecorState(win, true);
+    }
+    try {
+      if (canIUse('SystemCapability.Window.SessionManager')) {
+        if (action === 'maximize_immersive') {
+          await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE);
+        } else if (action === 'recover') {
+          await win.recover();
+        } else if (action === 'exit_immersive') {
+          await win.maximize(window.MaximizePresentation.EXIT_IMMERSIVE);
+        }
+      }
+    } catch (err) {
+      DiagLog.record('FREEWIN', (enter ? 'fs_enter' : 'fs_exit') + ' err=' + String(err));
+    }
+    if (!enter) {
+      SafeArea.syncFreeWindowDecorState(win, true);
+    }
+    DiagLog.record('FREEWIN', (enter ? 'fs_enter' : 'fs_exit') +
+      ' status=' + String(curStatus) + ' act=' + action);
+  }
+
   private static readonly onWindowStatusChange: (status: window.WindowStatusType) => void =
     (status: window.WindowStatusType): void => {
+      SafeArea.windowStatusCache.updateFromEvent(isMultiWindowStatusCode(
+        status,
+        window.WindowStatusType.FLOATING,
+        window.WindowStatusType.SPLIT_SCREEN,
+        window.WindowStatusType.MAXIMIZE
+      ));
       SafeArea.windowStatusCache.updateStatusFromEvent(
         status,
         window.WindowStatusType.FLOATING,
         window.WindowStatusType.SPLIT_SCREEN,
         window.WindowStatusType.MAXIMIZE
       );
+      const win: window.Window | null = SafeArea.mainWin;
+      if (win === null) {
+        return;
+      }
+      if (status === window.WindowStatusType.MAXIMIZE && !SafeArea.freeWindowMode) {
+        SafeArea.publishFreeWindowMode(true);
+        SafeArea.refreshInsets(win, true);
+      }
+      const externalExited: boolean = SafeArea.freeWinFsTracker.onExternalStatusChange(
+        status,
+        SafeArea.fullscreenActive,
+        SafeArea.freeWindowMode,
+        SafeArea.freeWindowStatusCodes()
+      );
+      if (externalExited) {
+        SafeArea.freeWinFsExtExitTick += 1;
+        AppStorage.setOrCreate(StorageKeys.FREE_WINDOW_FS_EXTERNAL_EXIT_TICK, SafeArea.freeWinFsExtExitTick);
+        DiagLog.record('FREEWIN', 'external_fs_exit status=' + String(status));
+      }
+      if (SafeArea.freeWindowMode) {
+        SafeArea.syncFreeWindowDecorState(win, false);
+      }
     };
-
-  private static readonly onFreeWindowModeChange: (isFreeWindow: boolean) => void =
-    (isFreeWindow: boolean): void => {
-      SafeArea.windowStatusCache.updateFreeWindowModeFromEvent(isFreeWindow === true);
-    };
-
-  private static freeWindowApiSupported: boolean = true;
 
   private static refreshWindowStatusCache(win: window.Window): boolean {
     try {
@@ -1190,32 +1507,17 @@ export class SafeArea {
   }
 
   private static refreshFreeWindowModeCache(win: window.Window): boolean {
-    if (!SafeArea.freeWindowApiSupported) {
-      if (win === SafeArea.mainWin) {
-        SafeArea.windowStatusCache.seedFreeWindowMode(false);
-      }
-      return false;
+    const freeWin: boolean = resolveFreeWindowMode(
+      SafeArea.queryApiFreeWindowMode(win),
+      SafeArea.resolvedDeviceType(),
+      SafeArea.queryWindowStatusSafe(win),
+      window.WindowStatusType.MAXIMIZE
+    );
+    if (win === SafeArea.mainWin) {
+      SafeArea.windowStatusCache.seedFreeWindowMode(freeWin);
+      SafeArea.publishFreeWindowMode(freeWin);
     }
-    try {
-      if (!canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
-        SafeArea.freeWindowApiSupported = false;
-        if (win === SafeArea.mainWin) {
-          SafeArea.windowStatusCache.seedFreeWindowMode(false);
-        }
-        return false;
-      }
-      const freeWin: boolean = win.isInFreeWindowMode() === true;
-      if (win === SafeArea.mainWin) {
-        SafeArea.windowStatusCache.seedFreeWindowMode(freeWin);
-      }
-      return freeWin;
-    } catch (_e) {
-      SafeArea.freeWindowApiSupported = false;
-      if (win === SafeArea.mainWin) {
-        SafeArea.windowStatusCache.seedFreeWindowMode(false);
-      }
-      return false;
-    }
+    return freeWin;
   }
 
   private static readonly onAvoidChange: (opts: window.AvoidAreaOptions) => void =
@@ -1474,7 +1776,7 @@ export class SafeArea {
       isMultiWindow: isMultiWin
     });
     SafeArea.lastRefreshHadValidSysTop = topRes.hasValidSysTop;
-    const topVp: number = resolveRestoredTopInsetVp(
+    const restoredTopVp: number = resolveRestoredTopInsetVp(
       statusHiddenNow,
       sysTop,
       cutTop,
@@ -1482,7 +1784,7 @@ export class SafeArea {
       topRes.topInsetVp,
       isMultiWin
     );
-    const sysBarVp: number = topRes.sysStatusBarVp;
+    const restoredSysBarVp: number = topRes.sysStatusBarVp;
 
     const sysBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
     const navBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
@@ -1491,7 +1793,22 @@ export class SafeArea {
     const safePrevBot: number = prevBot !== undefined && Number.isFinite(prevBot) && prevBot >= 8 && prevBot <= 60
       ? Math.ceil(prevBot)
       : 20;
-    const botVp: number = rawBot <= 0 ? safePrevBot : Math.min(60, Math.max(8, Math.ceil(rawBot)));
+
+    const resolvedInsets: FreeWindowInsetsResult = resolveFreeWindowInsetsVp(
+      SafeArea.freeWindowMode,
+      statusHiddenNow,
+      Math.max(sysTopVp, cutTopVp),
+      sysTopVp,
+      rawBot,
+      restoredTopVp,
+      restoredSysBarVp,
+      safePrevBot
+    );
+    const topVp: number = SafeArea.freeWindowMode ? resolvedInsets.topVp : restoredTopVp;
+    const sysBarVp: number = SafeArea.freeWindowMode ? resolvedInsets.sysBarVp : restoredSysBarVp;
+    const botVp: number = SafeArea.freeWindowMode
+      ? resolvedInsets.botVp
+      : (rawBot <= 0 ? safePrevBot : Math.min(60, Math.max(8, Math.ceil(rawBot))));
 
     if (!statusHiddenNow && prevTop !== topVp) {
       AppStorage.setOrCreate('topInset', topVp);
@@ -1507,7 +1824,9 @@ export class SafeArea {
     SafeArea.refreshScreenCorners(win, botVp);
     SafeArea.refreshCutout(win);
     if ((topRes.hasValidSysTop || rawBot > 0) && !statusHiddenNow && !SafeArea.rotationInProgress) {
-      SafeArea.persistInsets(topVp, botVp, sysBarVp);
+      if (!SafeArea.freeWindowMode) {
+        SafeArea.persistInsets(topVp, botVp, sysBarVp);
+      }
     }
   }
 
@@ -1693,13 +2012,23 @@ export class SafeArea {
         } catch (_e) {
         }
       }
-      if (SafeArea.windowStatusCache.isFreeWindowEventBound()) {
+      if (SafeArea.freeWindowBound || SafeArea.windowStatusCache.isFreeWindowEventBound()) {
         try {
           SafeArea.mainWin.off('freeWindowModeChange', SafeArea.onFreeWindowModeChange);
         } catch (_e) {
         }
       }
+      SafeArea.freeWindowBound = false;
+      if (SafeArea.titleBtnBound) {
+        try {
+          SafeArea.mainWin.off('windowTitleButtonRectChange', SafeArea.onTitleButtonRectChange);
+        } catch (_e) {
+        }
+        SafeArea.titleBtnBound = false;
+      }
       SafeArea.windowStatusCache.reset();
+      SafeArea.lastAppliedDecorVisible = -1;
+      SafeArea.lastAppliedDecorDark = -1;
     }
     SafeArea.mainWin = win;
     SafeArea.refreshWindowStatusCache(win);
@@ -1713,10 +2042,11 @@ export class SafeArea {
       } catch (_e) {
       }
     }
-    if (SafeArea.freeWindowApiSupported && !SafeArea.windowStatusCache.isFreeWindowEventBound()) {
+    if (!SafeArea.freeWindowBound) {
       try {
         if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
           win.on('freeWindowModeChange', SafeArea.onFreeWindowModeChange);
+          SafeArea.freeWindowBound = true;
           SafeArea.windowStatusCache.markFreeWindowEventBound(true);
         }
       } catch (_e) {
@@ -1782,14 +2112,32 @@ export class SafeArea {
         } catch (_e) {
         }
       }
-      if (SafeArea.windowStatusCache.isFreeWindowEventBound()) {
+      if (SafeArea.freeWindowBound || SafeArea.windowStatusCache.isFreeWindowEventBound()) {
         try {
           SafeArea.mainWin.off('freeWindowModeChange', SafeArea.onFreeWindowModeChange);
         } catch (_e) {
         }
       }
+      SafeArea.freeWindowBound = false;
+      if (SafeArea.titleBtnBound) {
+        try {
+          SafeArea.mainWin.off('windowTitleButtonRectChange', SafeArea.onTitleButtonRectChange);
+        } catch (_e) {
+        }
+        SafeArea.titleBtnBound = false;
+      }
     }
     SafeArea.windowStatusCache.reset();
+    SafeArea.freeWinFsTracker.reset();
+    SafeArea.freeWindowMode = false;
+    SafeArea.windowDecorHidden = false;
+    SafeArea.lastTitleBtnRightVp = 0;
+    SafeArea.lastTitleBtnWidthVp = 0;
+    SafeArea.lastAppliedDecorVisible = -1;
+    SafeArea.lastAppliedDecorDark = -1;
+    AppStorage.setOrCreate(StorageKeys.FREE_WINDOW_MODE, false);
+    AppStorage.setOrCreate(StorageKeys.WINDOW_DECOR_HIDDEN, false);
+    AppStorage.setOrCreate(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP, 0);
     SafeArea.clearRotationGuardTimer();
     SafeArea.clearPostRotateOrientTimer();
     SafeArea.rotationInProgress = false;
@@ -1860,6 +2208,7 @@ export class SafeArea {
     } catch (_e) {
       SafeArea.barApplied = false;
     }
+    SafeArea.syncFreeWindowDecorButtonTheme(SafeArea.mainWin, effectiveDark, force);
   }
 
   static enterPlayerOrientationScope(token: string): void {
@@ -1882,6 +2231,9 @@ export class SafeArea {
     if (!activeNow) {
       if (SafeArea.landscapeMultiWinCoord.wantEnabled() || SafeArea.landscapeMultiWinCoord.isApplied()) {
         void SafeArea.syncLandscapeMultiWindow(false);
+      }
+      if (SafeArea.mainWin !== null && SafeArea.freeWinFsTracker.hasPendingRestore()) {
+        void SafeArea.applyFreeWindowFullscreenTransition(SafeArea.mainWin, false);
       }
       if (SafeArea.onPlayerScopeEmptyHook !== null) {
         SafeArea.onPlayerScopeEmptyHook();
@@ -2238,7 +2590,7 @@ export class SafeArea {
       if (SafeArea.windowStatusCache.needsFallbackRefresh()) {
         SafeArea.refreshWindowStatusCache(win);
       }
-      if (SafeArea.freeWindowApiSupported && SafeArea.windowStatusCache.needsFreeWindowFallbackRefresh()) {
+      if (SafeArea.windowStatusCache.needsFreeWindowFallbackRefresh()) {
         SafeArea.refreshFreeWindowModeCache(win);
       }
       isFloating = SafeArea.windowStatusCache.isFloating();
@@ -2411,6 +2763,7 @@ export class SafeArea {
     }
     const tasks: Array<Promise<void>> = [
       SafeArea.syncLandscapeMultiWindow(false).catch(() => {}),
+      SafeArea.applyFreeWindowFullscreenTransition(win, false).catch(() => {}),
       SafeArea.syncActiveSystemBarVisibility(win, true).catch(() => {})
     ];
     if (needOrientRestore) {
@@ -2706,6 +3059,9 @@ export class SafeArea {
     }
     fsTasks.push(
       SafeArea.syncLandscapeMultiWindowForPlayer(fullscreen, portraitVideo).catch(() => {})
+    );
+    fsTasks.push(
+      SafeArea.applyFreeWindowFullscreenTransition(win, fullscreen).catch(() => {})
     );
     fsTasks.push(
       SafeArea.syncActiveSystemBarVisibility(win, !expectsRotation && !SafeArea.rotationInProgress).catch(() => {})

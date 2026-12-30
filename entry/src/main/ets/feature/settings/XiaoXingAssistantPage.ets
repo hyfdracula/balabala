@@ -50,6 +50,7 @@ export struct XiaoXingAssistantPage {
 
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('xiaoxing_assistant');
   @StorageLink('topInset') topInset: number = 40;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -356,7 +357,7 @@ export struct XiaoXingAssistantPage {
       }
       .width('100%')
       .height(FloatingBarSpec.SINGLE_H)
-      .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp) })
+      .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp) + this.titleBtnRightReserveVp })
       .margin({ top: FloatingBarSpec.titleTopPad(this.topInset) })
       .alignItems(VerticalAlign.Center)
     }

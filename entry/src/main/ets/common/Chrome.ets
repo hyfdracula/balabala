@@ -783,7 +783,10 @@ export struct ShellBottomSpacer {
   }
 
   build() {
-    Blank().height(this.resolvedHeightVp())
+    Row()
+      .width('100%')
+      .height(this.resolvedHeightVp())
+      .hitTestBehavior(HitTestMode.None)
   }
 }
 
@@ -809,7 +812,10 @@ export struct SubPageBottomSpacer {
   }
 
   build() {
-    Blank().height(this.resolvedHeightVp())
+    Row()
+      .width('100%')
+      .height(this.resolvedHeightVp())
+      .hitTestBehavior(HitTestMode.None)
   }
 }
 
@@ -1186,6 +1192,7 @@ export struct SubPageHeader {
 
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -1237,7 +1244,7 @@ export struct SubPageHeader {
       ? (this.rightLeadingSymbol !== undefined ? 114 : 96)
       : (this.rightSymbol !== undefined ? 54 : 12);
     const pad: number = resolvePagePad(this.winWidthVp);
-    return Math.max(112, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
+    return Math.max(112, this.winWidthVp - this.titleBtnRightReserveVp - pad * 2 - 40 - 10 - rightReserve);
   }
 
   build() {
@@ -1350,7 +1357,7 @@ export struct SubPageHeader {
       .width('100%')
       .padding({
         left: resolvePagePad(this.winWidthVp),
-        right: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp) + this.titleBtnRightReserveVp,
         top: FloatingBarSpec.titleTopPad(this.topInset),
         bottom: 8
       })

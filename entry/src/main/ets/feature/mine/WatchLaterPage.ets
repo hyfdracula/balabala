@@ -53,6 +53,7 @@ const WL_FILTER_TABS: SegmentOption[] = [
 export struct WatchLaterPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -383,7 +384,7 @@ export struct WatchLaterPage {
       .alignItems(HorizontalAlign.Start)
       .padding({
         left: resolvePagePad(this.winWidthVp),
-        right: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp) + this.titleBtnRightReserveVp,
         top: FloatingBarSpec.titleTopPad(this.topInset),
         bottom: 8
       })

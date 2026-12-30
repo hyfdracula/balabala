@@ -56,6 +56,8 @@ import {
   FONT_SCALE_MIN,
   FONT_SCALE_PRESETS,
   FONT_SCALE_SYSTEM,
+  PC_UI_SCALE_DEFAULT,
+  PC_UI_SCALE_PRESETS,
   ScalePreset,
   UI_SCALE_MAX,
   UI_SCALE_MIN,
@@ -63,7 +65,9 @@ import {
   UI_SCALE_SYSTEM,
   fontScaleSummary,
   normalizeFontScale,
+  normalizePcUiScale,
   normalizeUiScale,
+  pcUiScaleSummary,
   uiScaleSummary
 } from '../../common/DisplayScale';
 import { Haptics } from '../../common/Haptics';
@@ -256,16 +260,19 @@ export struct SettingsAppearancePage {
   @StorageLink('sysFontScale') sysFontScale: number = 1.0;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink('effectiveUiScale') effectiveUiScale: number = 1.0;
+  @StorageLink(StorageKeys.FREE_WINDOW_MODE) freeWindowMode: boolean = false;
   @StorageLink('uiScaleClamped') uiScaleClamped: boolean = false;
   @StorageLink('uiScaleSupported') uiScaleSupported: boolean = true;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'fontScale' | 'uiScale' | 'layout' | 'dynLayout' | 'anim' | 'topBarW' | 'dockW' | 'dockL' | 'dockHeight' | 'startTab' | 'homeTab' | 'homeSwipe' | 'upTab'
+  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'fontScale' | 'uiScale' | 'pcUiScale' | 'layout' | 'dynLayout' | 'anim' | 'topBarW' | 'dockW' | 'dockL' | 'dockHeight' | 'startTab' | 'homeTab' | 'homeSwipe' | 'upTab'
   @State private sheetOpen: boolean = false;
   @State private fontSliderPct: number = 100;
   @State private fontSliding: boolean = false;
   @State private uiSliderPct: number = 100;
   @State private uiSliding: boolean = false;
+  @State private pcUiSliderPct: number = 135;
+  @State private pcUiSliding: boolean = false;
   @State private dockOffsetSlider: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @State private dockOffsetSliding: boolean = false;
   @State private tabletPreviewCollapsed: boolean = false;
@@ -390,8 +397,14 @@ export struct SettingsAppearancePage {
       this.fontSliding = false;
     } else if (kind === 'uiScale') {
       const base: number = this.cfg.uiScale === UI_SCALE_SYSTEM ? this.effectiveUiScale : this.cfg.uiScale;
-      this.uiSliderPct = Math.max(75, Math.min(125, Math.round(base * 100)));
+      this.uiSliderPct = Math.max(75, Math.min(160, Math.round(base * 100)));
       this.uiSliding = false;
+    } else if (kind === 'pcUiScale') {
+      const base: number = this.cfg.pcUiScale === PC_UI_SCALE_DEFAULT
+        ? (this.freeWindowMode ? this.effectiveUiScale : 1.35)
+        : this.cfg.pcUiScale;
+      this.pcUiSliderPct = Math.max(75, Math.min(160, Math.round(base * 100)));
+      this.pcUiSliding = false;
     } else if (kind === 'dockHeight') {
       this.dockOffsetSlider = normalizeDockBottomOffset(this.cfg.dockBottomOffsetVp);
       this.dockOffsetSliding = false;
@@ -422,13 +435,38 @@ export struct SettingsAppearancePage {
     const normalized: number = normalizeUiScale(nextScale);
     this.uiSliding = false;
     const displayBase: number = normalized === UI_SCALE_SYSTEM ? 1.0 : normalized;
-    this.uiSliderPct = Math.max(75, Math.min(125, Math.round(displayBase * 100)));
+    this.uiSliderPct = Math.max(75, Math.min(160, Math.round(displayBase * 100)));
     this.save((c: AppSettings) => {
       c.uiScale = normalized;
     });
     if (showTip) {
       Toast.ok('界面缩放已设为「' + uiScaleSummary(normalized) + '」');
     }
+  }
+
+  private commitPcUiScale(nextScale: number, showTip: boolean = false): void {
+    const normalized: number = normalizePcUiScale(nextScale);
+    this.pcUiSliding = false;
+    const displayBase: number = normalized === PC_UI_SCALE_DEFAULT ? 1.0 : normalized;
+    this.pcUiSliderPct = Math.max(75, Math.min(160, Math.round(displayBase * 100)));
+    this.save((c: AppSettings) => {
+      c.pcUiScale = normalized;
+    });
+    if (showTip) {
+      Toast.ok('电脑模式界面缩放已设为「' + pcUiScaleSummary(normalized) + '」');
+    }
+  }
+
+  private pcUiBadgeText(): string {
+    if (this.pcUiSliding) {
+      return this.pcUiSliderPct + '%';
+    }
+    if (this.cfg.pcUiScale === PC_UI_SCALE_DEFAULT) {
+      return this.freeWindowMode
+        ? ('跟随全局 · ' + Math.round(this.effectiveUiScale * 100) + '%')
+        : '跟随全局';
+    }
+    return pcUiScaleSummary(this.cfg.pcUiScale);
   }
 
   private commitDockBottomOffset(nextVal: number, showTip: boolean = false): void {
@@ -1008,7 +1046,7 @@ export struct SettingsAppearancePage {
               Slider({
                 value: this.uiSliderPct,
                 min: 75,
-                max: 125,
+                max: 160,
                 step: 5,
                 style: SliderStyle.OutSet
               })
@@ -1017,7 +1055,7 @@ export struct SettingsAppearancePage {
                 .blockColor('#FFFFFF')
                 .trackColor(this.pal.surface3)
                 .onChange((v: number, mode: SliderChangeMode) => {
-                  const snapped: number = Math.max(75, Math.min(125, Math.round(v / 5) * 5));
+                  const snapped: number = Math.max(75, Math.min(160, Math.round(v / 5) * 5));
                   this.uiSliderPct = snapped;
                   if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
                     this.uiSliding = true;
@@ -1040,7 +1078,7 @@ export struct SettingsAppearancePage {
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
-                const nextPct: number = Math.min(125, this.uiSliderPct + 5);
+                const nextPct: number = Math.min(160, this.uiSliderPct + 5);
                 this.commitUiScale(nextPct / 100, false);
               })
             }
@@ -1060,7 +1098,7 @@ export struct SettingsAppearancePage {
                 .maxFontScale(1.1)
                 .maxLines(1)
               Blank()
-              Text('125% 放大')
+              Text('160% 大屏')
                 .fontSize(11)
                 .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
@@ -1093,6 +1131,238 @@ export struct SettingsAppearancePage {
                   this.commitUiScale(p.scale, false);
                 })
             }, (p: ScalePreset) => 'us_' + p.shortLabel)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: Math.max(26, this.bottomInset + 20) })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: Math.max(260, Math.min(560, Math.round(this.winHeightVp * 0.72))) })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+    } else if (this.activeSheet === 'pcUiScale') {
+      Scroll() {
+        Column({ space: 14 }) {
+          Row({ space: 6 }) {
+            Text('电脑模式界面缩放')
+              .fontSize(Tokens.fsSection)
+              .minFontSize(13)
+              .maxFontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.pal.fg)
+              .maxFontScale(1.12)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
+              .layoutWeight(1)
+            if (this.cfg.pcUiScale !== PC_UI_SCALE_DEFAULT) {
+              Text('恢复跟随')
+                .id('pc_ui_scale_sheet_reset_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.accent)
+                .maxFontScale(1.1)
+                .maxLines(1)
+                .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.accentSoft)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitPcUiScale(PC_UI_SCALE_DEFAULT, true);
+                })
+            }
+            Text(this.pcUiBadgeText())
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.pal.accent)
+              .maxFontScale(1.1)
+              .maxLines(1)
+              .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.surface2)
+              .flexShrink(0)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.aspectratio'))
+                .fontSize(16)
+                .maxFontScale(1.15)
+                .fontColor([this.pal.accent])
+              Text(this.freeWindowMode
+                ? ('当前处于自由窗口/电脑模式 · 视口 ' + this.winWidthVp + ' vp · 生效 ' + Math.round(this.effectiveUiScale * 100) + '%')
+                : '当前为非自由窗口态，此比例将在进入电脑模式或自由多窗时自动生效')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxFontScale(1.15)
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Text('专为 MatePad 电脑模式与 2in1 自由窗口设计的独立缩放：可将偏小的按钮、导航栏与文字放大至 125%~160%，切回平板常规模式时自动还原平板原有比例，互不干扰。')
+              .fontSize(11.5)
+              .lineHeight(17)
+              .fontColor(this.pal.dim)
+              .maxFontScale(1.15)
+              .width('100%')
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.5, color: this.pal.line })
+
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text('跟随全局界面缩放')
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxFontScale(1.15)
+              Text('关闭后可为电脑模式/自由窗口单独指定放大比例')
+                .fontSize(11.5)
+                .fontColor(this.pal.dim2)
+                .maxFontScale(1.15)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            SettingsSwitch({
+              isOn: this.cfg.pcUiScale === PC_UI_SCALE_DEFAULT,
+              onChanged: (val: boolean) => {
+                if (val) {
+                  this.commitPcUiScale(PC_UI_SCALE_DEFAULT, false);
+                } else {
+                  const fallback: number = Math.max(UI_SCALE_MIN, Math.min(UI_SCALE_MAX, this.pcUiSliderPct / 100));
+                  this.commitPcUiScale(fallback, false);
+                }
+              }
+            })
+          }
+          .id('pc_ui_scale_sheet_follow_toggle')
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(this.pal.surface2)
+          .alignItems(VerticalAlign.Center)
+
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.minus'))
+                  .fontSize(15)
+                  .maxFontScale(1.1)
+                  .fontColor([this.pal.fg])
+              }
+              .id('pc_ui_scale_sheet_minus_btn')
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(this.pal.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                const nextPct: number = Math.max(75, this.pcUiSliderPct - 5);
+                this.commitPcUiScale(nextPct / 100, false);
+              })
+
+              Slider({
+                value: this.pcUiSliderPct,
+                min: 75,
+                max: 160,
+                step: 5,
+                style: SliderStyle.OutSet
+              })
+                .id('pc_ui_scale_sheet_slider')
+                .layoutWeight(1)
+                .selectedColor(this.pal.accent)
+                .blockColor('#FFFFFF')
+                .trackColor(this.pal.surface3)
+                .onChange((v: number, mode: SliderChangeMode) => {
+                  const snapped: number = Math.max(75, Math.min(160, Math.round(v / 5) * 5));
+                  this.pcUiSliderPct = snapped;
+                  if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                    this.pcUiSliding = true;
+                  } else {
+                    Haptics.tick();
+                    this.commitPcUiScale(snapped / 100, false);
+                  }
+                })
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.plus'))
+                  .fontSize(15)
+                  .maxFontScale(1.1)
+                  .fontColor([this.pal.fg])
+              }
+              .id('pc_ui_scale_sheet_plus_btn')
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(this.pal.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                const nextPct: number = Math.min(160, this.pcUiSliderPct + 5);
+                this.commitPcUiScale(nextPct / 100, false);
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row() {
+              Text('75% 紧凑')
+                .fontSize(11)
+                .fontColor(this.pal.dim2)
+                .maxFontScale(1.1)
+                .maxLines(1)
+              Blank()
+              Text('125% 舒适')
+                .fontSize(11)
+                .fontColor(this.pal.dim2)
+                .maxFontScale(1.1)
+                .maxLines(1)
+              Blank()
+              Text('160% 超大')
+                .fontSize(11)
+                .fontColor(this.pal.dim2)
+                .maxFontScale(1.1)
+                .maxLines(1)
+            }
+            .width('100%')
+            .padding({ left: this.winWidthVp < 350 ? 4 : 36, right: this.winWidthVp < 350 ? 4 : 36 })
+          }
+          .width('100%')
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(PC_UI_SCALE_PRESETS, (p: ScalePreset) => {
+              Text(p.label + ' ' + p.shortLabel)
+                .id('pc_ui_scale_sheet_preset_' + String(Math.round(p.scale * 100)))
+                .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.15)
+                .fontWeight(this.cfg.pcUiScale !== PC_UI_SCALE_DEFAULT && Math.abs(this.cfg.pcUiScale - p.scale) < 0.005
+                  ? FontWeight.Bold
+                  : FontWeight.Medium)
+                .fontColor(this.presetChipFg(this.cfg.pcUiScale !== PC_UI_SCALE_DEFAULT && Math.abs(this.cfg.pcUiScale - p.scale) < 0.005))
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.presetChipBg(this.cfg.pcUiScale !== PC_UI_SCALE_DEFAULT && Math.abs(this.cfg.pcUiScale - p.scale) < 0.005))
+                .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                .accessibilityText(p.label + (this.cfg.pcUiScale !== PC_UI_SCALE_DEFAULT && Math.abs(this.cfg.pcUiScale - p.scale) < 0.005 ? '，已选中' : ''))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitPcUiScale(p.scale, false);
+                })
+            }, (p: ScalePreset) => 'pcus_' + p.shortLabel)
           }
           .width('100%')
         }
@@ -2173,13 +2443,45 @@ export struct SettingsAppearancePage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.aspectratio'),
                   title: '界面缩放',
-                  subtitle: '整体调节卡片、图标与控件显示密度（不影响视频画质）',
+                  subtitle: '整体调节卡片、图标与控件显示密度（75%~160%，不影响视频画质）',
                   valueText: uiScaleSummary(this.cfg.uiScale),
                   showArrow: false,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_scale', 140),
                   onTap: () => { this.openSheet('uiScale'); }
                 })
+                SettingsDivider()
+                Row() {
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.rectangle_on_rectangle'),
+                    title: '电脑模式独立界面缩放',
+                    subtitle: '在电脑模式或自由窗口下单独放大按钮与界面（75%~160%），切回平板自动还原',
+                    valueText: pcUiScaleSummary(this.cfg.pcUiScale),
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_scale', 140),
+                    onTap: () => { this.openSheet('pcUiScale'); }
+                  })
+                }
+                .id('settings_appearance_pc_ui_scale_row')
+                .width('100%')
+                SettingsDivider()
+                Row() {
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.uiwindow_split_1x2'),
+                    title: '电脑模式沉浸式标题栏',
+                    subtitle: '隐藏自由窗口白色系统标题栏，使顶部导航栏与窗口三键融合排布（空白处可拖动窗口）',
+                    isOn: this.cfg.pcImmersiveTitleBar,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_scale', 140),
+                    onChanged: (val: boolean) => {
+                      this.save((c: AppSettings) => { c.pcImmersiveTitleBar = val; });
+                      Toast.ok(val ? '已开启电脑模式沉浸式标题栏' : '已恢复系统默认窗口标题栏');
+                    }
+                  })
+                }
+                .id('settings_appearance_pc_immersive_title_toggle')
+                .width('100%')
               }
               .width('100%')
               .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))

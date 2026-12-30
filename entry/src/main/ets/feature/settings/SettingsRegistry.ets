@@ -192,9 +192,20 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_font_ui_scale',
-    title: '字体大小与界面缩放（含底栏完全跟随系统界面缩放）',
+    title: '字体大小与界面缩放（含电脑模式独立缩放与底栏跟随缩放）',
     subtitle: '外观与显示 → 外观设置 → 显示与缩放',
-    keywords: '字体 字体大小 字号 大字 小字 放大 缩小 界面缩放 缩放 显示大小 显示比例 密度 DPI 适老 底栏缩放 底栏跟随系统 跟随缩放',
+    keywords: '字体 字体大小 字号 大字 小字 放大 缩小 界面缩放 缩放 显示大小 显示比例 密度 DPI 适老 底栏缩放 底栏跟随系统 跟随缩放 电脑模式 PC 2in1 自由窗口 偏小 MatePad',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'scale',
+    basic: true,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_pc_free_window_chrome',
+    title: '电脑模式沉浸式标题栏与独立界面缩放',
+    subtitle: '外观与显示 → 外观设置 → 显示与缩放',
+    keywords: '电脑模式 PC 2in1 自由窗口 标题栏 沉浸式标题栏 窗口标题栏 白条 三键 最小化 最大化 关闭 缩放 界面缩放 按钮偏小 MatePad Edge',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'scale',
@@ -669,6 +680,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'show_controls_on_auto_play',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_show_cover',
+    title: '播放页显示封面（关闭后直接显示视频首帧）',
+    simpleTitle: '播放页显示封面',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '播放页显示封面 播放页封面 播放界面封面 关闭封面 关闭播放页封面 关闭播放界面封面 隐藏封面 不显示封面 首帧 视频首帧 第一帧 视频画面第一帧 封面异常 竖屏封面 直播封面 开关',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'player_show_cover',
     basic: true,
     simpleId: 'play_settings'
   },

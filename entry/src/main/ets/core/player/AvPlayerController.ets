@@ -142,6 +142,10 @@ import {
   SystemPipTemplateSpec
 } from './SystemPipLifecycleRules';
 
+import {
+  resolveShowFirstFrameOnPrepare
+} from '../../feature/player/PlayerCoverDisplayPolicy';
+
 export { computeVideoRenderBox, resolveEffectiveVideoAspectMode, VideoRenderBox } from './PlaybackTransport';
 
 export interface PlayerCallbacks {
@@ -3571,18 +3575,48 @@ export class AvPlayerController implements SystemMediaHost {
       } catch (_se) {
       }
     }
-    this.armPrepareWatchdog(gen, attempt);
-    av.prepare().catch((err: BusinessError) => {
+    const startNativePrepare = (): void => {
       if (this.disposed || this.player !== av || gen !== this.loadGen || attempt !== this.attemptGen) {
         return;
       }
-      const realState: string = this.getNativeState(av);
-      if (realState === 'idle' || realState === 'released') {
+      if (this.getNativeState(av) !== 'initialized') {
         return;
       }
-      this.hadFatalError = true;
-      this.handlePlaybackError(gen, attempt, '准备播放失败: ' + err.message);
-    });
+      this.armPrepareWatchdog(gen, attempt);
+      av.prepare().catch((err: BusinessError) => {
+        if (this.disposed || this.player !== av || gen !== this.loadGen || attempt !== this.attemptGen) {
+          return;
+        }
+        const realState: string = this.getNativeState(av);
+        if (realState === 'idle' || realState === 'released') {
+          return;
+        }
+        this.hadFatalError = true;
+        this.handlePlaybackError(gen, attempt, '准备播放失败: ' + err.message);
+      });
+    };
+    if (this.currentDashMode === 'local') {
+      const localCfg: AppSettings = PrefsStore.settings();
+      const showLocalFirstFrame: boolean = resolveShowFirstFrameOnPrepare({
+        pureAudioStream: this.pureAudioStream,
+        isLiveStream: false,
+        pendingSeekMs: this.pendingSeekMs,
+        autoPlayNextPrepare: this.autoPlayNextPrepare,
+        playerShowCover: localCfg.playerShowCover
+      });
+      if (showLocalFirstFrame) {
+        try {
+          void av.setPlaybackStrategy({ showFirstFrameOnPrepare: true }).then(() => {
+            startNativePrepare();
+          }, () => {
+            startNativePrepare();
+          });
+          return;
+        } catch (_lse) {
+        }
+      }
+    }
+    startNativePrepare();
   }
 
   private notifyMatchedQualityBySize(width: number, height: number): void {
@@ -5567,7 +5601,13 @@ export class AvPlayerController implements SystemMediaHost {
         const strategy: media.PlaybackStrategy = {
           preferredBufferDuration: bufPlan.preferredBufferDuration,
           preferredBufferDurationForPlaying: bufPlan.preferredBufferDurationForPlaying,
-          showFirstFrameOnPrepare: !isSeekStart,
+          showFirstFrameOnPrepare: resolveShowFirstFrameOnPrepare({
+            pureAudioStream: this.pureAudioStream,
+            isLiveStream: false,
+            pendingSeekMs: this.pendingSeekMs,
+            autoPlayNextPrepare: this.autoPlayNextPrepare,
+            playerShowCover: cfgNow.playerShowCover
+          }),
           preferredHdr: wantHdr
         };
         if (startTrack.width > 0 && startTrack.height > 0) {
@@ -5718,7 +5758,13 @@ export class AvPlayerController implements SystemMediaHost {
             : Math.min(20, Math.max(10, cfgNow.bufferDurationSec * 2));
           directStrategy.preferredBufferDuration = directBuf;
           directStrategy.preferredBufferDurationForPlaying = 0.15;
-          directStrategy.showFirstFrameOnPrepare = !this.pureAudioStream && this.pendingSeekMs <= 1500;
+          directStrategy.showFirstFrameOnPrepare = resolveShowFirstFrameOnPrepare({
+            pureAudioStream: this.pureAudioStream,
+            isLiveStream: false,
+            pendingSeekMs: this.pendingSeekMs,
+            autoPlayNextPrepare: this.autoPlayNextPrepare,
+            playerShowCover: cfgNow.playerShowCover
+          });
           directStrategy.preferredHdr = !this.pureAudioStream && cfgNow.hdrPlayEnabled && SafeArea.isDisplayHdrSupported();
         }
         this.sourceGen = gen;

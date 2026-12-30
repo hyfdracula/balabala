@@ -210,7 +210,13 @@ export default class EntryAbility extends UIAbility {
       DisplayScale.setDensityRefreshCallback(() => {
         Adaptive.refreshFromWindow(true, false);
       });
-      DisplayScale.initAbility(this.context, cfg.fontScale, cfg.uiScale);
+      DisplayScale.initAbility(this.context, cfg.fontScale, cfg.uiScale, cfg.pcUiScale);
+    });
+    this.runInitStep('free_window_prefs_hook', () => {
+      PrefsStore.setPcImmersiveTitleBarHook((enabled: boolean) => {
+        SafeArea.setPcImmersiveTitleBarEnabled(enabled);
+      });
+      SafeArea.setPcImmersiveTitleBarEnabled(cfg.pcImmersiveTitleBar);
     });
     this.runInitStep('danmaku_font', () => {
       DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
@@ -866,6 +872,7 @@ export default class EntryAbility extends UIAbility {
         SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
       }
 
+      SafeArea.syncFreeWindowChromeAfterLoad(win);
       Adaptive.attach(win);
       DisplayScale.attachWindowStage(windowStage, win);
       SafeArea.setKeyboardResize(win);
@@ -947,6 +954,7 @@ export default class EntryAbility extends UIAbility {
           AppCtx.bindWindow(win);
           this.configureImageMemoryCache();
           SafeArea.attach(win);
+          SafeArea.syncFreeWindowChromeAfterLoad(win);
           SafeArea.syncWindowBackground(Tokens.bg, true);
           SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
           Adaptive.attach(win);
@@ -973,6 +981,7 @@ export default class EntryAbility extends UIAbility {
     this.clearColdWarmTimer();
     PrefsStore.flushRecentSeenImmediate();
     AudioPlayerManager.shared().flushSnapshotImmediate();
+    PrefsStore.setPcImmersiveTitleBarHook(null);
     GlassToastWindowRegistry.dispose();
     this.detachWindowStageEvents();
     disposePendingColdLaunchSplash();

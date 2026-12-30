@@ -193,3 +193,66 @@ export function resolveHomeSubChannelSyncPlan(input: HomeSubSyncInput): HomeSubS
     shouldResetBars: shouldResetBars
   };
 }
+
+/**
+ * 首页频道一级懒挂载判定：
+ * - 外层 Swiper + ForEach 在冷启动时会同步实例化全部频道（含 28 个多子频道画布与 31 分区目录），
+ *   容易在 ArkUIRunPageUrl 阶段触发主线程 3s/6s 阻塞（THREAD_BLOCK_3S）；
+ * - 仅当前激活频道或已触发过挂载的频道才构建真实子树，切出后保持已挂载状态不丢滚动与缓存。
+ */
+export function shouldMountHomeChannelPane(isActive: boolean, alreadyMounted: boolean): boolean {
+  return isActive || alreadyMounted;
+}
+
+/**
+ * 判定相邻一级频道是否已到邻页预热时机：
+ * - 冷启动首帧结束后（`neighborPrewarmReady=true`）仅预热当前激活频道左右相邻一页；
+ * - 其余频道继续懒挂载，避免首帧一次性构建全部频道子树。
+ */
+export function shouldPrewarmHomeChannelPane(
+  neighborPrewarmReady: boolean,
+  tabIdx: number,
+  activeTabIdx: number
+): boolean {
+  if (!neighborPrewarmReady) {
+    return false;
+  }
+  if (!Number.isFinite(tabIdx) || !Number.isFinite(activeTabIdx)) {
+    return false;
+  }
+  return Math.abs(Math.floor(tabIdx) - Math.floor(activeTabIdx)) === 1;
+}
+
+/**
+ * 记录多子分区频道已访问过的子频道位掩码（支持最多 30 个子分区）：
+ * - 配合二级懒挂载，首次进入「热门/番剧/排行/直播」仅构建当前激活子画布，切到其他子分区时按需挂载并保活。
+ */
+export function markHomeSubMountedMask(mask: number, idx: number): number {
+  const safeMask: number = Number.isFinite(mask) && mask > 0 ? Math.floor(mask) : 0;
+  if (!Number.isFinite(idx)) {
+    return safeMask;
+  }
+  const cleanIdx: number = Math.floor(idx);
+  if (cleanIdx < 0 || cleanIdx >= 30) {
+    return safeMask;
+  }
+  return safeMask | (1 << cleanIdx);
+}
+
+export function isHomeSubIndexMounted(mask: number, idx: number, activeIdx: number): boolean {
+  if (!Number.isFinite(idx)) {
+    return false;
+  }
+  const cleanIdx: number = Math.floor(idx);
+  if (cleanIdx < 0) {
+    return false;
+  }
+  if (Number.isFinite(activeIdx) && Math.floor(activeIdx) === cleanIdx) {
+    return true;
+  }
+  if (cleanIdx >= 30) {
+    return true;
+  }
+  const safeMask: number = Number.isFinite(mask) && mask > 0 ? Math.floor(mask) : 0;
+  return (safeMask & (1 << cleanIdx)) !== 0;
+}

@@ -70,6 +70,7 @@ export struct SettingsHeader {
   onSearchClose: () => void = () => {};
 
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
@@ -151,7 +152,7 @@ export struct SettingsHeader {
   private titlePillMaxW(): number {
     const rightReserve: number = this.showSearch ? 54 : 12;
     const pad: number = resolvePagePad(this.winWidthVp);
-    return Math.max(150, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
+    return Math.max(150, this.winWidthVp - this.titleBtnRightReserveVp - pad * 2 - 40 - 10 - rightReserve);
   }
 
   build() {
@@ -296,7 +297,7 @@ export struct SettingsHeader {
       .width('100%')
       .padding({
         left: resolvePagePad(this.winWidthVp),
-        right: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp) + this.titleBtnRightReserveVp,
         top: FloatingBarSpec.titleTopPad(this.topInset),
         bottom: 8
       })

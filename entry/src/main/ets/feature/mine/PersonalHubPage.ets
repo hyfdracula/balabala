@@ -194,6 +194,7 @@ export struct PersonalHubPage {
   @Prop mode: string = 'ai'; // 'ai' | 'notes' | 'offline'
   @Prop offlineParam?: OfflineHubRouteParam = undefined;
   @StorageLink('topInset') topInset: number = 40;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -1633,7 +1634,7 @@ export struct PersonalHubPage {
       .alignItems(HorizontalAlign.Start)
       .padding({
         left: resolvePagePad(this.winWidthVp),
-        right: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp) + this.titleBtnRightReserveVp,
         top: FloatingBarSpec.titleTopPad(this.topInset),
         bottom: 8
       })

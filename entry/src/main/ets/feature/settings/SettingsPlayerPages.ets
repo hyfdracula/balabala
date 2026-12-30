@@ -193,6 +193,11 @@ import {
   formatPlayerHideStatusBarToast
 } from '../player/PlayerStatusBarPolicy';
 import {
+  formatAutoPlayOnEnterSubtitle,
+  formatPlayerShowCoverSubtitle,
+  formatPlayerShowCoverToast
+} from '../player/PlayerCoverDisplayPolicy';
+import {
   formatLiveAutoPlaySettingsSubtitle,
   formatLiveBgListenSettingsSubtitle,
   formatLiveBgPlaySettingsSubtitle
@@ -636,6 +641,7 @@ export struct SettingsPlayerPage {
   private behaviorCardY: number = -1;
   private liveBehaviorRowY: number = -1;
   private showControlsOnAutoPlayRowY: number = -1;
+  private playerShowCoverRowY: number = -1;
   private storyAutoVerticalRowY: number = -1;
   private storyAutoAllRowY: number = -1;
   private storyCardHeroRowY: number = -1;
@@ -860,6 +866,8 @@ export struct SettingsPlayerPage {
       rowY = this.liveBehaviorRowY;
     } else if (this.anchorId === 'show_controls_on_auto_play' && this.showControlsOnAutoPlayRowY >= 0) {
       rowY = this.showControlsOnAutoPlayRowY;
+    } else if (this.anchorId === 'player_show_cover' && this.playerShowCoverRowY >= 0) {
+      rowY = this.playerShowCoverRowY;
     } else if (this.anchorId === 'story_auto_vertical' && this.storyAutoVerticalRowY >= 0) {
       rowY = this.storyAutoVerticalRowY;
     } else if (this.anchorId === 'story_auto_all' && this.storyAutoAllRowY >= 0) {
@@ -3323,7 +3331,9 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.play_circle_fill'),
                 title: '进入视频页自动播放',
-                subtitle: '关闭后进入视频、番剧或离线缓存默认停留在封面，单击播放画面任意处即可开始播放（直播间在下方独立控制）',
+                subtitle: this.cfg.playerShowCover
+                  ? '关闭后进入视频、番剧或离线缓存默认停留在封面，单击播放画面任意处即可开始播放（直播间在下方独立控制）'
+                  : formatAutoPlayOnEnterSubtitle(false),
                 isOn: this.cfg.autoPlayOnEnter,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3408,6 +3418,28 @@ export struct SettingsPlayerPage {
                   const rowY: number = Number(n.position.y);
                   if (Number.isFinite(rowY) && rowY >= 0) {
                     this.showControlsOnAutoPlayRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.picture_on_square'),
+                title: '播放页显示封面',
+                subtitle: formatPlayerShowCoverSubtitle(this.simpleSettingsMode),
+                isOn: this.cfg.playerShowCover,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.playerShowCover = v; });
+                  Toast.ok(formatPlayerShowCoverToast(v, false));
+                }
+              })
+                .id('settings_player_show_cover_toggle')
+                .backgroundColor(this.highlightAnchor === 'player_show_cover' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.playerShowCoverRowY = rowY;
                     this.tryScrollStoryQuickSwipeAnchor();
                   }
                 })
@@ -4142,6 +4174,7 @@ export struct SettingsPlayerPage {
               this.hdsOn,
               this.highlightAnchor === 'behavior' ||
                 this.highlightAnchor === 'show_controls_on_auto_play' ||
+                this.highlightAnchor === 'player_show_cover' ||
                 this.highlightAnchor === 'story_auto_vertical' ||
                 this.highlightAnchor === 'story_auto_all' ||
                 this.highlightAnchor === 'story_card_hero' ||

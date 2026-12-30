@@ -16,6 +16,7 @@ import {
 } from '../../common/CoverViewCountPolicy';
 import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
+import { shouldUseLightweightFeedCardShadow } from '../../common/FreeWindowPolicy';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { LaunchCoverChoreoCoordinator } from '../../common/LaunchCoverChoreoCoordinator';
@@ -24,8 +25,8 @@ import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import {
+  ImageDecodeSize,
   resolveFeedCoverSourceSize,
-  resolveHomeLayoutColumns,
   shouldSyncLoadFeedCardCover
 } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -118,6 +119,7 @@ export struct MorphVideoCard {
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
+  @StorageLink(StorageKeys.FREE_WINDOW_MODE) freeWindowMode: boolean = false;
 
   @State private menuOpen: boolean = false;
   @State private dislikeMenuOpen: boolean = false;
@@ -1154,6 +1156,16 @@ export struct MorphVideoCard {
     })
   }
 
+  private coverSourceSize(): ImageDecodeSize {
+    const rect: CardRect = this.currentRect();
+    return resolveFeedCoverSourceSize(
+      this.layoutMode,
+      rect.cols,
+      this.layoutMode === 'large',
+      this.feedWinWidthVp < 380
+    );
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       // 中间独立绽放容器专门承载条目入场 opacity/scale/translate 动画，与内层卡片 clickEffect 触控回弹彻底隔离（#678 同款全仓收口）
@@ -1167,12 +1179,7 @@ export struct MorphVideoCard {
             .height('100%')
             .objectFit(ImageFit.Cover)
             .autoResize(true)
-            .sourceSize(resolveFeedCoverSourceSize(
-              this.layoutMode,
-              resolveHomeLayoutColumns(this.layoutMode),
-              this.layoutMode === 'large',
-              false
-            ))
+            .sourceSize(this.coverSourceSize())
             .draggable(false)
             .syncLoad(this.shouldSyncLoadCover())
             .opacity((this.coverVisible && !this.choreoCoverHidden) ? 1 : 0)
@@ -1563,7 +1570,9 @@ export struct MorphVideoCard {
       .borderRadius(this.homeCardBox().cardRadius)
       .backgroundColor(this.cardShellBg())
       .border(this.cardShellBorder())
-      .shadow(this.homeCardBox().showShadow ? Mat.feedCardShadow(this.hdsOn, this.pal) : undefined)
+      .shadow((this.homeCardBox().showShadow && !shouldUseLightweightFeedCardShadow(this.freeWindowMode))
+        ? Mat.feedCardShadow(this.hdsOn, this.pal)
+        : undefined)
       .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.homeCardBox().showCardChrome ? 0.96 : 0.985 })
       .gesture(

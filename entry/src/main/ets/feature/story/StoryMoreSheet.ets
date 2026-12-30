@@ -43,6 +43,12 @@ import {
 } from '../player/PlayerControlLayout';
 import { VERTICAL_LANDSCAPE_FS_BTN_DEFAULT } from '../player/PlayerFsOrientSwitchRules';
 import {
+  PLAYER_SHOW_COVER_DEFAULT,
+  formatPlayerShowCoverStatusLabel,
+  formatPlayerShowCoverToast,
+  formatStoryMoreShowCoverSubtitle
+} from '../player/PlayerCoverDisplayPolicy';
+import {
   isStoryAutoModeActive,
   resolveStoryAutoModeToggleUpdate,
   StoryAutoModeToggleUpdate
@@ -186,6 +192,7 @@ export struct StoryMoreSheetView {
   @StorageLink(StorageKeys.STORY_AUTO_ALL_VIDEOS) storyAutoAllVideos: boolean = false;
   @StorageLink('longTakeTransitionOn') longTakeTransitionOn: boolean = true;
   @StorageLink(StorageKeys.STORY_CARD_HERO_TRANSITION) storyCardHeroTransition: boolean = STORY_CARD_HERO_TRANSITION_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_SHOW_COVER) playerShowCover: boolean = PLAYER_SHOW_COVER_DEFAULT;
   @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
   @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
 
@@ -1144,6 +1151,43 @@ export struct StoryMoreSheetView {
             PrefsStore.saveSettings(nextCfg);
             Haptics.toggle(nextOn);
             Toast.ok(upd.toastText);
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.picture_on_square'))
+              .fontSize(17)
+              .fontColor([this.playerShowCover ? Tokens.accent : Tokens.dim])
+            Column({ space: 1 }) {
+              Text('播放页显示封面')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(formatStoryMoreShowCoverSubtitle(this.playerShowCover))
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(formatPlayerShowCoverStatusLabel(this.playerShowCover))
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.playerShowCover ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.playerShowCover ? Tokens.accent : Tokens.surface)
+          }
+          .id('story_more_show_cover_toggle')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            const nextOn: boolean = !this.playerShowCover;
+            Haptics.toggle(nextOn);
+            PrefsStore.setPlayerShowCover(nextOn);
+            Toast.ok(formatPlayerShowCoverToast(nextOn, true));
           })
 
           Row({ space: 10 }) {

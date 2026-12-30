@@ -29,6 +29,12 @@ export class StorageKeys {
   static readonly EFFECTIVE_FONT_SCALE: string = 'effectiveFontScale';
   static readonly SYS_FONT_SCALE: string = 'sysFontScale';
   static readonly EFFECTIVE_UI_SCALE: string = 'effectiveUiScale';
+  static readonly PC_UI_SCALE: string = 'pcUiScale';
+  static readonly PC_IMMERSIVE_TITLE_BAR: string = 'pcImmersiveTitleBar';
+  static readonly FREE_WINDOW_MODE: string = 'freeWindowMode';
+  static readonly WINDOW_DECOR_HIDDEN: string = 'windowDecorHidden';
+  static readonly TITLE_BTN_RIGHT_RESERVE_VP: string = 'titleBtnRightReserveVp';
+  static readonly FREE_WINDOW_FS_EXTERNAL_EXIT_TICK: string = 'freeWindowFsExternalExitTick';
   static readonly APPEARANCE_SNAP: string = 'appearanceSnap';
   static readonly APPEARANCE_REV: string = 'appearanceRev';
   static readonly THEME_PALETTE: string = 'themePalette';
@@ -234,6 +240,7 @@ export class StorageKeys {
   static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';
   static readonly PLAYER_TOAST_HINTS_ON: string = 'playerToastHintsOn';
   static readonly SHOW_CONTROLS_ON_AUTO_PLAY: string = 'showControlsOnAutoPlay';
+  static readonly PLAYER_SHOW_COVER: string = 'playerShowCover';
   static readonly SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments';
   static readonly AUTO_SAVE_CACHE_TO_GALLERY: string = 'autoSaveCacheToGallery';
   static readonly BG_OFFLINE_DOWNLOAD: string = 'bgOfflineDownload';

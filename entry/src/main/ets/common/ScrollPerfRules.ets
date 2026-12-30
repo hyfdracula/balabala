@@ -586,46 +586,6 @@ export function resolveInitialColdStartWindowEnd(
   return Math.min(safeLen, Math.max(safeCols * minRows, targetRows * safeCols));
 }
 
-/** 判定首页外层 Swiper 中某个一级频道容器是否已需挂载重型画布（冷启动首帧仅挂载当前激活频道，220ms 后仅预热直接邻页）。 */
-export function shouldMountHomeChannelPane(
-  isActive: boolean,
-  hasMounted: boolean,
-  neighborPrewarmReady: boolean,
-  tabIdx: number,
-  activeTabIdx: number
-): boolean {
-  if (isActive || hasMounted) {
-    return true;
-  }
-  if (!neighborPrewarmReady) {
-    return false;
-  }
-  return Math.abs(Math.floor(tabIdx) - Math.floor(activeTabIdx)) === 1;
-}
-
-/** 记录二级子频道（热门/番剧/排行/直播）已访问位掩码，避免首次切入或冷启动时一次性建树全部 3~12 个子画布。 */
-export function markHomeSubVisitedMask(prevMask: number, subIdx: number): number {
-  const safePrev: number = Number.isFinite(prevMask) ? Math.floor(prevMask) : 0;
-  const safeIdx: number = Math.floor(subIdx);
-  if (safeIdx < 0 || safeIdx >= 30) {
-    return safePrev;
-  }
-  return safePrev | (1 << safeIdx);
-}
-
-/** 判定二级子频道 Swiper 的指定下标是否应挂载 HomeFeedCanvas（仅当前激活子分区及历史已访问子分区保活挂载）。 */
-export function shouldMountHomeSubCanvas(subIdx: number, activeSubIdx: number, visitedMask: number): boolean {
-  const safeIdx: number = Math.floor(subIdx);
-  if (safeIdx === Math.floor(activeSubIdx)) {
-    return true;
-  }
-  if (safeIdx < 0 || safeIdx >= 30) {
-    return true;
-  }
-  const safeMask: number = Number.isFinite(visitedMask) ? Math.floor(visitedMask) : 0;
-  return (safeMask & (1 << safeIdx)) !== 0;
-}
-
 /**
  * 首页信息流卡片封面禁止在主线程强制 syncLoad 同步解码：
  * - 与 CachedAvatarImage 对齐，杜绝冷启动首帧在 ArkUIRunPageUrl 内同步阻塞解码多张本地 JPEG；

@@ -14,6 +14,11 @@ import {
   formatPlayerHideStatusBarToast,
   PLAYER_HIDE_STATUS_BAR_DEFAULT
 } from './PlayerStatusBarPolicy';
+import {
+  formatPlayerShowCoverStatusLabel,
+  formatPlayerShowCoverToast,
+  PLAYER_SHOW_COVER_DEFAULT
+} from './PlayerCoverDisplayPolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { SubtitleAiBadge } from '../../common/SubtitleAiBadge';
 import {
@@ -364,6 +369,7 @@ export struct PlayerMoreOptionsSheetView {
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
   @StorageLink(StorageKeys.SHOW_CONTROLS_ON_AUTO_PLAY) showControlsOnAutoPlay: boolean = PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_SHOW_COVER) playerShowCover: boolean = PLAYER_SHOW_COVER_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_HIDE_STATUS_BAR) playerHideStatusBar: boolean = PLAYER_HIDE_STATUS_BAR_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.PLAYER_PANEL_TOP_ROUNDED) playerPanelTopRounded: boolean = PLAYER_PANEL_TOP_ROUNDED_DEFAULT;
@@ -2140,6 +2146,30 @@ export struct PlayerMoreOptionsSheetView {
               Haptics.toggle(nextOn);
               PrefsStore.setShowControlsOnAutoPlay(nextOn);
               Toast.ok(nextOn ? '已开启自动播放时弹出播放控件' : '已关闭起播自动弹出控件，自动与手动起播均保持纯净画面');
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
+          Text('播放页封面')
+            .fontSize(12)
+            .fontColor(Tokens.dim)
+          Blank()
+          Text(formatPlayerShowCoverStatusLabel(this.playerShowCover))
+            .id(this.isLive ? 'live_more_show_cover_toggle' : 'player_more_show_cover_toggle')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.playerShowCover ? Tokens.accentInk : Tokens.fg)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.playerShowCover ? Tokens.accent : Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              const nextOn: boolean = !this.playerShowCover;
+              Haptics.toggle(nextOn);
+              PrefsStore.setPlayerShowCover(nextOn);
+              Toast.ok(formatPlayerShowCoverToast(nextOn, true));
             })
         }
         .width('100%')

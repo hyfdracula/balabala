@@ -33,10 +33,13 @@ import {
 import {
   DisplayScale,
   FONT_SCALE_DEFAULT,
+  PC_UI_SCALE_DEFAULT,
   UI_SCALE_DEFAULT,
   normalizeFontScale,
+  normalizePcUiScale,
   normalizeUiScale
 } from '../../common/DisplayScale';
+import { PC_IMMERSIVE_TITLE_BAR_DEFAULT } from '../../common/FreeWindowPolicy';
 import { normalizeDualSplitRatio, normalizeWideSplitRatio } from '../../common/Adaptive';
 import {
   CAR_AUTO_LARGE_SCREEN_DEFAULT,
@@ -325,6 +328,10 @@ import {
   normalizeLongPressHideControls,
   normalizeShowControlsOnAutoPlay
 } from '../../feature/player/PlayerControlsVisibilityPolicy';
+import {
+  PLAYER_SHOW_COVER_DEFAULT,
+  normalizePlayerShowCover
+} from '../../feature/player/PlayerCoverDisplayPolicy';
 import {
   STORY_TAP_MODE_DEFAULT,
   StoryTapMode,
@@ -738,7 +745,9 @@ export interface AppSettings extends DockCustomSnapshot {
   pureBlackDark: boolean; // AMOLED 纯黑深色模式（对齐 PiliNara）
   accentId: string;
   fontScale: number; // 0 跟随系统 | 0.80~1.50 独立字体缩放倍率
-  uiScale: number; // 0 跟随系统 | 0.75~1.25 界面显示缩放倍率
+  uiScale: number; // 0 跟随系统 | 0.75~1.60 界面显示缩放倍率
+  pcUiScale: number; // 0 跟随全局界面缩放 | 0.75~1.60 电脑模式/自由窗口独立缩放倍率
+  pcImmersiveTitleBar: boolean; // 电脑模式/自由窗口隐藏白色系统标题栏并融合窗口三键（默认开启）
   hdsOn: boolean;
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
   dockGlassStrength: number; // 0~100 全局沉浸光感强度（兼容沿用 dockGlassStrength 键名；默认 80，≥60 开启随底色自动变深反色，<60 切换固定高对比磨砂）
@@ -864,6 +873,7 @@ export interface AppSettings extends DockCustomSnapshot {
   keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
   playerToastHintsOn: boolean; // 播放期间显示续播、连播、空降跳过、倍速、画质、字幕与手势等轻提示（默认开启）
   showControlsOnAutoPlay: boolean; // 进入视频/切集/直播/小窗自动播放时自动弹出播放控件数秒（默认开启，关闭后直接纯净起播）
+  playerShowCover: boolean; // 播放页（含竖屏连刷与直播间）首帧前与等待播放时显示封面（默认开启，关闭后跳过封面直接显示视频第一帧）
   showFullscreenLockBtn: boolean; // 全屏显示锁屏按钮
   fullscreenClockMode: string; // 'off' | 'controls_only' | 'always'（全屏状态信息显示时机，默认关闭保持现有界面）
   fullscreenClockShowTime: boolean; // 全屏状态信息：显示系统时间（默认 true）
@@ -1206,6 +1216,8 @@ export function defaultAppSettings(): AppSettings {
     accentId: 'pink',
     fontScale: FONT_SCALE_DEFAULT,
     uiScale: UI_SCALE_DEFAULT,
+    pcUiScale: PC_UI_SCALE_DEFAULT,
+    pcImmersiveTitleBar: PC_IMMERSIVE_TITLE_BAR_DEFAULT,
     hdsOn: true,
     materialQuality: 'exquisite',
     dockGlassStrength: DOCK_GLASS_STRENGTH_DEFAULT,
@@ -1330,6 +1342,7 @@ export function defaultAppSettings(): AppSettings {
     keepScreenOn: true,
     playerToastHintsOn: PLAYER_TOAST_HINTS_DEFAULT,
     showControlsOnAutoPlay: PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT,
+    playerShowCover: PLAYER_SHOW_COVER_DEFAULT,
     showFullscreenLockBtn: true,
     fullscreenClockMode: 'off',
     fullscreenClockShowTime: true,
@@ -2339,6 +2352,8 @@ export class PrefsStore {
         out.accentId = mergeStr('accentId', def.accentId);
         out.fontScale = normalizeFontScale(mergeNum('fontScale', def.fontScale));
         out.uiScale = normalizeUiScale(mergeNum('uiScale', def.uiScale));
+        out.pcUiScale = normalizePcUiScale(mergeNum('pcUiScale', def.pcUiScale));
+        out.pcImmersiveTitleBar = mergeBool('pcImmersiveTitleBar', def.pcImmersiveTitleBar);
         out.materialQuality = mergeStr('materialQuality', def.materialQuality);
         out.hdsOn = out.materialQuality !== 'smooth' && mergeBool('hdsOn', def.hdsOn);
         out.dockGlassStrength = normalizeDockGlassStrength(mergeNum('dockGlassStrength', def.dockGlassStrength));
@@ -2527,6 +2542,9 @@ export class PrefsStore {
         out.playerToastHintsOn = normalizePlayerToastHintsOn(mergeBool('playerToastHintsOn', def.playerToastHintsOn));
         out.showControlsOnAutoPlay = normalizeShowControlsOnAutoPlay(
           mergeBool('showControlsOnAutoPlay', def.showControlsOnAutoPlay)
+        );
+        out.playerShowCover = normalizePlayerShowCover(
+          mergeBool('playerShowCover', def.playerShowCover)
         );
         out.showFullscreenLockBtn = mergeBool('showFullscreenLockBtn', def.showFullscreenLockBtn);
         const rawFsClockMode: string = mergeStr('fullscreenClockMode', def.fullscreenClockMode);
@@ -3471,6 +3489,8 @@ export class PrefsStore {
     }
     next.fontScale = normalizeFontScale(next.fontScale);
     next.uiScale = normalizeUiScale(next.uiScale);
+    next.pcUiScale = normalizePcUiScale(next.pcUiScale);
+    next.pcImmersiveTitleBar = next.pcImmersiveTitleBar !== false;
     next.homeColumns = next.homeLayout === 'grid3' ? 3 : (next.homeLayout === 'grid2' ? 2 : 1);
     next.defaultQuality = next.wifiQuality;
     next.dolbyVisionMode = normalizeDolbyVisionMode(next.dolbyVisionMode);
@@ -3867,6 +3887,17 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setPlayerShowCover(enabled: boolean): void {
+    const safe: boolean = normalizePlayerShowCover(enabled);
+    const s: AppSettings = PrefsStore.settings();
+    if (s.playerShowCover === safe) {
+      AppStorage.setOrCreate(StorageKeys.PLAYER_SHOW_COVER, safe);
+      return;
+    }
+    s.playerShowCover = safe;
+    PrefsStore.saveSettings(s);
+  }
+
   static saveAudioMiniRightYRatio(ratio: number): void {
     const safe: number = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0.12;
     const rounded: number = Math.round(safe * 1000) / 1000;
@@ -3877,15 +3908,26 @@ export class PrefsStore {
     PrefsStore.flushPrefSync();
   }
 
+  private static pcImmersiveTitleBarHook: ((enabled: boolean) => void) | null = null;
+
+  static setPcImmersiveTitleBarHook(fn: ((enabled: boolean) => void) | null): void {
+    PrefsStore.pcImmersiveTitleBarHook = fn;
+  }
+
   /** 将全部影响全局 UI 的设置实时广播至 AppStorage，免重启秒生效 */
   static syncRuntimeAppStorage(cfg: AppSettings): void {
     Haptics.enabled = cfg.haptics;
     AppStorage.setOrCreate(StorageKeys.BRIGHTNESS_HAPTICS, cfg.brightnessHaptics);
     AppStorage.setOrCreate(StorageKeys.SEEK_HAPTICS, cfg.seekHaptics);
     AppStorage.setOrCreate(StorageKeys.VOLUME_SLIDE_SENSITIVITY, normalizeVolumeSlideSensitivity(cfg.volumeSlideSensitivity));
-    DisplayScale.syncFromSettings(cfg.fontScale, cfg.uiScale);
+    DisplayScale.syncFromSettings(cfg.fontScale, cfg.uiScale, cfg.pcUiScale);
     AppStorage.setOrCreate('fontScale', cfg.fontScale);
     AppStorage.setOrCreate('uiScale', cfg.uiScale);
+    AppStorage.setOrCreate(StorageKeys.PC_UI_SCALE, cfg.pcUiScale);
+    AppStorage.setOrCreate(StorageKeys.PC_IMMERSIVE_TITLE_BAR, cfg.pcImmersiveTitleBar);
+    if (PrefsStore.pcImmersiveTitleBarHook !== null) {
+      PrefsStore.pcImmersiveTitleBarHook(cfg.pcImmersiveTitleBar);
+    }
     AppStorage.setOrCreate('hdsOn', cfg.hdsOn);
     AppStorage.setOrCreate('materialQuality', cfg.materialQuality);
     AppStorage.setOrCreate('dockGlassStrength', normalizeDockGlassStrength(cfg.dockGlassStrength));
@@ -4054,6 +4096,10 @@ export class PrefsStore {
     AppStorage.setOrCreate(
       StorageKeys.SHOW_CONTROLS_ON_AUTO_PLAY,
       normalizeShowControlsOnAutoPlay(cfg.showControlsOnAutoPlay)
+    );
+    AppStorage.setOrCreate(
+      StorageKeys.PLAYER_SHOW_COVER,
+      normalizePlayerShowCover(cfg.playerShowCover)
     );
     AppStorage.setOrCreate(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS, cfg.sponsorShowBarSegments);
     AppStorage.setOrCreate(

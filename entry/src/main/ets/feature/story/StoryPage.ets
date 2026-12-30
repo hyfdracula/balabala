@@ -253,6 +253,10 @@ import {
   resolvePlayerHeroPopSnapFit
 } from '../player/PlayerHeroTransitionPolicy';
 import {
+  shouldAllowPlayerCoverHeroTransition,
+  shouldRenderStorySlideCover
+} from '../player/PlayerCoverDisplayPolicy';
+import {
   STORY_HISTORY_MIN_WATCH_MS,
   StoryDedupInitialResult,
   StoryEffectiveCompleteAction,
@@ -305,6 +309,7 @@ import {
 } from '../player/PlayerControlLayout';
 import {
   SubReplySheetChromePolicy,
+  resolveStoryCommentSheetFullWidthDocked,
   resolveSubReplySheetChrome
 } from '../player/PlayerInfoBoxStylePolicy';
 import {
@@ -531,6 +536,7 @@ export struct StoryPage {
   @State private sleepTimerSheetOpen: boolean = false;
   @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
   @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
+  @StorageLink(StorageKeys.PLAYER_SHOW_COVER) playerShowCover: boolean = PrefsStore.settings().playerShowCover;
   @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBgStorageChanged') appBgStorageLink: boolean = false;
   private readonly bgListenCtrl: StoryBgListenController = new StoryBgListenController({
     isPageDisposed: (): boolean => this.pageDisposed,
@@ -4665,6 +4671,14 @@ export struct StoryPage {
     return fresh;
   }
 
+  private isStoryCommentFullWidthDocked(): boolean {
+    return resolveStoryCommentSheetFullWidthDocked(
+      this.storyViewportWidth(),
+      this.commentSheetExpanded,
+      BREAKPOINT_SM_END
+    );
+  }
+
   private storyCommentSheetOpts(): SheetOptions {
     const sessionGen: number = this.commentHost.sessionGen;
     const expandedFull: boolean = this.commentSheetExpanded;
@@ -4689,25 +4703,36 @@ export struct StoryPage {
     }, false, !expandedFull, true, this.glassStrength, this.pal, GLASS_REGION_COMMENT);
     opts.scrollSizeMode = ScrollSizeMode.CONTINUOUS;
     opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
-    const sheetChrome: SubReplySheetChromePolicy = resolveSubReplySheetChrome(this.playerInfoBoxStyle, false, false);
-    if (expandedFull) {
-      const vpW: number = this.storyViewportWidth();
-      if (vpW >= BREAKPOINT_SM_END) {
-        opts.width = vpW;
-      }
-      const r: number = sheetChrome.overrideRadius ? sheetChrome.topRadiusVp : (this.isCompactStoryCommentSheet() ? 16 : 20);
-      const bottomR: number = this.isSquareOrWideCommentMode() ? r : 0;
-      opts.radius = { topLeft: r, topRight: r, bottomLeft: bottomR, bottomRight: bottomR };
-    } else if (sheetChrome.overrideRadius) {
-      const bottomR: number = this.isSquareOrWideCommentMode() ? sheetChrome.topRadiusVp : 0;
+    const vpW: number = this.storyViewportWidth();
+    const isFullWidthDocked: boolean = resolveStoryCommentSheetFullWidthDocked(vpW, expandedFull, BREAKPOINT_SM_END);
+    const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
+    const sheetChrome: SubReplySheetChromePolicy = resolveSubReplySheetChrome(
+      this.playerInfoBoxStyle,
+      isFullWidthDocked,
+      isSideSheet
+    );
+    if (expandedFull && vpW >= BREAKPOINT_SM_END) {
+      opts.width = vpW;
+    }
+    if (sheetChrome.overrideRadius) {
+      const bottomR: number = (!isFullWidthDocked && this.isSquareOrWideCommentMode()) ? sheetChrome.topRadiusVp : 0;
       opts.radius = {
         topLeft: sheetChrome.topRadiusVp,
         topRight: sheetChrome.topRadiusVp,
         bottomLeft: bottomR,
         bottomRight: bottomR
       };
+    } else if (expandedFull) {
+      const r: number = this.isCompactStoryCommentSheet() ? 16 : 20;
+      const bottomR: number = this.isSquareOrWideCommentMode() ? r : 0;
+      opts.radius = { topLeft: r, topRight: r, bottomLeft: bottomR, bottomRight: bottomR };
     }
-    const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
+    if (!isSideSheet) {
+      opts.dragBar = sheetChrome.showDragBar;
+    }
+    if (sheetChrome.suppressSideBorder) {
+      opts.borderWidth = { top: 0.5, left: 0, right: 0, bottom: 0 };
+    }
     opts.onWillSpringBackWhenDismiss = (springBackAction: SpringBackAction) => {
       // Story 评论/楼中楼半模态下滑关闭不会被 onWillDismiss 拦截，取消默认回弹避免松手抽搐
       if (isSideSheet && this.commentCtrl.hasSubOrEmote()) {
@@ -5146,9 +5171,12 @@ export struct StoryPage {
     const curKey: string = cur !== null ? storyResolveHeroEntryMatchKey(cur.bvid, cur.aid, cur.roomId) : '';
     const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
     const curH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
-    const cardHeroOn: boolean = storyShouldUseCardHeroTransition(
-      HeroTransition.isEnabled(),
-      PrefsStore.settings().storyCardHeroTransition
+    const cardHeroOn: boolean = shouldAllowPlayerCoverHeroTransition(
+      storyShouldUseCardHeroTransition(
+        HeroTransition.isEnabled(),
+        PrefsStore.settings().storyCardHeroTransition
+      ),
+      this.playerShowCover
     );
     return storyCanHeroPopToCard(
       this.heroMode,
@@ -5373,7 +5401,7 @@ export struct StoryPage {
     }
     if (hasInitialItems) {
       HeroTransition.clearPendingStorySource();
-      if (!storyShouldUseCardHeroTransition(HeroTransition.isEnabled(), PrefsStore.settings().storyCardHeroTransition)) {
+      if (!shouldAllowPlayerCoverHeroTransition(storyShouldUseCardHeroTransition(HeroTransition.isEnabled(), PrefsStore.settings().storyCardHeroTransition), this.playerShowCover)) {
         HeroTransition.clearPendingPlayerSource();
         DiagLog.record('HERO', 'story_card_arm skipped_by_pref');
         return;
@@ -5459,7 +5487,10 @@ export struct StoryPage {
       canPush: (): boolean => {
         if (this.heroMode === STORY_HERO_MODE_CARD) {
           return this.heroCardSource !== null &&
-            storyShouldUseCardHeroTransition(HeroTransition.isEnabled(), PrefsStore.settings().storyCardHeroTransition) &&
+            shouldAllowPlayerCoverHeroTransition(
+              storyShouldUseCardHeroTransition(HeroTransition.isEnabled(), PrefsStore.settings().storyCardHeroTransition),
+              this.playerShowCover
+            ) &&
             !this.heroPushStarted;
         }
         return this.heroSource !== null && HeroTransition.isEnabled() && !this.heroPushStarted;
@@ -8139,6 +8170,7 @@ export struct StoryPage {
       maxTimestampSec: this.storyVideoDurationSec(),
       compact: this.isCompactStoryCommentSheet(),
       expanded: this.commentSheetExpanded,
+      flushDocked: this.isStoryCommentFullWidthDocked(),
       hdsOn: this.isCommentGlassActive(),
       themeDark: this.themeDark,
       onToggleExpand: () => {
@@ -8423,11 +8455,16 @@ export struct StoryPage {
                       .hitTestBehavior(HitTestMode.None)
                   }
 
-                  // 该条首帧未出、退场冻结或发生错误时显示清晰封面（卡片一镜到底飞行层覆盖期隐藏底图杜绝双影错位）
-                  if (
-                    (!this.isSlideFrameVisible(item.id, idx, this.slotVisualRev) || this.heroPopFrozen || (idx === this.currentIndex && this.playError !== '')) &&
-                    !(this.heroActive && this.heroMode === STORY_HERO_MODE_CARD && this.heroFly.active && !this.heroFly.revealing && idx === this.currentIndex)
-                  ) {
+                  // 该条首帧未出、退场冻结或发生错误时显示清晰封面（关闭「播放页显示封面」后跳过占位直显视频首帧）
+                  if (shouldRenderStorySlideCover({
+                    playerShowCover: this.playerShowCover,
+                    frameVisible: this.isSlideFrameVisible(item.id, idx, this.slotVisualRev),
+                    heroPopFrozen: this.heroPopFrozen,
+                    isCurrentSlide: idx === this.currentIndex,
+                    hasPlayError: this.playError !== '',
+                    maskedByCardHeroFlyer: this.heroActive && this.heroMode === STORY_HERO_MODE_CARD && this.heroFly.active && !this.heroFly.revealing && idx === this.currentIndex,
+                    hasCoverSrc: this.resolvedSlideCover(item) !== ''
+                  })) {
                     Image(this.resolvedSlideCover(item))
                       .width('100%')
                       .height('100%')

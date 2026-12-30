@@ -26,6 +26,7 @@ import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRich
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { CommentTimestampBar, EmotePickerBar } from '../../common/RichEmoteText';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
@@ -109,6 +110,7 @@ import { CommentAiSyncResult, CommentThreadController } from '../../core/comment
 import {
   adjustCommentReplyCountInList,
   appendUniqueId,
+  applyOptimisticCommentDislike,
   applyOptimisticCommentLike,
   buildCommentUpSpaceRoute,
   buildLocalBlocklistSnapshot,
@@ -116,6 +118,8 @@ import {
   buildSubReplyPreviewStateSig,
   cloneCommentWithOwnerFlag,
   cloneCommentWithReplyDelta,
+  cloneCommentWithUpdates,
+  CommentDislikeMutation,
   CommentLikeMutation,
   CommentMergeResult,
   computeSubReplyScrollDelayMs,
@@ -131,6 +135,7 @@ import {
   mergeUniqueComments,
   removeCommentByRpid,
   resolveSubDialogFirstPageOutcome,
+  revertOptimisticCommentDislike,
   revertOptimisticCommentLike,
   shouldReloadCommentsOnFilterChange,
   SUB_REPLY_SORT_DEFAULT,
@@ -145,8 +150,12 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  PlayerCommentBoxLayout,
   SubReplySheetBoxLayout,
-  resolveSubReplySheetBoxLayout
+  resolvePlayerCommentBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveSubReplySheetBoxLayout,
+  resolveSubReplySheetChrome
 } from '../player/PlayerInfoBoxStylePolicy';
 import { storyResolveCommentSheetTotal } from './StoryActionCountRules';
 import {
@@ -379,6 +388,7 @@ export struct StoryCommentSheetView {
   @Prop maxTimestampSec: number = 0;
   @Prop compact: boolean = false;
   @Prop expanded: boolean = false;
+  @Prop flushDocked: boolean = false;
   @Prop hdsOn: boolean = false;
   @Prop themeDark: boolean = true;
   onToggleExpand: () => void = () => {};
@@ -1127,9 +1137,16 @@ export struct StoryCommentSheetView {
     }
   }
 
+  private sheetHeaderTopPad(): number {
+    if (this.compact) {
+      return 10;
+    }
+    return resolveSubReplySheetChrome(this.playerInfoBoxStyle, this.flushDocked, false).headerPadTop;
+  }
+
   private sheetBg(): ResourceColor {
     if (!this.hdsOn) {
-      return this.pal.bg;
+      return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
     }
     // 叠加于原生 ImmersiveMaterial / Rosen 玻璃之上的校色薄纱：
     // 浅色下防止纯黑视频舞台将玻璃压灰导致深字对比度不足；深色下防止高亮视频画面冲淡次级信息，同时保留动态光感透射。
@@ -1521,6 +1538,70 @@ export struct StoryCommentSheetView {
         this.syncMainAndSubRootLike(c.rpid, nextLike);
       } else if (!ok) {
         Toast.err('点赞失败');
+      }
+    });
+  }
+
+  private applyDislikeToFeed(feed: StoryCommentSortFeedModel, rpid: string, nextDislike: boolean): void {
+    let changed: boolean = false;
+    const arr: CommentItem[] = feed.comments.slice();
+    for (let i = 0; i < arr.length; i++) {
+      if (arr[i].rpid === rpid) {
+        const cur: CommentItem = arr[i];
+        const nextLiked: boolean = nextDislike ? false : cur.isLiked;
+        const nextCount: number = (nextDislike && cur.isLiked) ? Math.max(0, cur.likeCount - 1) : cur.likeCount;
+        arr[i] = cloneCommentWithUpdates(cur, nextLiked, nextCount, nextDislike);
+        changed = true;
+      }
+    }
+    if (changed) {
+      feed.replaceComments(arr);
+    }
+  }
+
+  private syncMainAndSubRootDislike(rpid: string, nextDislike: boolean): void {
+    if (this.subRoot !== null && this.subRoot.rpid === rpid) {
+      const cur: CommentItem = this.subRoot;
+      const nextLiked: boolean = nextDislike ? false : cur.isLiked;
+      const nextCount: number = (nextDislike && cur.isLiked) ? Math.max(0, cur.likeCount - 1) : cur.likeCount;
+      this.subRoot = cloneCommentWithUpdates(cur, nextLiked, nextCount, nextDislike);
+    }
+    this.applyDislikeToFeed(this.hotFeed, rpid, nextDislike);
+    this.applyDislikeToFeed(this.timeFeed, rpid, nextDislike);
+  }
+
+  private toggleCommentDislike(c: CommentItem): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可点踩评论');
+      return;
+    }
+    const nextDislike: boolean = c.isDisliked !== true;
+    Haptics.tap();
+    void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDislike).then((ok: boolean) => {
+      if (ok && !this.disposed) {
+        this.syncMainAndSubRootDislike(c.rpid, nextDislike);
+      } else if (!ok) {
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '操作失败');
+      }
+    });
+  }
+
+  private toggleSubRootDislike(): void {
+    if (this.subRoot === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可点踩评论');
+      return;
+    }
+    const c: CommentItem = this.subRoot;
+    const nextDislike: boolean = c.isDisliked !== true;
+    Haptics.tap();
+    void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDislike).then((ok: boolean) => {
+      if (ok && !this.disposed) {
+        this.syncMainAndSubRootDislike(c.rpid, nextDislike);
+      } else if (!ok) {
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '操作失败');
       }
     });
   }
@@ -2046,6 +2127,49 @@ export struct StoryCommentSheetView {
     this.toggleSubOrDialogLike(c);
   }
 
+  private toggleSubOrDialogDislike(c: CommentItem): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可点踩评论');
+      return;
+    }
+    const subMut: CommentDislikeMutation = applyOptimisticCommentDislike(this.subReplies, c.rpid);
+    const dlgMut: CommentDislikeMutation = applyOptimisticCommentDislike(this.subDialogReplies, c.rpid);
+    if (!subMut.found && !dlgMut.found) {
+      return;
+    }
+    Haptics.tick();
+    const nextDisliked: boolean = dlgMut.found ? dlgMut.nextDisliked : subMut.nextDisliked;
+    if (subMut.found) {
+      this.subReplies = subMut.list;
+    }
+    if (dlgMut.found) {
+      this.subDialogReplies = dlgMut.list;
+    }
+    void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDisliked).then((ok: boolean) => {
+      if (!ok && !this.disposed) {
+        if (subMut.found) {
+          this.subReplies = revertOptimisticCommentDislike(
+            this.subReplies, c.rpid, subMut.prevDisliked, subMut.prevLiked, subMut.prevLikeCount
+          );
+        }
+        if (dlgMut.found) {
+          this.subDialogReplies = revertOptimisticCommentDislike(
+            this.subDialogReplies, c.rpid, dlgMut.prevDisliked, dlgMut.prevLiked, dlgMut.prevLikeCount
+          );
+        }
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '操作失败，请稍后重试');
+      }
+    });
+  }
+
+  private toggleSubReplyDislike(c: CommentItem, _sIdx: number): void {
+    this.toggleSubOrDialogDislike(c);
+  }
+
+  private toggleSubDialogDislike(c: CommentItem, _dIdx: number): void {
+    this.toggleSubOrDialogDislike(c);
+  }
+
   private isMainMentionPickerVisible(): boolean {
     return this.commentMentionQuery !== null &&
       this.commentMentionQuery.replaceStart !== this.commentMentionDismissedStart;
@@ -2492,7 +2616,7 @@ export struct StoryCommentSheetView {
         .padding({
           left: this.compact ? 14 : 16,
           right: this.compact ? 14 : 16,
-          top: this.compact ? 10 : 18,
+          top: this.sheetHeaderTopPad(),
           bottom: this.compact ? 8 : 10
         })
         .border({ width: { bottom: 0.5 }, color: this.dividerColor() })
@@ -2540,6 +2664,7 @@ export struct StoryCommentSheetView {
                   keyPrefix: 'ssubr_',
                   forceGlass: this.hdsOn,
                   canDelete: BiliVideoApi.canDeleteComment(this.subRoot, this.ownerMid),
+                  showDislike: true,
                   enableTimestamps: true,
                   maxTimestampSec: this.maxTimestampSec,
                   externalActiveSec: this.lastJumpedKey === (this.oid + '_root_' + this.subRoot.rpid) ? this.lastJumpedSec : -1,
@@ -2571,6 +2696,9 @@ export struct StoryCommentSheetView {
                   },
                   onToggleLike: (_rc: CommentItem) => {
                     this.toggleSubRootLike();
+                  },
+                  onToggleDislike: (_rc: CommentItem) => {
+                    this.toggleSubRootDislike();
                   },
                   onReplyRoot: (_rc: CommentItem) => {
                     this.subReplyTarget = null;
@@ -2800,31 +2928,69 @@ export struct StoryCommentSheetView {
                       }
 
                       Row({ space: 4 }) {
+                        if (PrefsStore.settings().swapCommentLikeDislike) {
+                          Row() {
+                            SymbolGlyph(sc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                              .fontSize(15.5)
+                              .fontColor([sc.isDisliked === true ? this.pal.accent : this.dim2Color()])
+                          }
+                          .id('story_sub_dislike_btn_' + sc.rpid)
+                          .accessibilityText(sc.isDisliked === true ? '取消点踩' : '点踩回复')
+                          .constraintSize({ minWidth: 40, minHeight: this.subSpacing().actionMinHeight })
+                          .padding({ top: this.subSpacing().actionPadV, bottom: this.subSpacing().actionPadV, left: 9, right: 9 })
+                          .margin({ left: -8 })
+                          .borderRadius(Tokens.rSm)
+                          .justifyContent(FlexAlign.Center)
+                          .alignItems(VerticalAlign.Center)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                          .onClick(() => { this.toggleSubReplyDislike(sc, sIdx); })
+                        }
+
                         Row({ space: 4 }) {
                           SymbolGlyph(sc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                            .fontSize(15)
+                            .fontSize(15.5)
                             .fontColor([sc.isLiked ? this.pal.accent : this.dim2Color()])
                           Text(sc.likeCount > 0 ? Format.count(sc.likeCount) : '赞')
                             .fontSize(12)
                             .fontWeight(sc.isLiked ? FontWeight.Medium : FontWeight.Normal)
                             .fontColor(sc.isLiked ? this.pal.accent : this.dim2Color())
                         }
+                        .id('story_sub_like_btn_' + sc.rpid)
+                        .accessibilityText(sc.isLiked ? '取消点赞' : '点赞回复')
                         .constraintSize({ minWidth: 50, minHeight: this.subSpacing().actionMinHeight })
                         .padding({ top: this.subSpacing().actionPadV, bottom: this.subSpacing().actionPadV, left: 8, right: 12 })
-                        .margin({ left: -8 })
+                        .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
                         .borderRadius(Tokens.rSm)
                         .alignItems(VerticalAlign.Center)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => { this.toggleSubReplyLike(sc, sIdx); })
 
+                        if (!PrefsStore.settings().swapCommentLikeDislike) {
+                          Row() {
+                            SymbolGlyph(sc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                              .fontSize(15.5)
+                              .fontColor([sc.isDisliked === true ? this.pal.accent : this.dim2Color()])
+                          }
+                          .id('story_sub_dislike_btn_' + sc.rpid)
+                          .accessibilityText(sc.isDisliked === true ? '取消点踩' : '点踩回复')
+                          .constraintSize({ minWidth: 40, minHeight: this.subSpacing().actionMinHeight })
+                          .padding({ top: this.subSpacing().actionPadV, bottom: this.subSpacing().actionPadV, left: 9, right: 9 })
+                          .borderRadius(Tokens.rSm)
+                          .justifyContent(FlexAlign.Center)
+                          .alignItems(VerticalAlign.Center)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                          .onClick(() => { this.toggleSubReplyDislike(sc, sIdx); })
+                        }
+
                         Row({ space: 4 }) {
                           SymbolGlyph($r('sys.symbol.message'))
-                            .fontSize(13.5)
+                            .fontSize(14)
                             .fontColor([this.dim2Color()])
                           Text('回复')
                             .fontSize(12)
                             .fontColor(this.dim2Color())
                         }
+                        .id('story_sub_reply_btn_' + sc.rpid)
                         .constraintSize({ minWidth: 60, minHeight: this.subSpacing().actionMinHeight })
                         .padding({ top: this.subSpacing().actionPadV, bottom: this.subSpacing().actionPadV, left: 10, right: 12 })
                         .borderRadius(Tokens.rSm)
@@ -2957,7 +3123,7 @@ export struct StoryCommentSheetView {
                   )
                 }
               }
-            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + buildChargedCommentStateSig(sc) + '_' + (this.highlightSubRpid === sc.rpid ? 'hl' : '') + '_' + (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies) ? 'd' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + (sc.isDisliked === true ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + buildChargedCommentStateSig(sc) + '_' + (this.highlightSubRpid === sc.rpid ? 'hl' : '') + '_' + (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies) ? 'd' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
 
             ListItem() {
               Column() {
@@ -3055,6 +3221,9 @@ export struct StoryCommentSheetView {
               },
               onToggleLike: (dc: CommentItem, dIdx: number) => {
                 this.toggleSubDialogLike(dc, dIdx);
+              },
+              onToggleDislike: (dc: CommentItem, dIdx: number) => {
+                this.toggleSubDialogDislike(dc, dIdx);
               },
               onSelectReplyTarget: (dc: CommentItem) => {
                 this.subReplyTarget = dc;
@@ -3455,7 +3624,7 @@ export struct StoryCommentSheetView {
       .padding({
         left: this.compact ? 14 : 16,
         right: this.compact ? 14 : 16,
-        top: this.compact ? 10 : 18,
+        top: this.sheetHeaderTopPad(),
         bottom: this.compact ? 8 : 10
       })
       .border({ width: { bottom: 0.5 }, color: this.dividerColor() })
@@ -3510,6 +3679,7 @@ export struct StoryCommentSheetView {
           onBlockAiCommentUser: (c: CommentItem, forceAsk: boolean) => { this.blockAiCommentUser(c, forceAsk); },
           onToggleCommentExpanded: (key: string) => { this.toggleCommentExpanded(key); },
           onToggleCommentLike: (c: CommentItem) => { this.toggleCommentLike(c); },
+          onToggleCommentDislike: (c: CommentItem) => { this.toggleCommentDislike(c); },
           onOpenSubReplies: (c: CommentItem, targetSub?: CommentItem) => { this.openSubReplies(c, false, targetSub); },
           onConfirmDeleteMainComment: (c: CommentItem) => { this.confirmDeleteMainComment(c); },
           onRequestClose: () => { this.onRequestClose(); },
@@ -3549,6 +3719,7 @@ export struct StoryCommentSheetView {
           onBlockAiCommentUser: (c: CommentItem, forceAsk: boolean) => { this.blockAiCommentUser(c, forceAsk); },
           onToggleCommentExpanded: (key: string) => { this.toggleCommentExpanded(key); },
           onToggleCommentLike: (c: CommentItem) => { this.toggleCommentLike(c); },
+          onToggleCommentDislike: (c: CommentItem) => { this.toggleCommentDislike(c); },
           onOpenSubReplies: (c: CommentItem, targetSub?: CommentItem) => { this.openSubReplies(c, false, targetSub); },
           onConfirmDeleteMainComment: (c: CommentItem) => { this.confirmDeleteMainComment(c); },
           onRequestClose: () => { this.onRequestClose(); },
@@ -3908,6 +4079,7 @@ struct StoryCommentSortPane {
   onBlockAiCommentUser: (c: CommentItem, forceAsk: boolean) => void = () => {};
   onToggleCommentExpanded: (key: string) => void = () => {};
   onToggleCommentLike: (c: CommentItem) => void = () => {};
+  onToggleCommentDislike: (c: CommentItem) => void = () => {};
   onOpenSubReplies: (c: CommentItem, targetSub?: CommentItem) => void = () => {};
   onConfirmDeleteMainComment: (c: CommentItem) => void = () => {};
   onRequestClose: () => void = () => {};
@@ -3929,7 +4101,7 @@ struct StoryCommentSortPane {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private buildCommentItemKey(c: CommentItem): string {
-    return c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' +
+    return c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' +
       (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' +
       (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') +
       buildChargedCommentStateSig(c) + '_' + this.aiCommentFilterMode + '_' +
@@ -4158,8 +4330,33 @@ struct StoryCommentSortPane {
     );
   }
 
-  private mainSpacing(): SubReplySheetBoxLayout {
-    return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 16, 14, 2, 2, 32, 36, 7);
+  private mainSpacing(): PlayerCommentBoxLayout {
+    return resolvePlayerCommentBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, false, this.compact, Tokens.pagePad);
+  }
+
+  private mainCardBg(): ResourceColor {
+    if (!this.mainSpacing().showCardChrome) {
+      return Color.Transparent;
+    }
+    return Mat.cardBg(this.hdsOn, this.pal);
+  }
+
+  private mainCardBorder(): BorderOptions {
+    if (!this.mainSpacing().showCardChrome) {
+      return {
+        width: { bottom: 0.5 },
+        color: this.rowDividerColor()
+      };
+    }
+    return Mat.cardBorder(this.hdsOn, this.pal);
+  }
+
+  private cardDimColor(): string {
+    return this.mainSpacing().showCardChrome ? this.pal.dim : this.dimColor();
+  }
+
+  private cardDim2Color(): string {
+    return this.mainSpacing().showCardChrome ? this.pal.dim2 : this.dim2Color();
   }
 
   private rowDividerColor(): ResourceColor {
@@ -4339,10 +4536,10 @@ struct StoryCommentSortPane {
                 }
                 .width('100%')
                 .padding({
-                  left: this.mainSpacing().padH,
-                  right: this.mainSpacing().padH,
-                  top: this.mainSpacing().continuous ? 6 : 2,
-                  bottom: this.mainSpacing().continuous ? 6 : 2
+                  left: this.mainSpacing().foldBarOuterPadH,
+                  right: this.mainSpacing().foldBarOuterPadH,
+                  top: this.mainSpacing().foldBarOuterPadV,
+                  bottom: this.mainSpacing().foldBarOuterPadV
                 })
                 .border(this.mainSpacing().showBottomDivider
                   ? { width: { bottom: 0.5 }, color: this.rowDividerColor() }
@@ -4363,7 +4560,7 @@ struct StoryCommentSortPane {
                         Text(PrefsStore.formatUpName(c.mid, c.uname))
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.dimColor())
+                          .fontColor(this.cardDimColor())
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
@@ -4420,9 +4617,9 @@ struct StoryCommentSortPane {
                         }
                       }
                       .layoutWeight(1)
-                      Text(Format.relativeTime(c.ctime))
+                      Text(Format.relativeTime(c.ctime) + (c.location !== '' ? (' · ' + c.location.replace('IP属地：', '')) : ''))
                         .fontSize(10.5)
-                        .fontColor(this.dim2Color())
+                        .fontColor(this.cardDim2Color())
                         .maxLines(1)
                         .flexShrink(0)
                     }
@@ -4433,7 +4630,7 @@ struct StoryCommentSortPane {
                       ChargedCommentBadge({
                         label: resolveChargedCommentBadgeText(c, false),
                         toastHint: resolveChargedCommentToastText(c),
-                        forceGlass: this.hdsOn,
+                        forceGlass: !this.mainSpacing().showCardChrome && this.hdsOn,
                         badgeId: (this.feed.sortMode === STORY_COMMENT_SORT_TIME
                           ? 'story_comment_time_charged_badge_'
                           : 'story_comment_charged_badge_') + c.rpid
@@ -4493,47 +4690,99 @@ struct StoryCommentSortPane {
                     if (c.images !== undefined && c.images.length > 0) {
                       CommentImageStrip({
                         images: c.images,
-                        thumbSize: 72,
+                        thumbSize: this.compact ? 72 : 84,
                         keyPrefix: (this.feed.sortMode === STORY_COMMENT_SORT_TIME ? 'simg_t_' : 'simg_') + c.rpid
                       })
                     }
 
-                    Row({ space: 14 }) {
+                    Row({ space: 2 }) {
+                      if (PrefsStore.settings().swapCommentLikeDislike) {
+                        Row() {
+                          SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                            .fontSize(15.5)
+                            .fontColor([c.isDisliked === true ? this.pal.accent : this.cardDim2Color()])
+                        }
+                        .id('story_comment_dislike_btn_' + (this.feed.sortMode === STORY_COMMENT_SORT_TIME ? 'time_' : '') + c.rpid)
+                        .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩评论')
+                        .constraintSize({ minWidth: 34, minHeight: this.mainSpacing().actionMinHeight })
+                        .padding({ left: 7, right: 7, top: this.mainSpacing().actionPadV, bottom: this.mainSpacing().actionPadV })
+                        .margin({ left: -8 })
+                        .borderRadius(Tokens.rSm)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                        .onClick(() => {
+                          if (!this.isSwipeClickBlocked()) {
+                            this.onToggleCommentDislike(c);
+                          }
+                        })
+                      }
+
                       Row({ space: 4 }) {
                         SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                          .fontSize(13.5)
-                          .fontColor([c.isLiked ? this.pal.accent : this.dim2Color()])
+                          .fontSize(15.5)
+                          .fontColor([c.isLiked ? this.pal.accent : this.cardDim2Color()])
                         Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
-                          .fontSize(11)
-                          .fontColor(c.isLiked ? this.pal.accent : this.dim2Color())
+                          .fontSize(12)
+                          .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
+                          .fontColor(c.isLiked ? this.pal.accent : this.cardDim2Color())
                       }
-                      .padding({ top: 3, bottom: 3, right: 6 })
+                      .id('story_comment_like_btn_' + (this.feed.sortMode === STORY_COMMENT_SORT_TIME ? 'time_' : '') + c.rpid)
+                      .accessibilityText(c.isLiked ? '取消点赞' : '点赞评论')
+                      .constraintSize({ minWidth: 50, minHeight: this.mainSpacing().actionMinHeight })
+                      .padding({ left: 8, right: 10, top: this.mainSpacing().actionPadV, bottom: this.mainSpacing().actionPadV })
+                      .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
+                      .borderRadius(Tokens.rSm)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
                         if (!this.isSwipeClickBlocked()) {
                           this.onToggleCommentLike(c);
                         }
                       })
 
+                      if (!PrefsStore.settings().swapCommentLikeDislike) {
+                        Row() {
+                          SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                            .fontSize(15.5)
+                            .fontColor([c.isDisliked === true ? this.pal.accent : this.cardDim2Color()])
+                        }
+                        .id('story_comment_dislike_btn_' + (this.feed.sortMode === STORY_COMMENT_SORT_TIME ? 'time_' : '') + c.rpid)
+                        .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩评论')
+                        .constraintSize({ minWidth: 34, minHeight: this.mainSpacing().actionMinHeight })
+                        .padding({ left: 7, right: 7, top: this.mainSpacing().actionPadV, bottom: this.mainSpacing().actionPadV })
+                        .borderRadius(Tokens.rSm)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                        .onClick(() => {
+                          if (!this.isSwipeClickBlocked()) {
+                            this.onToggleCommentDislike(c);
+                          }
+                        })
+                      }
+
                       Row({ space: 4 }) {
                         SymbolGlyph($r('sys.symbol.message'))
-                          .fontSize(13)
-                          .fontColor([this.dim2Color()])
-                        Text(c.replyCount > 0 ? String(c.replyCount) : '回复')
-                          .fontSize(11)
-                          .fontColor(this.dim2Color())
+                          .fontSize(14)
+                          .fontColor([this.cardDim2Color()])
+                        Text('回复')
+                          .fontSize(12)
+                          .fontColor(this.cardDim2Color())
                       }
-                      .padding({ top: 3, bottom: 3, left: 2, right: 6 })
+                      .id('story_comment_reply_btn_' + (this.feed.sortMode === STORY_COMMENT_SORT_TIME ? 'time_' : '') + c.rpid)
+                      .accessibilityText('回复该评论')
+                      .constraintSize({ minWidth: 48, minHeight: this.mainSpacing().actionMinHeight })
+                      .padding({ left: 6, right: 6, top: this.mainSpacing().actionPadV, bottom: this.mainSpacing().actionPadV })
+                      .borderRadius(Tokens.rSm)
+                      .justifyContent(FlexAlign.Center)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
                         if (!this.isSwipeClickBlocked()) {
                           this.onOpenSubReplies(c);
                         }
                       })
-
-                      if (c.location !== '') {
-                        Text(c.location.replace('IP属地：', ''))
-                          .fontSize(10.5)
-                          .fontColor(this.dim2Color())
-                      }
 
                       if ((c.mid > 0 && c.mid !== BiliHttp.cookieMid()) ||
                         BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
@@ -4543,14 +4792,16 @@ struct StoryCommentSortPane {
                       if (c.mid > 0 && c.mid !== BiliHttp.cookieMid()) {
                         Stack({ alignContent: Alignment.Center }) {
                           SymbolGlyph($r('sys.symbol.nosign'))
-                            .fontSize(13)
-                            .fontColor([this.dim2Color()])
+                            .fontSize(13.5)
+                            .fontColor([this.cardDim2Color()])
                         }
                         .id('story_comment_block_btn_' + (this.feed.sortMode === STORY_COMMENT_SORT_TIME ? 'time_' : '') + c.rpid)
                         .accessibilityText('拉黑该用户')
-                        .constraintSize({ minWidth: 28, minHeight: 28 })
-                        .padding({ top: 3, bottom: 3, left: 6, right: 4 })
+                        .constraintSize({ minWidth: 28, minHeight: this.mainSpacing().actionMinHeight })
+                        .padding({ left: 5, right: 4, top: this.mainSpacing().actionPadV, bottom: this.mainSpacing().actionPadV })
+                        .borderRadius(Tokens.rSm)
                         .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
                           if (!this.isSwipeClickBlocked()) {
                             Haptics.tap();
@@ -4560,16 +4811,20 @@ struct StoryCommentSortPane {
                       }
 
                       if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
-                        Row({ space: 2 }) {
+                        Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
-                            .fontSize(12)
-                            .fontColor([this.dim2Color()])
+                            .fontSize(13)
+                            .fontColor([this.cardDim2Color()])
                           Text('删除')
-                            .fontSize(11)
-                            .fontColor(this.dim2Color())
+                            .fontSize(11.5)
+                            .fontColor(this.cardDim2Color())
                         }
-                        .padding({ top: 3, bottom: 3, left: 6, right: 2 })
+                        .constraintSize({ minHeight: this.mainSpacing().actionMinHeight })
+                        .padding({ left: 8, right: 6, top: this.mainSpacing().actionPadV, bottom: this.mainSpacing().actionPadV })
+                        .borderRadius(Tokens.rSm)
                         .alignItems(VerticalAlign.Center)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
                           if (!this.isSwipeClickBlocked()) {
                             this.onConfirmDeleteMainComment(c);
@@ -4590,7 +4845,7 @@ struct StoryCommentSortPane {
                         ownerMid: this.ownerMid,
                         idPrefix: 'story_comment' + (this.feed.sortMode === STORY_COMMENT_SORT_TIME ? '_time' : ''),
                         compact: this.compact,
-                        forceGlass: this.hdsOn,
+                        forceGlass: !this.mainSpacing().showCardChrome && this.hdsOn,
                         glassDark: this.themeDark,
                         onOpenSubReplies: (targetSub?: CommentItem) => {
                           if (!this.isSwipeClickBlocked() && !this.isLinkTapRecent()) {
@@ -4608,14 +4863,14 @@ struct StoryCommentSortPane {
                 }
                 .width('100%')
                 .padding({
-                  left: this.mainSpacing().padH,
-                  right: this.mainSpacing().padH,
-                  top: this.mainSpacing().padTop,
-                  bottom: this.mainSpacing().padBottom
+                  left: this.mainSpacing().itemPadH,
+                  right: this.mainSpacing().itemPadH,
+                  top: this.mainSpacing().itemPadTop,
+                  bottom: this.mainSpacing().itemPadBottom
                 })
-                .border(this.mainSpacing().showBottomDivider
-                  ? { width: { bottom: 0.5 }, color: this.rowDividerColor() }
-                  : { width: 0, color: Color.Transparent })
+                .borderRadius(this.mainSpacing().itemRadius)
+                .backgroundColor(this.mainCardBg())
+                .border(this.mainCardBorder())
                 .alignItems(VerticalAlign.Top)
                 .onTouch((ev: TouchEvent) => {
                   if (ev.type === TouchType.Down) {
@@ -4688,7 +4943,9 @@ struct StoryCommentSortPane {
         .layoutWeight(1)
         .width('100%')
         .padding({
-          top: this.compact ? 6 : 10,
+          left: this.mainSpacing().listPadH,
+          right: this.mainSpacing().listPadH,
+          top: this.mainSpacing().listPadTop,
           bottom: this.compact ? 4 : 6
         })
         .scrollBar(BarState.Off)

@@ -248,6 +248,7 @@ export struct SearchPage {
 
   @StorageLink('upRemarkRev') @Watch('onUpRemarkRevChange') upRemarkRev: number = 0;
   @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   private navDestId: string = '';
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('search');
   private readonly shortcutId: string = KeyboardShortcuts.allocId('search');
@@ -3424,6 +3425,7 @@ export struct SearchPage {
         })
       }
       .width('100%')
+      .padding({ right: this.titleBtnRightReserveVp })
       .hitTestBehavior(HitTestMode.Transparent)
       .alignItems(VerticalAlign.Center)
 

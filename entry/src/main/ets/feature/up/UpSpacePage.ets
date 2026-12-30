@@ -159,6 +159,7 @@ export struct UpSpacePage {
   @Consume('stack') stack: NavPathStack;
   @Prop param: UpSpaceRouteParam = { mid: 0, name: '', face: '' };
   @StorageLink('topInset') topInset: number = 40;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('syncAllUpDataSources') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
@@ -3034,7 +3035,7 @@ export struct UpSpacePage {
       .alignItems(HorizontalAlign.Start)
       .padding({
         left: resolvePagePad(this.winWidthVp),
-        right: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp) + this.titleBtnRightReserveVp,
         top: FloatingBarSpec.titleTopPad(this.topInset),
         bottom: 8
       })

@@ -351,6 +351,7 @@ export struct PlayerPanelFloatingHeader {
   onResummarize: () => void = () => {};
 
   @StorageLink('windowRotating') windowRotating: boolean = false;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -656,6 +657,7 @@ export struct PlayerPanelFloatingHeader {
       }
     }
     .width('100%')
+    .padding({ right: this.wideSplit ? this.titleBtnRightReserveVp : 0 })
     .alignItems(VerticalAlign.Center)
     .hitTestBehavior(HitTestMode.Transparent)
   }

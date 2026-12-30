@@ -11,11 +11,84 @@ export interface SegmentScrollTargetInput {
   contentW: number;
   trackPad: number;
   currentScrollX: number;
+  rightReserve?: number;
+}
+
+export interface SegmentEdgeState {
+  hasOverflow: boolean;
+  rightReserveVp: number;
+  innerViewW: number;
+  maxScroll: number;
+  canScrollLeft: boolean;
+  canScrollRight: boolean;
+  fadingEdgeVp: number;
 }
 
 export const SEG_EDGE_LEFT_FADE_W: number = 18;
 export const SEG_EDGE_RIGHT_FADE_W: number = 26;
 export const SEG_EDGE_HINT_THRESHOLD: number = 3;
+export const SEG_RIGHT_CHEVRON_SLOT_VP: number = 18;
+export const SEG_RIGHT_CHEVRON_MIN_INNER_W: number = 96;
+export const SEG_FADING_EDGE_LEN_VP: number = 16;
+
+/**
+ * 求解横向可滚动 SlidingSegment 的边缘状态、独立右箭头预留槽与原生 alpha 渐隐长度（vp）：
+ * - 溢出判定始终基于未预留箭头的全宽 fullInnerW，避免预留右槽后反过来改变溢出判定引发尺寸震荡；
+ * - 一旦发生横向溢出且容器足够宽，在 Scroll 视口之外预留 18vp 独立尾部指示槽，彻底杜绝右侧箭头与截断文字重叠碰撞；
+ * - 滚动至最右端时仅隐藏箭头图标而保持 rightReserveVp 恒定，避免手势触底瞬间容器视口宽跳变。
+ */
+export function resolveSegmentScrollEdgeState(
+  viewportW: number,
+  contentW: number,
+  trackPad: number,
+  scrollX: number
+): SegmentEdgeState {
+  if (!Number.isFinite(viewportW) || !Number.isFinite(contentW) || viewportW <= 20 || contentW <= 0) {
+    return {
+      hasOverflow: false,
+      rightReserveVp: 0,
+      innerViewW: 0,
+      maxScroll: 0,
+      canScrollLeft: false,
+      canScrollRight: false,
+      fadingEdgeVp: 0
+    };
+  }
+  const pad: number = Number.isFinite(trackPad) && trackPad >= 0 ? trackPad : 0;
+  const fullInnerW: number = Math.max(0, viewportW - pad * 2);
+  if (fullInnerW <= 10 || (contentW - fullInnerW) <= SEG_EDGE_HINT_THRESHOLD) {
+    return {
+      hasOverflow: false,
+      rightReserveVp: 0,
+      innerViewW: fullInnerW,
+      maxScroll: 0,
+      canScrollLeft: false,
+      canScrollRight: false,
+      fadingEdgeVp: 0
+    };
+  }
+  const rightReserveVp: number = fullInnerW >= SEG_RIGHT_CHEVRON_MIN_INNER_W ? SEG_RIGHT_CHEVRON_SLOT_VP : 0;
+  const innerViewW: number = rightReserveVp > 0
+    ? Math.max(12, viewportW - pad - rightReserveVp)
+    : fullInnerW;
+  const maxScroll: number = Math.max(0, contentW - innerViewW);
+  const rawCur: number = Number.isFinite(scrollX) ? scrollX : 0;
+  const clampedX: number = Math.max(0, Math.min(maxScroll, rawCur));
+  const canScrollLeft: boolean = clampedX > SEG_EDGE_HINT_THRESHOLD;
+  const canScrollRight: boolean = (maxScroll - clampedX) > SEG_EDGE_HINT_THRESHOLD;
+  const fadingEdgeVp: number = (canScrollLeft || canScrollRight)
+    ? Math.min(SEG_FADING_EDGE_LEN_VP, Math.max(8, Math.floor(innerViewW * 0.14)))
+    : 0;
+  return {
+    hasOverflow: true,
+    rightReserveVp: rightReserveVp,
+    innerViewW: innerViewW,
+    maxScroll: maxScroll,
+    canScrollLeft: canScrollLeft,
+    canScrollRight: canScrollRight,
+    fadingEdgeVp: fadingEdgeVp
+  };
+}
 
 /**
  * 计算横向可滚动分段栏点击/切换选中项时的最小显露滚动目标（vp）：
@@ -30,7 +103,12 @@ export function computeSegmentScrollTarget(input: SegmentScrollTargetInput): num
     return null;
   }
   const pad: number = Number.isFinite(input.trackPad) && input.trackPad >= 0 ? input.trackPad : 0;
-  const innerViewW: number = Math.max(0, input.viewportW - pad * 2);
+  const rightReserve: number = (input.rightReserve !== undefined && Number.isFinite(input.rightReserve) && input.rightReserve > 0)
+    ? input.rightReserve
+    : 0;
+  const innerViewW: number = rightReserve > 0
+    ? Math.max(0, input.viewportW - pad - rightReserve)
+    : Math.max(0, input.viewportW - pad * 2);
   if (innerViewW <= 10) {
     return null;
   }
@@ -43,8 +121,8 @@ export function computeSegmentScrollTarget(input: SegmentScrollTargetInput): num
   const itemLeft: number = Math.max(0, input.itemX);
   const itemRight: number = Math.min(input.contentW, itemLeft + input.itemW);
 
-  const leftInnerFade: number = Math.max(0, SEG_EDGE_LEFT_FADE_W - pad);
-  const rightInnerFade: number = Math.max(0, SEG_EDGE_RIGHT_FADE_W - pad);
+  const leftInnerFade: number = rightReserve > 0 ? SEG_FADING_EDGE_LEN_VP : Math.max(0, SEG_EDGE_LEFT_FADE_W - pad);
+  const rightInnerFade: number = rightReserve > 0 ? SEG_FADING_EDGE_LEN_VP : Math.max(0, SEG_EDGE_RIGHT_FADE_W - pad);
   const maxSafeMargin: number = Math.max(0, Math.min(28, (innerViewW - input.itemW) * 0.35));
   const leftActive: boolean = curScroll > SEG_EDGE_HINT_THRESHOLD;
   const rightActive: boolean = (maxScroll - curScroll) > SEG_EDGE_HINT_THRESHOLD;

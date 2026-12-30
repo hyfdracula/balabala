@@ -247,6 +247,9 @@ import {
   shouldSingleTapStageStartPlayback
 } from '../player/PlayerControlsVisibilityPolicy';
 import {
+  shouldRenderLiveStageCover
+} from '../player/PlayerCoverDisplayPolicy';
+import {
   applyFsStatusQuickSide,
   LiveControlMetrics,
   PlayerControlLayoutConfig,
@@ -398,12 +401,15 @@ export struct LivePlayerPage {
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE) @Watch('onNonFsFillAdaptiveChange') playerNonFsFillAdaptive: boolean = PrefsStore.settings().playerNonFsFillAdaptive;
   @StorageLink(StorageKeys.PLAYER_HIDE_STATUS_BAR) @Watch('onHideStatusBarSettingChange') playerHideStatusBar: boolean = PrefsStore.settings().playerHideStatusBar;
+  @StorageLink(StorageKeys.PLAYER_SHOW_COVER) playerShowCover: boolean = PrefsStore.settings().playerShowCover;
   @StorageLink(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT) @Watch('onLandscapeFsFillKeepFitChange') playerLandscapeFsFillKeepFit: boolean = PrefsStore.settings().playerLandscapeFsFillKeepFit;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('dislikedVideosTick') dislikedVideosTick: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBgStateChange') appInBackground: boolean = false;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
+  @StorageLink(StorageKeys.FREE_WINDOW_FS_EXTERNAL_EXIT_TICK) @Watch('onExternalFreeWindowFsExit') freeWinFsExtExitTick: number = 0;
 
   @State private isPlaying: boolean = false;
   @State private isBuffering: boolean = true;
@@ -2483,6 +2489,13 @@ export struct LivePlayerPage {
     } else {
       this.sessionScope.cancelPage('live_hide_ctrl');
     }
+  }
+
+  private onExternalFreeWindowFsExit(): void {
+    if (this.pageDisposed || !this.pageActive || !this.isFullscreen || this.freeWinFsExtExitTick <= 0) {
+      return;
+    }
+    this.applyFullscreenState(false, false);
   }
 
   private applyFullscreenState(
@@ -5504,7 +5517,8 @@ export struct LivePlayerPage {
         .width('100%')
         .padding({
           left: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.liveLayout()),
-          right: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.liveLayout()),
+          right: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.liveLayout()) +
+            ((!this.isFullscreen && !this.isWideSplitLayout()) ? this.titleBtnRightReserveVp : 0),
           top: this.liveTopControlsBarPadTop(),
           bottom: 8
         })
@@ -5745,8 +5759,13 @@ export struct LivePlayerPage {
                 .backgroundColor('#121318')
               }
 
-              // 直播首帧前封面（宽屏分栏与全屏一律 Contain，避免首帧前全高放大封面闪黑跳变）
-              if (!this.firstFrameReady && !this.audioOnlyMode && this.resolvedRoomCover() !== '') {
+              // 直播首帧前封面（关闭「播放页显示封面」后跳过房间封面直显直播首帧）
+              if (shouldRenderLiveStageCover({
+                playerShowCover: this.playerShowCover,
+                firstFrameReady: this.firstFrameReady,
+                audioOnlyMode: this.audioOnlyMode,
+                hasRoomCover: this.resolvedRoomCover() !== ''
+              })) {
                 Image(this.resolvedRoomCover())
                   .width('100%')
                   .height('100%')

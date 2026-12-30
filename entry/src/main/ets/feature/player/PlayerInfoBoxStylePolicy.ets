@@ -370,6 +370,9 @@ export function resolveSubReplyHeaderPadH(
   ).padH;
 }
 
+/** 播放页主信息面板默认顶部圆角常量（vp）：0vp 平直边界，与直播间页及短视频全宽贴边评论抽屉统一（#751 x #803） */
+export const PLAYER_INFO_PANEL_TOP_RADIUS_VP: number = 0;
+
 /** 楼中楼半模态宿主外框圆角与拖拽条规格 */
 export interface SubReplySheetChromePolicy {
   continuous: boolean;
@@ -381,31 +384,43 @@ export interface SubReplySheetChromePolicy {
 }
 
 /**
- * 结算楼中楼/评论半模态宿主外框策略（#717）：
- * - `'card'` 模式不覆写系统默认大圆角，保留原有拖拽条与圆角抽屉观感；
- * - `'continuous'` 模式：
- *   - 播放页竖屏 16:9 视频正下方贴合楼中楼（`isBelowVideoFlush`）采用 `0vp` 直角顶边 + 隐藏拖拽条，与视频底边无缝齐平；
- *   - 其余底部抽屉（动态详情 / 专栏详情 / 消息 / Story / 全屏兜底）收紧为 `8vp` 利落微圆角顶边；
- *   - 宽屏侧栏抽屉保持无圆角与隐藏拖拽条。
+ * 判断短视频（Story）评论抽屉当前是否处于全宽贴边态（需与长视频播放页/直播间统一采用 0vp 直角顶边）：
+ * - 常规直板机、阔折叠/小折叠竖屏（`viewportW < 600vp`）及宽屏/平板铺满态（`expandedFull === true`，宽度铺满整屏）：
+ *   评论抽屉横向贴齐屏幕左右边缘并直接承接上方视频舞台，返回 `true`；
+ * - 折叠屏大内屏 / 平板半开限宽悬浮态（`viewportW >= 600vp && !expandedFull`，`opts.width <= 600vp` 居中悬浮）：
+ *   两侧悬空于背景之上，返回 `false` 保留克制圆角浮层观感。
+ */
+export function resolveStoryCommentSheetFullWidthDocked(
+  viewportWidthVp: number,
+  expandedFull: boolean,
+  wideBreakpointVp: number = 600
+): boolean {
+  if (expandedFull) {
+    return true;
+  }
+  const safeW: number = Number.isFinite(viewportWidthVp) && viewportWidthVp > 0 ? viewportWidthVp : 390;
+  const safeBp: number = Number.isFinite(wideBreakpointVp) && wideBreakpointVp > 0 ? wideBreakpointVp : 600;
+  return safeW < safeBp;
+}
+
+/**
+ * 结算楼中楼/评论半模态宿主外框策略（#717 x #751 x #803）：
+ * - 宽屏侧栏抽屉（`isSideSheet`）：保持无圆角与隐藏拖拽条；
+ * - 视频下方全宽贴合评论/楼中楼抽屉（`isBelowVideoFlush`，覆盖长视频播放页竖屏 16:9 下方楼中楼与 Story 短视频全宽贴边评论抽屉）：
+ *   无论默认「圆角卡片式」或「官方接续式」，均与 `#751` 长视频主信息面板 / 直播间统一为 `0vp` 直角顶边 + 隐藏拖拽条 + 去左右边框，
+ *   彻底消除「长视频直角边 vs 短视频/楼中楼大圆角」割裂；
+ * - 非视频下方贴合的通用底部弹窗（动态详情 / 专栏详情 / 动态页内联评论 / 消息 / 宽屏限宽悬浮弹窗）：
+ *   `'card'` 保留系统柔和圆角与拖拽条，`'continuous'` 收紧为 `8vp` 利落微圆角顶边。
  */
 export function resolveSubReplySheetChrome(
   rawStyle: string | undefined | null,
   isBelowVideoFlush: boolean,
   isSideSheet: boolean
 ): SubReplySheetChromePolicy {
-  if (!isContinuousPlayerInfoBox(rawStyle)) {
-    return {
-      continuous: false,
-      overrideRadius: false,
-      topRadiusVp: 24,
-      showDragBar: !isSideSheet,
-      suppressSideBorder: false,
-      headerPadTop: 20
-    };
-  }
+  const continuous: boolean = isContinuousPlayerInfoBox(rawStyle);
   if (isSideSheet) {
     return {
-      continuous: true,
+      continuous: continuous,
       overrideRadius: false,
       topRadiusVp: 0,
       showDragBar: false,
@@ -415,12 +430,22 @@ export function resolveSubReplySheetChrome(
   }
   if (isBelowVideoFlush) {
     return {
-      continuous: true,
+      continuous: continuous,
       overrideRadius: true,
-      topRadiusVp: 0,
+      topRadiusVp: PLAYER_INFO_PANEL_TOP_RADIUS_VP,
       showDragBar: false,
       suppressSideBorder: true,
       headerPadTop: 12
+    };
+  }
+  if (!continuous) {
+    return {
+      continuous: false,
+      overrideRadius: false,
+      topRadiusVp: 24,
+      showDragBar: true,
+      suppressSideBorder: false,
+      headerPadTop: 20
     };
   }
   return {
@@ -504,9 +529,6 @@ export interface PlayerInfoPanelShellChrome {
   /** 外层宿主是否需要黑色凹角垫底（仅顶角存在圆角切角且未处于纯 GPU 拖拽合成态时需 #000000 补角） */
   useBlackCornerBackdrop: boolean;
 }
-
-/** 播放页主信息面板默认顶部圆角常量（vp）：0vp 平直边界，与直播间页统一（#751） */
-export const PLAYER_INFO_PANEL_TOP_RADIUS_VP: number = 0;
 
 /** 播放页主信息面板开启顶部圆角开关时的圆角半径（vp），与历史版本视觉 1:1 对齐（#774） */
 export const PLAYER_INFO_PANEL_TOP_RADIUS_ROUNDED_VP: number = 14;
