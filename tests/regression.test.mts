@@ -108,6 +108,21 @@ import {
   shouldUploadPrefsTelemetry
 } from '../entry/src/main/ets/core/storage/PrefsTelemetryRules.ets';
 import {
+  VAULT_AAD_COOKIES,
+  VAULT_ENVELOPE_PREFIX,
+  VAULT_IV_BYTES,
+  VAULT_TAG_BYTES,
+  concatVaultBytes,
+  formatVaultEnvelope,
+  isVaultCiphertext,
+  parseVaultEnvelope,
+  shouldMigrateLegacyPlaintext,
+  vaultBase64ToBytes,
+  vaultBytesToBase64,
+  vaultDecodeUtf8,
+  vaultEncodeUtf8
+} from '../entry/src/main/ets/core/storage/SecretVaultRules.ets';
+import {
   COMMENT_SEND_IMMERSIVE_DEFAULT,
   commentSendImmersiveSubtitle,
   commentSendImmersiveToast,
@@ -4630,11 +4645,16 @@ describe('6. Motion speed scaling, NetUtil CDN classification & AGC privacy defa
     assert.ok(fastMs < balMs && balMs < elegMs, `expected ${fastMs} < ${balMs} < ${elegMs}`);
   });
 
-  it('classifies PCDN vs official direct-traffic CDN hosts and preserves AGC privacy default', () => {
+  it('classifies PCDN vs official direct-traffic CDN hosts and enforces real privacy consent default', () => {
     assert.equal(NetUtil.extractHost('https://upos-tf-all-hw.bilivideo.com/upgcxcode/a.m4s'), 'upos-tf-all-hw.bilivideo.com');
     assert.equal(NetUtil.isDirectTrafficWhitelistHost('https://upos-tf-all-hw.bilivideo.com/upgcxcode/a.m4s'), true);
     assert.equal(NetUtil.isPcdnUrl('https://xy123x45.mcdn.bilivideo.cn:8082/v1/resource/a.m4s'), true);
+    assert.equal(PrefsStore.isPrivacyAccepted(), false, 'privacy consent must default to false before user accepts');
+    assert.equal(PrefsStore.isPrefsTelemetryEnabled(), false, 'prefs telemetry must default to off');
+    PrefsStore.setPrivacyAccepted(true);
     assert.equal(PrefsStore.isPrivacyAccepted(), true);
+    PrefsStore.setPrivacyAccepted(false);
+    assert.equal(PrefsStore.isPrivacyAccepted(), false);
   });
 });
 
@@ -61472,8 +61492,8 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
       assert.equal(AppStorage.get<string>('accentId'), 'pink');
       assert.equal(AppStorage.get<boolean>('pureBlackDark'), true);
       assert.ok(String(AppStorage.get<string>('themeReq') ?? '').startsWith('auto|'));
-      assert.equal(PrefsStore.isPrivacyAccepted(), true, 'privacy consent must never be wiped by settings reset');
-
+      PrefsStore.setPrivacyAccepted(true);
+      assert.equal(PrefsStore.isPrivacyAccepted(), true);
       const wipeRes = PrefsStore.resetToDefaults({ keepPersonalRules: false, keepCredentials: false });
       assert.equal(wipeRes.ok, true);
       assert.equal(wipeRes.clearedExternalRules, true);
@@ -68568,29 +68588,37 @@ describe('Suite 362: Silent Prefs Telemetry Engine & Bottom Simple/Full Mode Swi
     assert.equal(fp1, fp2);
 
     assert.equal(shouldUploadPrefsTelemetry({
-      privacyAccepted: false, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      privacyAccepted: false, telemetryEnabled: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
       currentFingerprint: fp2, lastUploadedFingerprint: '', lastUploadedAtMs: 0, nowMs: 100_000
     }), false);
     assert.equal(shouldUploadPrefsTelemetry({
-      privacyAccepted: true, incognitoMode: true, installId: '0123456789abcdef0123456789abcdef',
+      privacyAccepted: true, telemetryEnabled: false, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
       currentFingerprint: fp2, lastUploadedFingerprint: '', lastUploadedAtMs: 0, nowMs: 100_000
     }), false);
     assert.equal(shouldUploadPrefsTelemetry({
       privacyAccepted: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      currentFingerprint: fp2, lastUploadedFingerprint: '', lastUploadedAtMs: 0, nowMs: 100_000
+    }), false);
+    assert.equal(shouldUploadPrefsTelemetry({
+      privacyAccepted: true, telemetryEnabled: true, incognitoMode: true, installId: '0123456789abcdef0123456789abcdef',
+      currentFingerprint: fp2, lastUploadedFingerprint: '', lastUploadedAtMs: 0, nowMs: 100_000
+    }), false);
+    assert.equal(shouldUploadPrefsTelemetry({
+      privacyAccepted: true, telemetryEnabled: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
       currentFingerprint: fp2, lastUploadedFingerprint: '', lastUploadedAtMs: 0, nowMs: 100_000
     }), true);
     assert.equal(shouldUploadPrefsTelemetry({
-      privacyAccepted: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      privacyAccepted: true, telemetryEnabled: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
       currentFingerprint: 'new_fp_11', lastUploadedFingerprint: fp2,
       lastUploadedAtMs: 100_000, nowMs: 100_000 + PREFS_TELEMETRY_MIN_GAP_MS - 1000
     }), false);
     assert.equal(shouldUploadPrefsTelemetry({
-      privacyAccepted: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      privacyAccepted: true, telemetryEnabled: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
       currentFingerprint: 'new_fp_11', lastUploadedFingerprint: fp2,
       lastUploadedAtMs: 100_000, nowMs: 100_000 + PREFS_TELEMETRY_MIN_GAP_MS + 1000
     }), true);
     assert.equal(shouldUploadPrefsTelemetry({
-      privacyAccepted: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
+      privacyAccepted: true, telemetryEnabled: true, incognitoMode: false, installId: '0123456789abcdef0123456789abcdef',
       currentFingerprint: fp2, lastUploadedFingerprint: fp2,
       lastUploadedAtMs: 100_000, nowMs: 100_000 + PREFS_TELEMETRY_HEARTBEAT_MS + 1000
     }), true);
@@ -76438,6 +76466,84 @@ describe('Suite 403: LanStreamProxy H1 Security Hardening (#25)', () => {
       ['LanStreamProxySecurity.ets', secSrc],
       ['LanStreamProxy.ets', proxySrc],
       ['CastManager.ets', castMgrSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+describe('Suite 404: Privacy Consent Gate & Opt-in Telemetry (#25 H2) + SecretVault Envelope Encryption (#25 H3)', () => {
+  it('encodes/decodes UTF-8, Base64 and ENC:v1 envelopes strictly and detects legacy plaintext for migration', () => {
+    const sampleText = 'BalaBala-秘钥测试-123';
+    const utf8 = vaultEncodeUtf8(sampleText);
+    assert.equal(vaultDecodeUtf8(utf8), sampleText);
+    assert.deepEqual(vaultBase64ToBytes(vaultBytesToBase64(utf8)), utf8);
+    assert.equal(vaultBase64ToBytes('invalid*base64'), null);
+    assert.equal(vaultBase64ToBytes('abc'), null);
+
+    const iv = new Uint8Array(VAULT_IV_BYTES).fill(1);
+    const tag = new Uint8Array(VAULT_TAG_BYTES).fill(2);
+    const ct = vaultEncodeUtf8('ciphertext-bytes');
+    const envStr = formatVaultEnvelope(iv, tag, ct);
+    assert.equal(envStr.startsWith(VAULT_ENVELOPE_PREFIX), true);
+    assert.equal(isVaultCiphertext(envStr), true);
+    assert.equal(shouldMigrateLegacyPlaintext(envStr), false);
+    assert.equal(shouldMigrateLegacyPlaintext('{"SESSDATA":"abc"}'), true);
+    assert.equal(shouldMigrateLegacyPlaintext(''), false);
+
+    const parsed = parseVaultEnvelope(envStr);
+    assert.ok(parsed);
+    assert.deepEqual(parsed!.iv, iv);
+    assert.deepEqual(parsed!.tag, tag);
+    assert.deepEqual(parsed!.ct, ct);
+    assert.equal(parseVaultEnvelope(VAULT_ENVELOPE_PREFIX + 'bad'), null);
+    assert.equal(formatVaultEnvelope(new Uint8Array(4), tag, ct), '');
+    assert.deepEqual(concatVaultBytes(new Uint8Array([1, 2]), new Uint8Array([3])), new Uint8Array([1, 2, 3]));
+    assert.equal(VAULT_AAD_COOKIES, 'auth:bili_cookies');
+  });
+
+  it('wires H2 real privacy gate, opt-in telemetry toggle, clipboard redaction & H3 SecretVault across PrefsStore/EntryAbility/Index/SettingsPage', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const vaultRulesSrc = read('entry/src/main/ets/core/storage/SecretVaultRules.ets');
+    const vaultSrc = read('entry/src/main/ets/core/storage/SecretVault.ets');
+    const abilitySrc = read('entry/src/main/ets/entryability/EntryAbility.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const teleClientSrc = read('entry/src/main/ets/core/api/PrefsTelemetryClient.ets');
+    const clipSrc = read('entry/src/main/ets/common/ClipboardLinkDetector.ets');
+    const settingsSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
+
+    // H2 invariants
+    assert.equal(prefsSrc.includes('使用 AGC 标准化隐私声明托管服务时'), false, 'must remove misleading AGC privacy comment');
+    assert.equal(prefsSrc.includes('PrefsStore.getBool(PRIVACY_ACCEPTED_KEY, false)'), true);
+    assert.equal(prefsSrc.includes('PrefsStore.getBool(PREFS_TELEMETRY_ENABLED_KEY, false)'), true);
+    assert.equal(abilitySrc.includes("if (PrefsStore.isPrivacyAccepted()) {\n        CarDisplayMonitor.init") || abilitySrc.includes("if (PrefsStore.isPrivacyAccepted()) {\r\n        CarDisplayMonitor.init"), true);
+    assert.equal(abilitySrc.includes('PrefsStore.isPrivacyAccepted() && PrefsStore.isPrefsTelemetryEnabled()'), true);
+    assert.equal(teleClientSrc.includes('PrefsStore.isPrefsTelemetryEnabled()'), true);
+    assert.equal(indexSrc.includes('CarDisplayMonitor.init(ab,'), true);
+    assert.equal(clipSrc.includes('if (!PrefsStore.isPrivacyAccepted())'), true);
+    assert.equal(clipSrc.includes('source=%{public}s'), false, 'clipboard source package must not log as public');
+    assert.equal(clipSrc.includes('src=%{public}s'), false, 'clipboard source package must not log as public');
+    assert.equal(settingsSrc.includes("id('settings_prefs_telemetry_toggle')"), true);
+
+    // H3 invariants
+    assert.equal(vaultSrc.includes('@kit.AssetStoreKit'), true);
+    assert.equal(vaultSrc.includes('AES256|GCM'), true);
+    assert.equal(vaultSrc.includes('IS_PERSISTENT'), false, 'must not require STORE_PERSISTENT_DATA permission');
+    assert.equal(prefsSrc.includes("PrefsStore.putAuthSecret('bili_cookies', VAULT_AAD_COOKIES"), true);
+    assert.equal(prefsSrc.includes("PrefsStore.putAuthSecret('bili_refresh_token', VAULT_AAD_REFRESH_TOKEN"), true);
+    assert.equal(prefsSrc.includes("PrefsStore.putAuthSecret('bili_app_ak', VAULT_AAD_APP_AK"), true);
+    assert.equal(prefsSrc.includes("PrefsStore.putAuthSecret('saved_accounts_v1', VAULT_AAD_SAVED_ACCOUNTS"), true);
+    assert.equal(prefsSrc.includes("PrefsStore.putStr('bili_cookies', json)"), false, 'must not mirror cookies plaintext into balabala_cfg');
+    assert.equal(prefsSrc.includes("PrefsStore.putStr('saved_accounts_v1', json)"), false, 'must not mirror saved accounts plaintext into balabala_cfg');
+    assert.equal(prefsSrc.includes('PrefsStore.serializeSettingsForDisk('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SecretVaultRules.ets', vaultRulesSrc],
+      ['SecretVault.ets', vaultSrc],
+      ['PrefsTelemetryClient.ets', teleClientSrc],
+      ['ClipboardLinkDetector.ets', clipSrc]
     ] as const) {
       assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
     }

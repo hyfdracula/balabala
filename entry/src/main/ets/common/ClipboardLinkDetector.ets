@@ -139,6 +139,9 @@ export class ClipboardLinkDetector {
    */
   static async probeClipboardPrompt(promptScope?: ClipboardLinkPromptScope): Promise<ClipboardProbeResult> {
     const emptyRes: ClipboardProbeResult = { changeCount: 0, verifiedMatch: null, fromBiliOfficial: false };
+    if (!PrefsStore.isPrivacyAccepted()) {
+      return emptyRes;
+    }
     const effectiveScope: ClipboardLinkPromptScope = normalizeClipboardLinkPromptScope(promptScope);
     try {
       ClipboardLinkDetector.ensureHydrated();
@@ -159,14 +162,14 @@ export class ClipboardLinkDetector {
       const dataSource: string = ClipboardLinkDetector.readDataSourceSafe(board);
       if (isSelfClipboardDataSource(dataSource, selfBundle)) {
         ClipboardLinkDetector.markChangeCountHandled(count);
-        hilog.info(0x0000, TAG, 'clipboard probe skipped: self source=%{public}s cnt=%{public}d', dataSource, count);
+        hilog.info(0x0000, TAG, 'clipboard probe skipped: self source=%{private}s cnt=%{private}d', dataSource, count);
         return emptyRes;
       }
       const hasPlainText: boolean = ClipboardLinkDetector.hasDataTypeSafe(board, pasteboard.MIMETYPE_TEXT_PLAIN);
       const hasUriType: boolean = ClipboardLinkDetector.hasDataTypeSafe(board, pasteboard.MIMETYPE_TEXT_URI);
       if (!hasPlainText && !hasUriType) {
         ClipboardLinkDetector.markChangeCountHandled(count);
-        hilog.info(0x0000, TAG, 'clipboard probe skipped: non-text cnt=%{public}d', count);
+        hilog.info(0x0000, TAG, 'clipboard probe skipped: non-text cnt=%{private}d', count);
         return emptyRes;
       }
 
@@ -181,7 +184,7 @@ export class ClipboardLinkDetector {
             hilog.info(
               0x0000,
               TAG,
-              'clipboard probe authorized match kind=%{public}s cnt=%{public}d src=%{public}s',
+              'clipboard probe authorized match kind=%{public}s cnt=%{private}d src=%{private}s',
               match.parsed.kind,
               count,
               dataSource
@@ -193,7 +196,7 @@ export class ClipboardLinkDetector {
             };
           }
           ClipboardLinkDetector.markChangeCountHandled(count);
-          hilog.info(0x0000, TAG, 'clipboard probe authorized non-bili ignored cnt=%{public}d src=%{public}s', count, dataSource);
+          hilog.info(0x0000, TAG, 'clipboard probe authorized non-bili ignored cnt=%{private}d src=%{private}s', count, dataSource);
           return emptyRes;
         } catch (_readErr) {
           // 权限瞬时收回时安全降级回零权限元数据探测
@@ -250,7 +253,7 @@ export class ClipboardLinkDetector {
       hilog.info(
         0x0000,
         TAG,
-        'clipboard probe zero-perm cnt=%{public}d src=%{public}s scope=%{public}s http=%{public}d url=%{public}d email=%{public}d decision=%{public}s',
+        'clipboard probe zero-perm cnt=%{private}d src=%{private}s scope=%{public}s http=%{public}d url=%{public}d email=%{public}d decision=%{public}s',
         count,
         dataSource,
         effectiveScope,

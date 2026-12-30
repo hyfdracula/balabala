@@ -48,6 +48,7 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { BiliAuthApi } from '../../core/api/BiliAuthApi';
+import { PrefsTelemetryClient } from '../../core/api/PrefsTelemetryClient';
 import { XiaoXingRouteParam } from '../../core/api/XiaoXingHelpers';
 import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -227,6 +228,7 @@ export struct SettingsPage {
   @State private linkGuideSheetOpen: boolean = false;
   @State private legalSheetOpen: boolean = false;
   @State private legalKind: LegalDocKind = 'privacy';
+  @State private prefsTelemetryEnabled: boolean = PrefsStore.isPrefsTelemetryEnabled();
   @State private resetSheetOpen: boolean = false;
   @State private modifiedSettingsCount: number = 0;
   @State private entered: boolean = true;
@@ -2690,6 +2692,24 @@ export struct SettingsPage {
                         this.legalSheetOpen = true;
                       }
                     })
+                    this.rowDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.slider_horizontal_2'),
+                      title: '匿名使用偏好统计',
+                      subtitle: '默认关闭；仅上传脱敏设置档位帮助优化简洁模式默认值，不含 Cookie、密钥与文本',
+                      isOn: this.prefsTelemetryEnabled,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_about', 1360),
+                      onChanged: (v: boolean) => {
+                        PrefsStore.setPrefsTelemetryEnabled(v);
+                        this.prefsTelemetryEnabled = v;
+                        if (v && PrefsStore.isPrivacyAccepted()) {
+                          PrefsTelemetryClient.scheduleAfterSettingsMutated();
+                        }
+                        Toast.info(v ? '已开启匿名使用偏好统计' : '已关闭匿名使用偏好统计');
+                      }
+                    })
+                      .id('settings_prefs_telemetry_toggle')
                   }
                   if (this.isRowVis('feedback')) {
                     if (this.anyRowVis(['about', 'privacy'])) {

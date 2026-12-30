@@ -32,6 +32,9 @@ export class PrefsTelemetryClient {
   private static sessionMutated: boolean = false;
 
   static scheduleBootCheck(): void {
+    if (!PrefsStore.isPrivacyAccepted() || !PrefsStore.isPrefsTelemetryEnabled()) {
+      return;
+    }
     if (PrefsTelemetryClient.bootTimer >= 0) {
       return;
     }
@@ -42,6 +45,9 @@ export class PrefsTelemetryClient {
   }
 
   static scheduleAfterSettingsMutated(): void {
+    if (!PrefsStore.isPrivacyAccepted() || !PrefsStore.isPrefsTelemetryEnabled()) {
+      return;
+    }
     PrefsTelemetryClient.sessionMutated = true;
     if (PrefsTelemetryClient.debounceTimer >= 0) {
       clearTimeout(PrefsTelemetryClient.debounceTimer);
@@ -71,7 +77,8 @@ export class PrefsTelemetryClient {
     try {
       const cfg: AppSettings = PrefsStore.settings();
       const privacyOk: boolean = PrefsStore.isPrivacyAccepted();
-      if (!privacyOk || cfg.incognitoMode) {
+      const telemetryOn: boolean = PrefsStore.isPrefsTelemetryEnabled();
+      if (!privacyOk || !telemetryOn || cfg.incognitoMode) {
         return;
       }
       const installId: string = FeedbackClient.installId();
@@ -86,6 +93,7 @@ export class PrefsTelemetryClient {
 
       const shouldSend: boolean = shouldUploadPrefsTelemetry({
         privacyAccepted: privacyOk,
+        telemetryEnabled: telemetryOn,
         incognitoMode: cfg.incognitoMode,
         installId: installId,
         currentFingerprint: fp,

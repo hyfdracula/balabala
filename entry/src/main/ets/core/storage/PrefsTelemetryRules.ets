@@ -9,6 +9,7 @@
 
 export interface PrefsTelemetryGateInput {
   privacyAccepted: boolean;
+  telemetryEnabled?: boolean;
   incognitoMode: boolean;
   installId: string;
   currentFingerprint: string;
@@ -626,7 +627,7 @@ export function computePrefsTelemetryFingerprint(
 }
 
 export function shouldUploadPrefsTelemetry(input: PrefsTelemetryGateInput): boolean {
-  if (!input.privacyAccepted || input.incognitoMode) {
+  if (!input.privacyAccepted || input.telemetryEnabled !== true || input.incognitoMode) {
     return false;
   }
   if (input.installId.trim().length < 8 || input.currentFingerprint.trim() === '') {

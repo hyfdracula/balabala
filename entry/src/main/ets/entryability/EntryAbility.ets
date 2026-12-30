@@ -197,9 +197,13 @@ export default class EntryAbility extends UIAbility {
         void CastManager.shared().pauseIfPlaying();
       });
       PrefsStore.setSettingsMutatedHook(() => {
-        PrefsTelemetryClient.scheduleAfterSettingsMutated();
+        if (PrefsStore.isPrivacyAccepted() && PrefsStore.isPrefsTelemetryEnabled()) {
+          PrefsTelemetryClient.scheduleAfterSettingsMutated();
+        }
       });
-      PrefsTelemetryClient.scheduleBootCheck();
+      if (PrefsStore.isPrivacyAccepted() && PrefsStore.isPrefsTelemetryEnabled()) {
+        PrefsTelemetryClient.scheduleBootCheck();
+      }
     });
     const cfg: AppSettings = PrefsStore.settings();
     this.runInitStep('display_scale', () => {
@@ -217,11 +221,13 @@ export default class EntryAbility extends UIAbility {
       AppCtx.syncMissionContinueState(cfg.appContinueOn);
     });
     this.runInitStep('car_display_monitor', () => {
-      CarDisplayMonitor.init(this.context, () => {
-        SafeArea.refreshCarDisplayState(true);
-        DisplayScale.onDisplayOrFoldChanged();
-        Adaptive.refreshFromWindow(!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress(), true);
-      });
+      if (PrefsStore.isPrivacyAccepted()) {
+        CarDisplayMonitor.init(this.context, () => {
+          SafeArea.refreshCarDisplayState(true);
+          DisplayScale.onDisplayOrFoldChanged();
+          Adaptive.refreshFromWindow(!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress(), true);
+        });
+      }
     });
 
     this.runInitStep('sys_color_mode', () => {

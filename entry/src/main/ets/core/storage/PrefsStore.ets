@@ -2,6 +2,19 @@ import preferences from '@ohos.data.preferences';
 import { bundleManager, common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { SecretVault } from './SecretVault';
+import {
+  VAULT_AAD_AI_API_KEY,
+  VAULT_AAD_APP_AK,
+  VAULT_AAD_ASR_API_KEY,
+  VAULT_AAD_AUTH_BACKUP,
+  VAULT_AAD_COOKIES,
+  VAULT_AAD_REFRESH_TOKEN,
+  VAULT_AAD_SAVED_ACCOUNTS,
+  VAULT_AAD_WEBDAV_PASS,
+  isVaultCiphertext,
+  shouldMigrateLegacyPlaintext
+} from './SecretVaultRules';
 import {
   AccountProfile,
   AiChatMessage,
@@ -495,6 +508,7 @@ const AUTH_STORE_NAME: string = 'balabala_auth';
 const AUTH_BACKUP_FILE: string = 'bili_auth_v1.json';
 const SETTINGS_JSON_KEY: string = 'app_settings_v2';
 const PRIVACY_ACCEPTED_KEY: string = 'privacy_policy_accepted_v1';
+const PREFS_TELEMETRY_ENABLED_KEY: string = 'prefs_telemetry_enabled_v1';
 const PREFS_TOUCHED_KEYS_KEY: string = 'prefs_touched_keys_v1';
 const PREFS_TEL_LAST_FP_KEY: string = 'prefs_tel_last_fp_v1';
 const PREFS_TEL_LAST_AT_KEY: string = 'prefs_tel_last_at_v1';
@@ -1645,6 +1659,8 @@ export class PrefsStore {
   private static authPref: preferences.Preferences | null = null;
   private static authBackupPath: string = '';
   private static ready: boolean = false;
+  private static cachedPrivacyAccepted: boolean | null = null;
+  private static cachedPrefsTelemetryEnabled: boolean | null = null;
   private static cachedSettings: AppSettings = defaultAppSettings();
   private static lastSyncedSettingsSnap: AppSettings | null = null;
   private static settingsMutatedHook: (() => void) | null = null;
@@ -1701,12 +1717,36 @@ export class PrefsStore {
   }
 
   static isPrivacyAccepted(): boolean {
-    // 使用 AGC 标准化隐私声明托管服务时，首启由系统统一展示标准化隐私弹窗，应用内不再重复弹出自定义首启遮罩
-    return true;
+    if (PrefsStore.cachedPrivacyAccepted !== null) {
+      return PrefsStore.cachedPrivacyAccepted;
+    }
+    const accepted: boolean = PrefsStore.getBool(PRIVACY_ACCEPTED_KEY, false);
+    if (PrefsStore.pref !== null) {
+      PrefsStore.cachedPrivacyAccepted = accepted;
+    }
+    return accepted;
   }
 
   static setPrivacyAccepted(accepted: boolean): void {
+    PrefsStore.cachedPrivacyAccepted = accepted;
     PrefsStore.putBool(PRIVACY_ACCEPTED_KEY, accepted);
+  }
+
+  /** 匿名设置偏好统计独立开关：默认关闭，须在用户同意隐私政策后显式开启才会发送偏好统计 */
+  static isPrefsTelemetryEnabled(): boolean {
+    if (PrefsStore.cachedPrefsTelemetryEnabled !== null) {
+      return PrefsStore.cachedPrefsTelemetryEnabled;
+    }
+    const enabled: boolean = PrefsStore.getBool(PREFS_TELEMETRY_ENABLED_KEY, false);
+    if (PrefsStore.pref !== null) {
+      PrefsStore.cachedPrefsTelemetryEnabled = enabled;
+    }
+    return enabled;
+  }
+
+  static setPrefsTelemetryEnabled(enabled: boolean): void {
+    PrefsStore.cachedPrefsTelemetryEnabled = enabled;
+    PrefsStore.putBool(PREFS_TELEMETRY_ENABLED_KEY, enabled);
   }
 
   static setSettingsMutatedHook(hook: (() => void) | null): void {
@@ -1803,6 +1843,8 @@ export class PrefsStore {
     PrefsStore.cachedBlockedKeywords = null;
     PrefsStore.cachedSeenNewBadgeIds = null;
     PrefsStore.cachedAudioLoopMode = null;
+    PrefsStore.cachedPrivacyAccepted = null;
+    PrefsStore.cachedPrefsTelemetryEnabled = null;
     PrefsStore.ready = PrefsStore.authPref !== null || PrefsStore.pref !== null || PrefsStore.authBackupPath !== '';
   }
 
@@ -1834,25 +1876,110 @@ export class PrefsStore {
     }
   }
 
-  private static readAuthBackupFile(): AuthBackupPayload | null {
+  private static getAuthSecret(key: string, aadLabel: string, fallback: string): string {
+    const raw: string = PrefsStore.getAuthStr(key, '');
+    if (raw === '') {
+      return fallback;
+    }
+    const dec: string | null = SecretVault.decryptString(raw, aadLabel);
+    if (dec === null) {
+      // 密文已存在但当前密钥库不可用/损坏：失败闭锁且绝不覆盖已有密文
+      return fallback;
+    }
+    if (shouldMigrateLegacyPlaintext(raw)) {
+      const enc: string | null = SecretVault.encryptString(dec, aadLabel);
+      if (enc !== null) {
+        PrefsStore.putAuthStr(key, enc);
+      }
+    }
+    return dec;
+  }
+
+  private static putAuthSecret(key: string, aadLabel: string, val: string): void {
+    if (val === '') {
+      PrefsStore.putAuthStr(key, '');
+      return;
+    }
+    const existingRaw: string = PrefsStore.getAuthStr(key, '');
+    const enc: string | null = SecretVault.encryptString(val, aadLabel);
+    if (enc !== null) {
+      PrefsStore.putAuthStr(key, enc);
+      return;
+    }
+    if (isVaultCiphertext(existingRaw)) {
+      // 密钥库暂不可用时严禁用明文降级覆盖既有密文
+      return;
+    }
+    PrefsStore.putAuthStr(key, val);
+  }
+
+  private static readAuthBackupRaw(): string {
     if (PrefsStore.authBackupPath === '') {
-      return null;
+      return '';
     }
     try {
       if (!fileIo.accessSync(PrefsStore.authBackupPath)) {
-        return null;
+        return '';
       }
-      const raw: string = fileIo.readTextSync(PrefsStore.authBackupPath);
-      if (raw.trim() === '') {
-        return null;
-      }
-      const parsed = JSON.parse(raw) as AuthBackupPayload;
+      return fileIo.readTextSync(PrefsStore.authBackupPath);
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  private static readAuthBackupFile(): AuthBackupPayload | null {
+    const raw: string = PrefsStore.readAuthBackupRaw();
+    if (raw.trim() === '') {
+      return null;
+    }
+    const dec: string | null = SecretVault.decryptString(raw.trim(), VAULT_AAD_AUTH_BACKUP);
+    if (dec === null || dec.trim() === '') {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(dec) as AuthBackupPayload;
       if (parsed === null || typeof parsed !== 'object') {
         return null;
+      }
+      if (shouldMigrateLegacyPlaintext(raw.trim())) {
+        const enc: string | null = SecretVault.encryptString(JSON.stringify(parsed), VAULT_AAD_AUTH_BACKUP);
+        if (enc !== null) {
+          PrefsStore.writeTextAtomic(PrefsStore.authBackupPath, enc);
+        }
       }
       return parsed;
     } catch (_e) {
       return null;
+    }
+  }
+
+  private static writeTextAtomic(targetPath: string, content: string): void {
+    if (targetPath === '') {
+      return;
+    }
+    const tmpPath: string = targetPath + '.tmp';
+    let file: fileIo.File | null = null;
+    try {
+      file = fileIo.openSync(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(file.fd, content);
+      try {
+        fileIo.fsyncSync(file.fd);
+      } catch (_sy) {
+      }
+      fileIo.closeSync(file.fd);
+      file = null;
+      fileIo.renameSync(tmpPath, targetPath);
+    } catch (_e) {
+      if (file !== null) {
+        try {
+          fileIo.closeSync(file.fd);
+        } catch (_ce) {
+        }
+      }
+      try {
+        fileIo.unlinkSync(tmpPath);
+      } catch (_ue) {
+      }
     }
   }
 
@@ -1866,7 +1993,12 @@ export class PrefsStore {
     if (PrefsStore.authBackupPath === '') {
       return;
     }
+    const existingRaw: string = PrefsStore.readAuthBackupRaw().trim();
     const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    if (existing === null && isVaultCiphertext(existingRaw)) {
+      // 加密备份暂时无法解密（如锁屏/密钥服务异常），严禁覆盖丢失已有账号备份
+      return;
+    }
     const resolvedProfile: AccountProfile | undefined = cachedProfile === null
       ? undefined
       : (cachedProfile !== undefined ? cachedProfile : (existing !== null ? existing.cachedProfile : undefined));
@@ -1877,29 +2009,14 @@ export class PrefsStore {
       cachedProfile: resolvedProfile,
       refreshToken: refreshToken !== undefined ? refreshToken : (existing !== null ? existing.refreshToken : undefined)
     };
-    const tmpPath: string = PrefsStore.authBackupPath + '.tmp';
-    let file: fileIo.File | null = null;
-    try {
-      file = fileIo.openSync(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(file.fd, JSON.stringify(payload));
-      try {
-        fileIo.fsyncSync(file.fd);
-      } catch (_sy) {
-      }
-      fileIo.closeSync(file.fd);
-      file = null;
-      fileIo.renameSync(tmpPath, PrefsStore.authBackupPath);
-    } catch (_e) {
-      if (file !== null) {
-        try {
-          fileIo.closeSync(file.fd);
-        } catch (_ce) {
-        }
-      }
-      try {
-        fileIo.unlinkSync(tmpPath);
-      } catch (_ue) {
-      }
+    const json: string = JSON.stringify(payload);
+    const enc: string | null = SecretVault.encryptString(json, VAULT_AAD_AUTH_BACKUP);
+    if (enc !== null) {
+      PrefsStore.writeTextAtomic(PrefsStore.authBackupPath, enc);
+      return;
+    }
+    if (!isVaultCiphertext(existingRaw)) {
+      PrefsStore.writeTextAtomic(PrefsStore.authBackupPath, json);
     }
   }
 
@@ -2873,7 +2990,9 @@ export class PrefsStore {
         out.webDavUrl = mergeStr('webDavUrl', def.webDavUrl);
         out.webDavRemoteDir = mergeStr('webDavRemoteDir', def.webDavRemoteDir);
         out.webDavUser = mergeStr('webDavUser', def.webDavUser);
-        out.webDavPass = mergeStr('webDavPass', def.webDavPass);
+        const rawWebDavPass: string = mergeStr('webDavPass', def.webDavPass);
+        const decWebDavPass: string | null = isOverride ? rawWebDavPass : SecretVault.decryptString(rawWebDavPass, VAULT_AAD_WEBDAV_PASS);
+        out.webDavPass = decWebDavPass !== null ? decWebDavPass : '';
         out.webDavFileName = mergeStr('webDavFileName', def.webDavFileName);
         out.webDavLastSyncAt = mergeNum('webDavLastSyncAt', def.webDavLastSyncAt);
         out.webDavBackupApiKeys = mergeBool('webDavBackupApiKeys', def.webDavBackupApiKeys);
@@ -2921,13 +3040,17 @@ export class PrefsStore {
         out.aiProvider = mergeStr('aiProvider', def.aiProvider);
         out.aiBaseUrl = mergeStr('aiBaseUrl', def.aiBaseUrl);
         out.aiModel = mergeStr('aiModel', def.aiModel);
-        out.aiApiKey = mergeStr('aiApiKey', def.aiApiKey);
+        const rawAiKey: string = mergeStr('aiApiKey', def.aiApiKey);
+        const decAiKey: string | null = isOverride ? rawAiKey : SecretVault.decryptString(rawAiKey, VAULT_AAD_AI_API_KEY);
+        out.aiApiKey = decAiKey !== null ? decAiKey : '';
         out.asrEnabled = mergeBool('asrEnabled', def.asrEnabled);
         out.asrAlwaysForAi = mergeBool('asrAlwaysForAi', def.asrAlwaysForAi);
         out.asrProvider = mergeStr('asrProvider', def.asrProvider);
         out.asrBaseUrl = mergeStr('asrBaseUrl', def.asrBaseUrl);
         out.asrModel = mergeStr('asrModel', def.asrModel);
-        out.asrApiKey = mergeStr('asrApiKey', def.asrApiKey);
+        const rawAsrKey: string = mergeStr('asrApiKey', def.asrApiKey);
+        const decAsrKey: string | null = isOverride ? rawAsrKey : SecretVault.decryptString(rawAsrKey, VAULT_AAD_ASR_API_KEY);
+        out.asrApiKey = decAsrKey !== null ? decAsrKey : '';
 
         out.openBiliLinks = mergeBool('openBiliLinks', def.openBiliLinks);
         out.clipboardLinkPrompt = mergeBool('clipboardLinkPrompt', def.clipboardLinkPrompt);
@@ -3107,7 +3230,12 @@ export class PrefsStore {
             out.aiPromptPresets = cleanP;
           }
         }
-        if (!isOverride && (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule || needPersistSubReplyShowRoot || needPersistIntroWrapChips || needPersistStoryCardHeroOff)) {
+        const needsSecretMigration: boolean = !isOverride && (
+          shouldMigrateLegacyPlaintext(rawWebDavPass) ||
+          shouldMigrateLegacyPlaintext(rawAiKey) ||
+          shouldMigrateLegacyPlaintext(rawAsrKey)
+        );
+        if (!isOverride && (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule || needPersistSubReplyShowRoot || needPersistIntroWrapChips || needPersistStoryCardHeroOff || needsSecretMigration)) {
           if (needPersistDafeiyuBannerOff) {
             PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
           }
@@ -3126,7 +3254,7 @@ export class PrefsStore {
           if (needPersistStoryCardHeroOff) {
             PrefsStore.putBool(STORY_CARD_HERO_MIGRATION_KEY, true);
           }
-          PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(out));
+          PrefsStore.putStr(SETTINGS_JSON_KEY, PrefsStore.serializeSettingsForDisk(out, rawJson));
           PrefsStore.flushPrefSync();
         }
         return out;
@@ -3186,6 +3314,43 @@ export class PrefsStore {
     s.sponsorUserId = gen;
     PrefsStore.saveSettings(s);
     return gen;
+  }
+
+  private static serializeSettingsForDisk(settings: AppSettings, existingRawJson: string): string {
+    const plainJson: string = JSON.stringify(settings);
+    try {
+      const diskObj = JSON.parse(plainJson) as Record<string, Object>;
+      let existingObj: Record<string, Object> | null = null;
+      if (existingRawJson.trim() !== '') {
+        try {
+          existingObj = JSON.parse(existingRawJson) as Record<string, Object>;
+        } catch (_pe) {
+          existingObj = null;
+        }
+      }
+      const encField = (field: string, aad: string): void => {
+        const val: string = typeof diskObj[field] === 'string' ? (diskObj[field] as string) : '';
+        if (val === '') {
+          return;
+        }
+        const enc: string | null = SecretVault.encryptString(val, aad);
+        if (enc !== null) {
+          diskObj[field] = enc;
+          return;
+        }
+        const prevVal: string = existingObj !== null && typeof existingObj[field] === 'string'
+          ? (existingObj[field] as string) : '';
+        if (isVaultCiphertext(prevVal)) {
+          diskObj[field] = prevVal;
+        }
+      };
+      encField('webDavPass', VAULT_AAD_WEBDAV_PASS);
+      encField('aiApiKey', VAULT_AAD_AI_API_KEY);
+      encField('asrApiKey', VAULT_AAD_ASR_API_KEY);
+      return JSON.stringify(diskObj);
+    } catch (_e) {
+      return plainJson;
+    }
   }
 
   static saveSettings(next: AppSettings): void {
@@ -3404,7 +3569,7 @@ export class PrefsStore {
     PrefsStore.putBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, true);
     PrefsStore.putBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, true);
     PrefsStore.putBool(STORY_CARD_HERO_MIGRATION_KEY, true);
-    PrefsStore.putStr(SETTINGS_JSON_KEY, serialized);
+    PrefsStore.putStr(SETTINGS_JSON_KEY, PrefsStore.serializeSettingsForDisk(next, PrefsStore.getStr(SETTINGS_JSON_KEY, '')));
     PrefsStore.flushPrefSync();
     PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
   }
@@ -4052,7 +4217,7 @@ export class PrefsStore {
     }
     if (flag) {
       PrefsStore.putAuthStr('cached_profile_v1', '');
-      PrefsStore.putAuthStr('bili_refresh_token', '');
+      PrefsStore.putAuthSecret('bili_refresh_token', VAULT_AAD_REFRESH_TOKEN, '');
       PrefsStore.writeAuthBackupFile(cookiesObj, true, undefined, null, '');
     } else {
       PrefsStore.writeAuthBackupFile(cookiesObj, false);
@@ -4062,13 +4227,14 @@ export class PrefsStore {
   static loadCookiesMap(): Map<string, string> {
     const map: Map<string, string> = new Map<string, string>();
     let recoveredFromFallback: boolean = false;
+    let clearLegacyCfgCookies: boolean = false;
     const explicitOut: boolean = PrefsStore.isExplicitLogout();
 
-    // 1. 优先读取独立隔离的认证库（避免受业务缓存高频异步 flush 干扰）
-    const authRaw: string = PrefsStore.getAuthStr('bili_cookies', '');
+    // 1. 优先读取独立隔离且加密的认证库（避免受业务缓存高频异步 flush 干扰）
+    const authRaw: string = PrefsStore.getAuthSecret('bili_cookies', VAULT_AAD_COOKIES, '');
     PrefsStore.parseCookiesJsonInto(authRaw, map);
 
-    // 2. 兜底读取原子落盘备份文件 bili_auth_v1.json
+    // 2. 兜底读取原子落盘加密备份文件 bili_auth_v1.json
     const hasSess = (): boolean => {
       const s: string | undefined = map.get('SESSDATA');
       return s !== undefined && s.trim() !== '' && s.trim().toLowerCase() !== 'deleted';
@@ -4092,9 +4258,12 @@ export class PrefsStore {
       }
     }
 
-    // 3. 兼容老版本 balabala_cfg 中的 bili_cookies（无缝迁移升级）
-    if (!hasSess()) {
-      const legacyRaw: string = PrefsStore.getStr('bili_cookies', '');
+    // 3. 兼容老版本 balabala_cfg 中的明文 bili_cookies（无缝迁移加密至认证库并清理明文残余）
+    const legacyRaw: string = PrefsStore.getStr('bili_cookies', '');
+    if (legacyRaw !== '') {
+      clearLegacyCfgCookies = true;
+    }
+    if (!hasSess() && legacyRaw !== '') {
       const legacyMap: Map<string, string> = new Map<string, string>();
       PrefsStore.parseCookiesJsonInto(legacyRaw, legacyMap);
       legacyMap.forEach((v: string, k: string) => {
@@ -4128,6 +4297,9 @@ export class PrefsStore {
     if (recoveredFromFallback || (authRaw === '' && map.size > 0)) {
       PrefsStore.saveCookiesMap(map);
     }
+    if (clearLegacyCfgCookies && (PrefsStore.getAuthStr('bili_cookies', '') !== '' || !hasSess())) {
+      PrefsStore.putStr('bili_cookies', '');
+    }
     return map;
   }
 
@@ -4147,9 +4319,12 @@ export class PrefsStore {
     if (hasSess) {
       PrefsStore.putAuthStr('auth_logged_out', '0');
     }
-    PrefsStore.putAuthStr('bili_cookies', json);
+    PrefsStore.putAuthSecret('bili_cookies', VAULT_AAD_COOKIES, json);
     PrefsStore.writeAuthBackupFile(obj, hasSess ? false : PrefsStore.isExplicitLogout());
-    PrefsStore.putStr('bili_cookies', json);
+    // 清理旧版非认证库 balabala_cfg 中的明文副本
+    if (PrefsStore.getStr('bili_cookies', '') !== '') {
+      PrefsStore.putStr('bili_cookies', '');
+    }
   }
 
   static loadCachedProfile(): AccountProfile | null {
@@ -4194,14 +4369,14 @@ export class PrefsStore {
     if (clean === '') {
       return;
     }
-    PrefsStore.putAuthStr('bili_refresh_token', clean);
+    PrefsStore.putAuthSecret('bili_refresh_token', VAULT_AAD_REFRESH_TOKEN, clean);
     const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
     const cookiesObj: Record<string, string> = existing !== null && existing.cookies !== undefined ? existing.cookies : {};
     PrefsStore.writeAuthBackupFile(cookiesObj, false, undefined, undefined, clean);
   }
 
   static loadRefreshToken(): string {
-    const v: string = PrefsStore.getAuthStr('bili_refresh_token', '');
+    const v: string = PrefsStore.getAuthSecret('bili_refresh_token', VAULT_AAD_REFRESH_TOKEN, '');
     if (v !== '') {
       return v;
     }
@@ -4217,7 +4392,7 @@ export class PrefsStore {
     if (savedMid !== String(mid)) {
       return '';
     }
-    return PrefsStore.getAuthStr('bili_app_ak', '').trim();
+    return PrefsStore.getAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, '').trim();
   }
 
   static loadAppAccessKeyIssuer(mid: number): string {
@@ -4237,13 +4412,13 @@ export class PrefsStore {
       return;
     }
     PrefsStore.putAuthStr('bili_app_ak_mid', String(mid));
-    PrefsStore.putAuthStr('bili_app_ak', clean);
+    PrefsStore.putAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, clean);
     PrefsStore.putAuthStr('bili_app_ak_appkey', issuerAppKey.trim());
   }
 
   static clearAppAccessKey(): void {
     PrefsStore.putAuthStr('bili_app_ak_mid', '');
-    PrefsStore.putAuthStr('bili_app_ak', '');
+    PrefsStore.putAuthSecret('bili_app_ak', VAULT_AAD_APP_AK, '');
     PrefsStore.putAuthStr('bili_app_ak_appkey', '');
   }
 
@@ -5668,12 +5843,14 @@ export class PrefsStore {
   // ===================== 多账号保存与配置 JSON 导入导出 =====================
 
   static loadSavedAccounts(): SavedAccountEntry[] {
-    let raw: string = PrefsStore.getAuthStr('saved_accounts_v1', '');
-    if (raw === '') {
-      raw = PrefsStore.getStr('saved_accounts_v1', '');
-      if (raw !== '') {
-        PrefsStore.putAuthStr('saved_accounts_v1', raw);
-      }
+    let raw: string = PrefsStore.getAuthSecret('saved_accounts_v1', VAULT_AAD_SAVED_ACCOUNTS, '');
+    const legacyCfgRaw: string = PrefsStore.getStr('saved_accounts_v1', '');
+    if (raw === '' && legacyCfgRaw !== '') {
+      raw = legacyCfgRaw;
+      PrefsStore.putAuthSecret('saved_accounts_v1', VAULT_AAD_SAVED_ACCOUNTS, raw);
+    }
+    if (legacyCfgRaw !== '' && (PrefsStore.getAuthStr('saved_accounts_v1', '') !== '' || raw === '')) {
+      PrefsStore.putStr('saved_accounts_v1', '');
     }
     if (raw !== '') {
       try {
@@ -5703,8 +5880,10 @@ export class PrefsStore {
       }
     }
     const json: string = JSON.stringify(next);
-    PrefsStore.putAuthStr('saved_accounts_v1', json);
-    PrefsStore.putStr('saved_accounts_v1', json);
+    PrefsStore.putAuthSecret('saved_accounts_v1', VAULT_AAD_SAVED_ACCOUNTS, json);
+    if (PrefsStore.getStr('saved_accounts_v1', '') !== '') {
+      PrefsStore.putStr('saved_accounts_v1', '');
+    }
     const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
     const cookiesObj: Record<string, string> = existing !== null && existing.cookies !== undefined ? existing.cookies : {};
     PrefsStore.writeAuthBackupFile(cookiesObj, PrefsStore.isExplicitLogout(), next);
@@ -5714,8 +5893,10 @@ export class PrefsStore {
   static removeAccountEntry(mid: number): SavedAccountEntry[] {
     const next: SavedAccountEntry[] = PrefsStore.loadSavedAccounts().filter((a: SavedAccountEntry) => a.mid !== mid);
     const json: string = JSON.stringify(next);
-    PrefsStore.putAuthStr('saved_accounts_v1', json);
-    PrefsStore.putStr('saved_accounts_v1', json);
+    PrefsStore.putAuthSecret('saved_accounts_v1', VAULT_AAD_SAVED_ACCOUNTS, json);
+    if (PrefsStore.getStr('saved_accounts_v1', '') !== '') {
+      PrefsStore.putStr('saved_accounts_v1', '');
+    }
     const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
     const cookiesObj: Record<string, string> = existing !== null && existing.cookies !== undefined ? existing.cookies : {};
     PrefsStore.writeAuthBackupFile(cookiesObj, PrefsStore.isExplicitLogout(), next);

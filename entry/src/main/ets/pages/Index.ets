@@ -3,7 +3,10 @@ import { image } from '@kit.ImageKit';
 import { common, Configuration } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
+import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
+import { CarDisplayMonitor } from '../common/CarDisplayMonitor';
+import { DisplayScale } from '../common/DisplayScale';
 import { AppIconCatalog, ParsedIconCombo } from '../common/AppIconCatalog';
 import {
   consumeColdLaunchSplash,
@@ -130,6 +133,7 @@ import {
   WhisperChatRouteParam
 } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
+import { PrefsTelemetryClient } from '../core/api/PrefsTelemetryClient';
 import { AvPlayerController } from '../core/player/AvPlayerController';
 import { LocalMpdServer } from '../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
@@ -4552,10 +4556,21 @@ struct Index {
     this.privacyAccepted = true;
     const cfg: AppSettings = PrefsStore.settings();
     SmartGrip.init(cfg.smartGripOn);
+    const ab = AppCtx.abilityOrNull();
+    if (ab !== null) {
+      CarDisplayMonitor.init(ab, () => {
+        SafeArea.refreshCarDisplayState(true);
+        DisplayScale.onDisplayOrFoldChanged();
+        Adaptive.refreshFromWindow(!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress(), true);
+      });
+    }
     void BiliHttp.ensureBuvid();
     void BiliHttp.getWbiMixinKey(false);
     HomeRcmdCache.scheduleRefillIfLow();
     QuietStartUpdateService.scheduleStartupSilentCheck();
+    if (PrefsStore.isPrefsTelemetryEnabled()) {
+      PrefsTelemetryClient.scheduleBootCheck();
+    }
   }
 
   @Builder
