@@ -17,6 +17,7 @@ import {
   parseMentionSearchResponse
 } from '../../common/CommentMentionHelper';
 import { Format } from '../../common/Format';
+import { rememberAdaptiveImageRatio } from '../../common/AdaptiveImageRules';
 import { extractOfficialVerifyFromUserRaw, normalizeOfficialVerifyType } from '../../common/OfficialVerifyRules';
 import { AccountProfile, CommentItem, UploadedDynPic } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
@@ -326,7 +327,9 @@ function parseCommentObj(
         if (picObj !== null) {
           const src: string = asStr(picObj['img_src']);
           if (src !== '') {
-            imgs.push(Format.imgUrl(src, 720));
+            const normalized: string = Format.imgUrl(src, 720);
+            rememberAdaptiveImageRatio(normalized, asNum(picObj['img_width'], 0), asNum(picObj['img_height'], 0));
+            imgs.push(normalized);
           }
         }
       }

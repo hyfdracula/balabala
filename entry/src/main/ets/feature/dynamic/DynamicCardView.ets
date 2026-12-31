@@ -1,4 +1,5 @@
 import { resolveDynamicColumns, resolvePagePad } from '../../common/Adaptive';
+import { AdaptiveImageMasonry } from '../../common/AdaptiveImageThumb';
 import { AiCardBadge, AiContentLabel, ContentNoticeKind } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import {
@@ -16,7 +17,6 @@ import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { RichEmoteText } from '../../common/RichEmoteText';
-import { resolveDynamicMediaSourceSize } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { Tokens } from '../../common/Tokens';
@@ -1258,7 +1258,6 @@ export struct DynamicFeedCard {
               .height('100%')
               .objectFit(ImageFit.Cover)
               .autoResize(true)
-              .sourceSize(resolveDynamicMediaSourceSize('list_thumb'))
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim &&
@@ -1871,7 +1870,6 @@ export struct DynamicFeedCard {
               .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
               .autoResize(true)
-              .sourceSize(resolveDynamicMediaSourceSize(isLarge ? 'video_large' : 'video_cover'))
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim) {
@@ -2045,7 +2043,6 @@ export struct DynamicFeedCard {
               .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
               .autoResize(true)
-              .sourceSize(resolveDynamicMediaSourceSize(isLarge ? 'video_large' : 'video_cover'))
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim) {
@@ -2180,7 +2177,6 @@ export struct DynamicFeedCard {
               .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
               .autoResize(true)
-              .sourceSize(resolveDynamicMediaSourceSize(isLarge ? 'video_large' : 'video_cover'))
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim) {
@@ -2251,11 +2247,10 @@ export struct DynamicFeedCard {
           Image(item.images[0])
             .id(this.heroPrefix + '_i0')
             .width('100%')
-            .aspectRatio(1.25)
+            .constraintSize({ maxHeight: 160 })
             .borderRadius(Tokens.rSm)
             .objectFit(ImageFit.Cover)
             .autoResize(true)
-            .sourceSize(resolveDynamicMediaSourceSize('single_dense'))
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
               if (this.isSwipeClickBlocked()) {
@@ -2330,11 +2325,10 @@ export struct DynamicFeedCard {
             Image(item.images[0])
               .id(this.heroPrefix + '_i0')
               .width('100%')
-              .aspectRatio(1.25)
+              .constraintSize({ maxHeight: 160 })
               .borderRadius(Tokens.rSm)
               .objectFit(ImageFit.Cover)
               .autoResize(true)
-              .sourceSize(resolveDynamicMediaSourceSize('single_dense'))
               .backgroundColor(Tokens.surface2)
             Text(item.images.length + '图')
               .fontSize(9.5)
@@ -2360,166 +2354,95 @@ export struct DynamicFeedCard {
             );
           })
         } else if (compact) {
-          Column({ space: 4 }) {
-            ForEach(this.chunkCompactImages(item.images), (rowImgs: string[], rIdx: number) => {
-              Row({ space: 4 }) {
-                ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
-                  Stack({ alignContent: Alignment.Center }) {
-                    Image(imgUrl)
-                      .id(this.heroPrefix + '_ic_' + (rIdx * 2 + cIdx))
-                      .width('100%')
-                      .aspectRatio(1)
-                      .borderRadius(Tokens.rSm)
-                      .objectFit(ImageFit.Cover)
-                      .autoResize(true)
-                      .sourceSize(resolveDynamicMediaSourceSize('compact_cell'))
-                      .backgroundColor(Tokens.surface2)
-                    if (item.images.length > 4 && rIdx === 1 && cIdx === 1) {
-                      Stack({ alignContent: Alignment.Center }) {
-                        Text('+' + (item.images.length - 4))
-                          .fontSize(14)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor('#FFFFFF')
-                      }
-                      .width('100%')
-                      .aspectRatio(1)
-                      .borderRadius(Tokens.rSm)
-                      .backgroundColor('#80000000')
-                    }
-                  }
-                  .layoutWeight(1)
-                  .onClick(() => {
-                    if (this.isSwipeClickBlocked()) {
-                      return;
-                    }
-                    if (item.images.length > 4 && rIdx === 1 && cIdx === 1) {
-                      this.onOpenDetail(item, false);
-                    } else {
-                      Haptics.tap();
-                      HeroTransition.openBigImageGallery(
-                        this.getUIContext(),
-                        item.images,
-                        rIdx * 2 + cIdx,
-                        this.buildImageNodeIds(item.images.length > 4 ? 3 : item.images.length, '_ic_'),
-                        Tokens.rSm
-                      );
-                    }
-                  })
-                }, (_imgUrl: string, cIdx: number) => item.id + '_cr' + rIdx + '_c' + cIdx)
-                if (rowImgs.length < 2) {
-                  Blank().layoutWeight(2 - rowImgs.length)
-                }
+          AdaptiveImageMasonry({
+            images: item.images,
+            columns: 2,
+            maxShown: 4,
+            gap: 4,
+            cornerRadius: Tokens.rSm,
+            bgColor: Tokens.surface2,
+            idPrefix: this.heroPrefix + '_ic_',
+            showLargeBadge: false,
+            enableLongPress: false,
+            onImageClick: (idx: number) => {
+              if (this.isSwipeClickBlocked()) {
+                return;
               }
-              .width('100%')
-            }, (_row: string[], rIdx: number) => item.id + '_crow_' + rIdx)
-          }
-          .width('100%')
+              if (item.images.length > 4 && idx === 3) {
+                this.onOpenDetail(item, false);
+              } else {
+                Haptics.tap();
+                HeroTransition.openBigImageGallery(
+                  this.getUIContext(),
+                  item.images,
+                  idx,
+                  this.buildImageNodeIds(item.images.length > 4 ? 3 : item.images.length, '_ic_'),
+                  Tokens.rSm
+                );
+              }
+            }
+          })
         } else if (isLarge) {
-          Column({ space: 6 }) {
-            ForEach(this.chunkImages(item.images), (rowImgs: string[], rIdx: number) => {
-              Row({ space: 6 }) {
-                ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
-                  Stack({ alignContent: Alignment.BottomEnd }) {
-                    Image(imgUrl)
-                      .id(this.heroPrefix + '_ig_' + this.gridFlatIndex(item.images.length, rIdx, cIdx))
-                      .width('100%')
-                      .aspectRatio(1)
-                      .borderRadius(Tokens.rSm)
-                      .objectFit(ImageFit.Cover)
-                      .autoResize(true)
-                      .sourceSize(resolveDynamicMediaSourceSize('grid_cell'))
-                      .backgroundColor(Tokens.surface2)
-                      .gesture(
-                        LongPressGesture({ repeat: false, duration: 400 })
-                          .onAction(() => {
-                            this.openGalleryWithGuard(
-                              item.images,
-                              this.gridFlatIndex(item.images.length, rIdx, cIdx),
-                              this.buildImageNodeIds(item.images.length, '_ig_'),
-                              Tokens.rSm,
-                              true
-                            );
-                          })
-                      )
-                      .onClick(() => {
-                        if (this.isSwipeClickBlocked() || (Date.now() - this.lastImageLongPressAt) < 600) {
-                          return;
-                        }
-                        this.onOpenDetail(item, false);
-                      })
-
-                    if (this.gridFlatIndex(item.images.length, rIdx, cIdx) === item.images.length - 1) {
-                      Row({ space: 3 }) {
-                        SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                          .fontSize(10)
-                          .fontColor(['#FFFFFF'])
-                        Text('大图')
-                          .fontSize(9.5)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor('#FFFFFF')
-                      }
-                      .padding({ left: 7, right: 7, top: 3.5, bottom: 3.5 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor('#99000000')
-                      .margin({ right: 6, bottom: 6 })
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .onClick(() => {
-                        this.openGalleryWithGuard(
-                          item.images,
-                          0,
-                          this.buildImageNodeIds(item.images.length, '_ig_'),
-                          Tokens.rSm,
-                          false
-                        );
-                      })
-                    }
-                  }
-                  .layoutWeight(1)
-                }, (_imgUrl: string, cIdx: number) => item.id + '_lr' + rIdx + '_c' + cIdx)
-                if (rowImgs.length < this.gridImageCols(item.images.length)) {
-                  Blank().layoutWeight(this.gridImageCols(item.images.length) - rowImgs.length)
-                }
+          AdaptiveImageMasonry({
+            images: item.images,
+            columns: this.gridImageCols(item.images.length),
+            maxShown: 0,
+            gap: 6,
+            cornerRadius: Tokens.rSm,
+            bgColor: Tokens.surface2,
+            idPrefix: this.heroPrefix + '_ig_',
+            showLargeBadge: true,
+            enableLongPress: true,
+            onImageClick: (idx: number) => {
+              if (this.isSwipeClickBlocked() || (Date.now() - this.lastImageLongPressAt) < 600) {
+                return;
               }
-              .width('100%')
-            }, (_row: string[], rIdx: number) => item.id + '_lrow_' + rIdx)
-          }
-          .width('100%')
+              this.onOpenDetail(item, false);
+            },
+            onImageLongPress: (idx: number) => {
+              this.openGalleryWithGuard(
+                item.images,
+                idx,
+                this.buildImageNodeIds(item.images.length, '_ig_'),
+                Tokens.rSm,
+                true
+              );
+            },
+            onLargeBadgeClick: () => {
+              this.openGalleryWithGuard(
+                item.images,
+                0,
+                this.buildImageNodeIds(item.images.length, '_ig_'),
+                Tokens.rSm,
+                false
+              );
+            }
+          })
         } else {
-          Column({ space: 6 }) {
-            ForEach(this.chunkImages(item.images), (rowImgs: string[], rIdx: number) => {
-              Row({ space: 6 }) {
-                ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
-                  Image(imgUrl)
-                    .id(this.heroPrefix + '_ig_' + this.gridFlatIndex(item.images.length, rIdx, cIdx))
-                    .layoutWeight(1)
-                    .aspectRatio(1)
-                    .borderRadius(Tokens.rSm)
-                    .objectFit(ImageFit.Cover)
-                    .autoResize(true)
-                    .sourceSize(resolveDynamicMediaSourceSize('grid_cell'))
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
-                      if (this.isSwipeClickBlocked()) {
-                        return;
-                      }
-                      Haptics.tap();
-                      HeroTransition.openBigImageGallery(
-                        this.getUIContext(),
-                        item.images,
-                        this.gridFlatIndex(item.images.length, rIdx, cIdx),
-                        this.buildImageNodeIds(item.images.length, '_ig_'),
-                        Tokens.rSm
-                      );
-                    })
-                }, (_imgUrl: string, cIdx: number) => item.id + '_r' + rIdx + '_c' + cIdx)
-                if (rowImgs.length < this.gridImageCols(item.images.length)) {
-                  Blank().layoutWeight(this.gridImageCols(item.images.length) - rowImgs.length)
-                }
+          AdaptiveImageMasonry({
+            images: item.images,
+            columns: this.gridImageCols(item.images.length),
+            maxShown: 0,
+            gap: 6,
+            cornerRadius: Tokens.rSm,
+            bgColor: Tokens.surface2,
+            idPrefix: this.heroPrefix + '_ig_',
+            showLargeBadge: false,
+            enableLongPress: false,
+            onImageClick: (idx: number) => {
+              if (this.isSwipeClickBlocked()) {
+                return;
               }
-              .width('100%')
-            }, (_row: string[], rIdx: number) => item.id + '_row_' + rIdx)
-          }
-          .width('100%')
+              Haptics.tap();
+              HeroTransition.openBigImageGallery(
+                this.getUIContext(),
+                item.images,
+                idx,
+                this.buildImageNodeIds(item.images.length, '_ig_'),
+                Tokens.rSm
+              );
+            }
+          })
         }
       }
 
@@ -2616,7 +2539,6 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
-                    .sourceSize(resolveDynamicMediaSourceSize('video_cover'))
                     .backgroundColor(Tokens.surface3)
                   if (this.isOrigChargeDyn(item)) {
                     ChargeCoverBadge({ compact: true })
@@ -2663,7 +2585,6 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
-                    .sourceSize(resolveDynamicMediaSourceSize('list_thumb'))
                   if (this.isOrigChargeDyn(item)) {
                     ChargeCoverBadge({ compact: true })
                       .position({ x: 3, y: 3 })
@@ -2711,7 +2632,6 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
-                    .sourceSize(resolveDynamicMediaSourceSize('video_cover'))
                     .backgroundColor(Tokens.surface3)
                   Text(this.pgcBadgeLabel(item.origItem))
                     .fontSize(9)
@@ -2746,7 +2666,6 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
-                    .sourceSize(resolveDynamicMediaSourceSize('list_thumb'))
                     .backgroundColor(Tokens.surface3)
                   Text(this.pgcBadgeLabel(item.origItem))
                     .fontSize(8.5)
@@ -2785,7 +2704,6 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
-                    .sourceSize(resolveDynamicMediaSourceSize('video_cover'))
                     .backgroundColor(Tokens.surface3)
                   Text(this.curOrigLiveOnline() ? '直播中' : '未开播')
                     .fontSize(9)
@@ -2838,7 +2756,6 @@ export struct DynamicFeedCard {
                   .borderRadius(Tokens.rSm)
                   .objectFit(ImageFit.Cover)
                   .autoResize(true)
-                  .sourceSize(resolveDynamicMediaSourceSize('list_thumb'))
                   .backgroundColor(Tokens.surface3)
                 Column({ space: 4 }) {
                   Text(this.curOrigLiveOnline() ? '直播中' : '未开播')
@@ -2886,11 +2803,10 @@ export struct DynamicFeedCard {
               Image(this.origImagesOf(item)[0])
                 .id(this.heroPrefix + '_oi0')
                 .width('100%')
-                .aspectRatio(1.25)
+                .constraintSize({ maxHeight: 160 })
                 .borderRadius(Tokens.rSm)
                 .objectFit(ImageFit.Cover)
                 .autoResize(true)
-                .sourceSize(resolveDynamicMediaSourceSize('single_dense'))
                 .backgroundColor(Tokens.surface3)
                 .onClick(() => {
                   if (this.isSwipeClickBlocked()) {
@@ -2977,11 +2893,10 @@ export struct DynamicFeedCard {
                 Image(this.origImagesOf(item)[0])
                   .id(this.heroPrefix + '_oi0')
                   .width('100%')
-                  .aspectRatio(1.25)
+                  .constraintSize({ maxHeight: 160 })
                   .borderRadius(Tokens.rSm)
                   .objectFit(ImageFit.Cover)
                   .autoResize(true)
-                  .sourceSize(resolveDynamicMediaSourceSize('single_dense'))
                   .backgroundColor(Tokens.surface3)
                 Text(this.origImagesOf(item).length + '图')
                   .fontSize(9.5)
@@ -3010,176 +2925,105 @@ export struct DynamicFeedCard {
                 }
               })
             } else if (compact) {
-              Column({ space: 4 }) {
-                ForEach(this.chunkCompactImages(this.origImagesOf(item)), (rowImgs: string[], rIdx: number) => {
-                  Row({ space: 4 }) {
-                    ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
-                      Stack({ alignContent: Alignment.Center }) {
-                        Image(imgUrl)
-                          .id(this.heroPrefix + '_oic_' + (rIdx * 2 + cIdx))
-                          .width('100%')
-                          .aspectRatio(1)
-                          .borderRadius(Tokens.rSm)
-                          .objectFit(ImageFit.Cover)
-                          .autoResize(true)
-                          .sourceSize(resolveDynamicMediaSourceSize('compact_cell'))
-                          .backgroundColor(Tokens.surface3)
-                        if (this.origImagesOf(item).length > 4 && rIdx === 1 && cIdx === 1) {
-                          Stack({ alignContent: Alignment.Center }) {
-                            Text('+' + (this.origImagesOf(item).length - 4))
-                              .fontSize(13)
-                              .fontWeight(FontWeight.Bold)
-                              .fontColor('#FFFFFF')
-                          }
-                          .width('100%')
-                          .aspectRatio(1)
-                          .borderRadius(Tokens.rSm)
-                          .backgroundColor('#80000000')
-                        }
-                      }
-                      .layoutWeight(1)
-                      .onClick(() => {
-                        if (this.isSwipeClickBlocked()) {
-                          return;
-                        }
-                        const oImgs: string[] = this.origImagesOf(item);
-                        if (oImgs.length > 4 && rIdx === 1 && cIdx === 1) {
-                          this.openOrigDetailOrSelf(item);
-                        } else if (oImgs.length > 0) {
-                          Haptics.tap();
-                          HeroTransition.openBigImageGallery(
-                            this.getUIContext(),
-                            oImgs,
-                            rIdx * 2 + cIdx,
-                            this.buildImageNodeIds(oImgs.length > 4 ? 3 : oImgs.length, '_oic_'),
-                            Tokens.rSm
-                          );
-                        }
-                      })
-                    }, (imgUrl: string, cIdx: number) => item.id + '_ocr' + rIdx + '_c' + cIdx + '_' + imgUrl)
-                    if (rowImgs.length < 2) {
-                      Blank().layoutWeight(2 - rowImgs.length)
-                    }
+              AdaptiveImageMasonry({
+                images: this.origImagesOf(item),
+                columns: 2,
+                maxShown: 4,
+                gap: 4,
+                cornerRadius: Tokens.rSm,
+                bgColor: Tokens.surface3,
+                idPrefix: this.heroPrefix + '_oic_',
+                showLargeBadge: false,
+                enableLongPress: false,
+                onImageClick: (idx: number) => {
+                  if (this.isSwipeClickBlocked()) {
+                    return;
                   }
-                  .width('100%')
-                }, (_row: string[], rIdx: number) => item.id + '_ocrow_' + rIdx + '_' + this.origImagesOf(item).length)
-              }
-              .width('100%')
+                  const oImgs: string[] = this.origImagesOf(item);
+                  if (oImgs.length > 4 && idx === 3) {
+                    this.openOrigDetailOrSelf(item);
+                  } else if (oImgs.length > 0) {
+                    Haptics.tap();
+                    HeroTransition.openBigImageGallery(
+                      this.getUIContext(),
+                      oImgs,
+                      idx,
+                      this.buildImageNodeIds(oImgs.length > 4 ? 3 : oImgs.length, '_oic_'),
+                      Tokens.rSm
+                    );
+                  }
+                }
+              })
             } else if (isLarge) {
-              Column({ space: 5 }) {
-                ForEach(this.chunkImages(this.origImagesOf(item)), (rowImgs: string[], rIdx: number) => {
-                  Row({ space: 5 }) {
-                    ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
-                      Stack({ alignContent: Alignment.BottomEnd }) {
-                        Image(imgUrl)
-                          .id(this.heroPrefix + '_oig_' + this.gridFlatIndex(this.origImagesOf(item).length, rIdx, cIdx))
-                          .width('100%')
-                          .aspectRatio(1)
-                          .borderRadius(Tokens.rSm)
-                          .objectFit(ImageFit.Cover)
-                          .autoResize(true)
-                          .sourceSize(resolveDynamicMediaSourceSize('grid_cell'))
-                          .backgroundColor(Tokens.surface3)
-                          .gesture(
-                            LongPressGesture({ repeat: false, duration: 400 })
-                              .onAction(() => {
-                                const oImgs: string[] = this.origImagesOf(item);
-                                if (oImgs.length > 0) {
-                                  this.openGalleryWithGuard(
-                                    oImgs,
-                                    this.gridFlatIndex(oImgs.length, rIdx, cIdx),
-                                    this.buildImageNodeIds(oImgs.length, '_oig_'),
-                                    Tokens.rSm,
-                                    true
-                                  );
-                                }
-                              })
-                          )
-                          .onClick(() => {
-                            if (this.isSwipeClickBlocked() || (Date.now() - this.lastImageLongPressAt) < 600) {
-                              return;
-                            }
-                            this.openOrigDetailOrSelf(item);
-                          })
-
-                        if (this.gridFlatIndex(this.origImagesOf(item).length, rIdx, cIdx) === this.origImagesOf(item).length - 1) {
-                          Row({ space: 3 }) {
-                            SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                              .fontSize(9.5)
-                              .fontColor(['#FFFFFF'])
-                            Text('大图')
-                              .fontSize(9)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor('#FFFFFF')
-                          }
-                          .padding({ left: 6, right: 6, top: 3, bottom: 3 })
-                          .borderRadius(Tokens.rPill)
-                          .backgroundColor('#99000000')
-                          .margin({ right: 5, bottom: 5 })
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                          .onClick(() => {
-                            const oImgs: string[] = this.origImagesOf(item);
-                            if (oImgs.length > 0) {
-                              this.openGalleryWithGuard(
-                                oImgs,
-                                0,
-                                this.buildImageNodeIds(oImgs.length, '_oig_'),
-                                Tokens.rSm,
-                                false
-                              );
-                            }
-                          })
-                        }
-                      }
-                      .layoutWeight(1)
-                    }, (imgUrl: string, cIdx: number) => item.id + '_olr' + rIdx + '_c' + cIdx + '_' + imgUrl)
-                    if (rowImgs.length < this.gridImageCols(this.origImagesOf(item).length)) {
-                      Blank().layoutWeight(this.gridImageCols(this.origImagesOf(item).length) - rowImgs.length)
-                    }
+              AdaptiveImageMasonry({
+                images: this.origImagesOf(item),
+                columns: this.gridImageCols(this.origImagesOf(item).length),
+                maxShown: 0,
+                gap: 5,
+                cornerRadius: Tokens.rSm,
+                bgColor: Tokens.surface3,
+                idPrefix: this.heroPrefix + '_oig_',
+                showLargeBadge: true,
+                enableLongPress: true,
+                onImageClick: (idx: number) => {
+                  if (this.isSwipeClickBlocked() || (Date.now() - this.lastImageLongPressAt) < 600) {
+                    return;
                   }
-                  .width('100%')
-                }, (_row: string[], rIdx: number) => item.id + '_olrow_' + rIdx + '_' + this.origImagesOf(item).length)
-              }
-              .width('100%')
+                  this.openOrigDetailOrSelf(item);
+                },
+                onImageLongPress: (idx: number) => {
+                  const oImgs: string[] = this.origImagesOf(item);
+                  if (oImgs.length > 0) {
+                    this.openGalleryWithGuard(
+                      oImgs,
+                      idx,
+                      this.buildImageNodeIds(oImgs.length, '_oig_'),
+                      Tokens.rSm,
+                      true
+                    );
+                  }
+                },
+                onLargeBadgeClick: () => {
+                  const oImgs: string[] = this.origImagesOf(item);
+                  if (oImgs.length > 0) {
+                    this.openGalleryWithGuard(
+                      oImgs,
+                      0,
+                      this.buildImageNodeIds(oImgs.length, '_oig_'),
+                      Tokens.rSm,
+                      false
+                    );
+                  }
+                }
+              })
             } else {
-              Column({ space: 5 }) {
-                ForEach(this.chunkImages(this.origImagesOf(item)), (rowImgs: string[], rIdx: number) => {
-                  Row({ space: 5 }) {
-                    ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
-                      Image(imgUrl)
-                        .id(this.heroPrefix + '_oig_' + this.gridFlatIndex(this.origImagesOf(item).length, rIdx, cIdx))
-                        .layoutWeight(1)
-                        .aspectRatio(1)
-                        .borderRadius(Tokens.rSm)
-                        .objectFit(ImageFit.Cover)
-                        .autoResize(true)
-                        .sourceSize(resolveDynamicMediaSourceSize('grid_cell'))
-                        .backgroundColor(Tokens.surface3)
-                        .onClick(() => {
-                          if (this.isSwipeClickBlocked()) {
-                            return;
-                          }
-                          const oImgs: string[] = this.origImagesOf(item);
-                          if (oImgs.length > 0) {
-                            Haptics.tap();
-                            HeroTransition.openBigImageGallery(
-                              this.getUIContext(),
-                              oImgs,
-                              this.gridFlatIndex(oImgs.length, rIdx, cIdx),
-                              this.buildImageNodeIds(oImgs.length, '_oig_'),
-                              Tokens.rSm
-                            );
-                          }
-                        })
-                    }, (imgUrl: string, cIdx: number) => item.id + '_or' + rIdx + '_c' + cIdx + '_' + imgUrl)
-                    if (rowImgs.length < this.gridImageCols(this.origImagesOf(item).length)) {
-                      Blank().layoutWeight(this.gridImageCols(this.origImagesOf(item).length) - rowImgs.length)
-                    }
+              AdaptiveImageMasonry({
+                images: this.origImagesOf(item),
+                columns: this.gridImageCols(this.origImagesOf(item).length),
+                maxShown: 0,
+                gap: 5,
+                cornerRadius: Tokens.rSm,
+                bgColor: Tokens.surface3,
+                idPrefix: this.heroPrefix + '_oig_',
+                showLargeBadge: false,
+                enableLongPress: false,
+                onImageClick: (idx: number) => {
+                  if (this.isSwipeClickBlocked()) {
+                    return;
                   }
-                  .width('100%')
-                }, (_row: string[], rIdx: number) => item.id + '_orow_' + rIdx + '_' + this.origImagesOf(item).length)
-              }
-              .width('100%')
+                  const oImgs: string[] = this.origImagesOf(item);
+                  if (oImgs.length > 0) {
+                    Haptics.tap();
+                    HeroTransition.openBigImageGallery(
+                      this.getUIContext(),
+                      oImgs,
+                      idx,
+                      this.buildImageNodeIds(oImgs.length, '_oig_'),
+                      Tokens.rSm
+                    );
+                  }
+                }
+              })
             }
           }
           if (item.origReserve !== undefined) {

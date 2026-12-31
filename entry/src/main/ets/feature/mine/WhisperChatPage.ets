@@ -36,6 +36,10 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  resolveWhisperChatContentHeight,
+  shouldPinWhisperChatAfterResize
+} from './WhisperChatLayoutRules';
 
 /**
  * 完整 B 站私信聊天页（对齐 PiliNara 私信系统）：
@@ -71,6 +75,7 @@ export struct WhisperChatPage {
   private pageDisposed: boolean = false;
   private loadReqSeq: number = 0;
   private scrollBottomTimer: number = -1;
+  private chatViewportH: number = 0;
   private localSentBuffer: WhisperMessageItem[] = [];
   private readonly inputBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
   private readonly chatInputCtrl: EmoteRichInputController = new EmoteRichInputController();
@@ -86,10 +91,7 @@ export struct WhisperChatPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
-    if (this.scrollBottomTimer >= 0) {
-      clearTimeout(this.scrollBottomTimer);
-      this.scrollBottomTimer = -1;
-    }
+    this.clearChatPinBottomTimer();
     this.pageTrans.unbind();
     if (this.param.talkerId > 0) {
       const seq: string = this.latestAckSeqno !== '' ? this.latestAckSeqno : (this.param.maxSeqno ?? '');
@@ -100,10 +102,19 @@ export struct WhisperChatPage {
   }
 
   private scrollToBottomSoon(): void {
+    this.scheduleChatPinBottom(60);
+  }
+
+  private clearChatPinBottomTimer(): void {
     if (this.scrollBottomTimer >= 0) {
       clearTimeout(this.scrollBottomTimer);
       this.scrollBottomTimer = -1;
     }
+  }
+
+  private scheduleChatPinBottom(delayMs: number = 80): void {
+    this.clearChatPinBottomTimer();
+    const safeDelay: number = Number.isFinite(delayMs) && delayMs >= 0 ? Math.floor(delayMs) : 80;
     this.scrollBottomTimer = setTimeout(() => {
       this.scrollBottomTimer = -1;
       if (this.pageDisposed) {
@@ -113,7 +124,18 @@ export struct WhisperChatPage {
         this.scroller.scrollEdge(Edge.Bottom);
       } catch (_e) {
       }
-    }, 60);
+    }, safeDelay);
+  }
+
+  private pinChatListToBottom(): void {
+    if (this.pageDisposed) {
+      return;
+    }
+    try {
+      this.scroller.scrollEdge(Edge.Bottom);
+    } catch (_e) {
+    }
+    this.scheduleChatPinBottom(90);
   }
 
   private async loadMessages(showLoadingIfEmpty: boolean = true): Promise<void> {
@@ -1208,6 +1230,9 @@ export struct WhisperChatPage {
                   padBottom: 9,
                   enterKey: EnterKeyType.Send,
                   inputController: this.chatInputCtrl,
+                  onInputFocus: () => {
+                    this.scheduleChatPinBottom(160);
+                  },
                   onDraftChange: (v: string) => { this.draft = v; },
                   onSubmitInput: () => { void this.handleSend(); }
                 })
@@ -1232,7 +1257,12 @@ export struct WhisperChatPage {
           .onAreaChange((_oldArea: Area, newArea: Area) => {
             const h: number = Number(newArea.height);
             if (Number.isFinite(h) && h >= 44 && Math.abs(h - this.inputBarMeasuredH) >= 1) {
+              const prevContentH: number = resolveWhisperChatContentHeight(this.chatViewportH, this.resolvedInputBarHeight());
               this.inputBarMeasuredH = h;
+              const nextContentH: number = resolveWhisperChatContentHeight(this.chatViewportH, this.resolvedInputBarHeight());
+              if (shouldPinWhisperChatAfterResize(prevContentH, nextContentH)) {
+                this.pinChatListToBottom();
+              }
             }
           })
         }
@@ -1246,6 +1276,15 @@ export struct WhisperChatPage {
         const w: number = Number(newArea.width);
         if (Number.isFinite(w) && w > 100 && Math.abs(w - this.listWidthVp) >= 1) {
           this.listWidthVp = w;
+        }
+        const h: number = Number(newArea.height);
+        if (Number.isFinite(h) && h > 100 && Math.abs(h - this.chatViewportH) >= 1) {
+          const prevContentH: number = resolveWhisperChatContentHeight(this.chatViewportH, this.resolvedInputBarHeight());
+          this.chatViewportH = h;
+          const nextContentH: number = resolveWhisperChatContentHeight(this.chatViewportH, this.resolvedInputBarHeight());
+          if (shouldPinWhisperChatAfterResize(prevContentH, nextContentH)) {
+            this.pinChatListToBottom();
+          }
         }
       })
     }

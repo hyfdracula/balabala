@@ -29,6 +29,7 @@ import {
   ZoneFeaturedTileSpec,
   ZonePgcTileSpec,
   parseHomeZonePinnedKey,
+  resolveZoneDirEditMode,
   toggleHomeZonePinned
 } from './HomeZonePinConfig';
 import { HomeZonePinnedSheet } from './HomeZonePinnedSheet';
@@ -327,7 +328,7 @@ struct ZoneFeaturedCard {
  */
 @Component
 export struct HomeZoneDirectoryView {
-  @Prop isActive: boolean = false;
+  @Prop @Watch('onZoneDirLifecycleChange') isActive: boolean = false;
   onSelectVideoZone: (tid: number) => void = () => {};
   onSelectPgcSeason: (seasonType: number) => void = () => {};
   onSelectZoneEntry: (tabId: HomeTabId) => void = () => {};
@@ -337,7 +338,7 @@ export struct HomeZoneDirectoryView {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
-  @StorageLink('shellTab') shellTab: number = 0;
+  @StorageLink('shellTab') @Watch('onZoneDirLifecycleChange') shellTab: number = 0;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -357,6 +358,24 @@ export struct HomeZoneDirectoryView {
   private lastScrolled: boolean = false;
   private scrollViewportH: number = 0;
   private scrollContentH: number = 0;
+
+  /**
+   * 离开分区总览（切顶栏频道或底部 Tab）时收口编辑态与弹窗，重新进入默认浏览态；
+   * 防止组件在首页 Swiper 保活时把上次未点击「完成编辑」的状态带回下一次入口。
+   */
+  private onZoneDirLifecycleChange(): void {
+    const keepEdit: boolean = resolveZoneDirEditMode(
+      this.editMode !== EDIT_MODE_NONE,
+      this.isActive,
+      this.shellTab
+    );
+    if (keepEdit) {
+      return;
+    }
+    this.editMode = EDIT_MODE_NONE;
+    this.customSheetOpen = false;
+    this.pinnedSheetOpen = false;
+  }
 
   aboutToAppear(): void {
     this.onBindScrollToTop(() => {
@@ -601,11 +620,6 @@ export struct HomeZoneDirectoryView {
               .borderRadius(Tokens.rMd)
               .backgroundColor(this.pal.surface2)
               .alignItems(VerticalAlign.Center)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-              .onClick(() => {
-                Haptics.tick();
-                this.editMode = EDIT_MODE_ZONE_PIN;
-              })
             }
           }
           .id('home_zone_pinned_section')

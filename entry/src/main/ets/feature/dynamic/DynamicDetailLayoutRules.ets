@@ -4,13 +4,23 @@
  *   而 `/detail` 不带尾随 `\n` 导致的进页后正文高度骤缩与下方图片/互动栏整体上跳（#814 / #773）；
  * - 缓存服务端动态图片原始宽高比并计算动态详情单图首帧占位高度，杜绝冷加载或跨接口回包时图片高度从 0 跳变，
  *   且在竖图触及最大高度上限时严格保持 100% 宽度不发生宽度收窄。
+ * - 宽高比缓存已统一收敛到 `common/AdaptiveImageRules.ets`，供动态卡片九宫格、评论区配图与专栏评论共享同一份
+ *   有界自然比例缓存，杜绝多处各自按 1:1 猜测比例。
  */
 
-export const DYNAMIC_IMAGE_RATIO_MIN: number = 0.2;
-export const DYNAMIC_IMAGE_RATIO_MAX: number = 5.0;
-export const DYNAMIC_IMAGE_RATIO_CACHE_MAX: number = 512;
+import {
+  ADAPTIVE_IMAGE_RATIO_CACHE_MAX,
+  ADAPTIVE_IMAGE_RATIO_MAX,
+  ADAPTIVE_IMAGE_RATIO_MIN,
+  clearAdaptiveImageRatioCacheForTests,
+  lookupAdaptiveImageRatio,
+  normalizeAdaptiveImageRatio,
+  rememberAdaptiveImageRatio
+} from '../../common/AdaptiveImageRules';
 
-const DYNAMIC_IMAGE_RATIO_CACHE: Map<string, number> = new Map<string, number>();
+export const DYNAMIC_IMAGE_RATIO_MIN: number = ADAPTIVE_IMAGE_RATIO_MIN;
+export const DYNAMIC_IMAGE_RATIO_MAX: number = ADAPTIVE_IMAGE_RATIO_MAX;
+export const DYNAMIC_IMAGE_RATIO_CACHE_MAX: number = ADAPTIVE_IMAGE_RATIO_CACHE_MAX;
 
 /**
  * 规范化动态正文与标题文本：
@@ -32,50 +42,21 @@ export function normalizeDynamicBodyText(raw: string): string {
  * - 极端异常长宽比裁剪至 `[0.2, 5.0]` 防止畸形布局。
  */
 export function extractDynamicImageRatio(rawWidth: number, rawHeight: number): number {
-  if (!Number.isFinite(rawWidth) || !Number.isFinite(rawHeight) || rawWidth <= 0 || rawHeight <= 0) {
-    return 0;
-  }
-  const ratio: number = rawWidth / rawHeight;
-  if (!Number.isFinite(ratio) || ratio <= 0) {
-    return 0;
-  }
-  return Math.max(DYNAMIC_IMAGE_RATIO_MIN, Math.min(DYNAMIC_IMAGE_RATIO_MAX, ratio));
+  return normalizeAdaptiveImageRatio(rawWidth, rawHeight);
 }
 
 /** 记录已规范化图片链接对应的服务端自然宽高比（有界容量防内存增长） */
 export function rememberDynamicImageRatio(url: string, rawWidth: number, rawHeight: number): number {
-  const cleanUrl: string = url.trim();
-  if (cleanUrl === '') {
-    return 0;
-  }
-  const ratio: number = extractDynamicImageRatio(rawWidth, rawHeight);
-  if (ratio <= 0) {
-    return 0;
-  }
-  if (DYNAMIC_IMAGE_RATIO_CACHE.has(cleanUrl)) {
-    DYNAMIC_IMAGE_RATIO_CACHE.delete(cleanUrl);
-  } else if (DYNAMIC_IMAGE_RATIO_CACHE.size >= DYNAMIC_IMAGE_RATIO_CACHE_MAX) {
-    const oldest = DYNAMIC_IMAGE_RATIO_CACHE.keys().next();
-    if (!oldest.done && oldest.value !== undefined) {
-      DYNAMIC_IMAGE_RATIO_CACHE.delete(oldest.value);
-    }
-  }
-  DYNAMIC_IMAGE_RATIO_CACHE.set(cleanUrl, ratio);
-  return ratio;
+  return rememberAdaptiveImageRatio(url, rawWidth, rawHeight);
 }
 
 /** 查询已记录的动态图片自然宽高比，未命中返回 `0` */
 export function lookupDynamicImageRatio(url: string): number {
-  const cleanUrl: string = url.trim();
-  if (cleanUrl === '') {
-    return 0;
-  }
-  const hit: number | undefined = DYNAMIC_IMAGE_RATIO_CACHE.get(cleanUrl);
-  return (hit !== undefined && Number.isFinite(hit) && hit > 0) ? hit : 0;
+  return lookupAdaptiveImageRatio(url);
 }
 
 export function clearDynamicImageRatioCacheForTests(): void {
-  DYNAMIC_IMAGE_RATIO_CACHE.clear();
+  clearAdaptiveImageRatioCacheForTests();
 }
 
 /**

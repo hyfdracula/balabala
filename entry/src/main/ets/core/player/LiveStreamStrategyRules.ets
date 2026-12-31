@@ -9,7 +9,9 @@
  *    `CacheBufferFullLoop` / `Source InitPlugin`；
  * 3. `gotcha` 302 冷流跳转节点与 `gotcha101` 不可达节点慢于直连区域边缘节点（如 `cn-*-*.bilivideo.com`）。
  *
- * 因此本模块按协议分别产出安全策略，并将直连边缘节点 + HTTP-FLV 主线与 HLS fMP4/TS 跨协议容灾统一收敛为纯函数。
+ * 此外 #865 复测发现：API 26 HTTP-FLV 直播虽能起播，但 SetFlvObs 无时长水位线导致初始缓存不足 1s，
+ * 约 1~2s 即触发 HiPlayer BUFFERING_START PAUSE 停顿数秒；HLS fMP4 在缺省策略下可稳定持续播放。
+ * 因此本模块按协议分别产出安全策略，并由 BiliLiveApi 将 HLS fMP4 / HLS TS 作为主线与优先备用，HTTP-FLV 退居末位。
  */
 
 export type LiveStreamProtocolKind = 'flv' | 'hls_fmp4' | 'hls_ts' | 'unknown';

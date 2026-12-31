@@ -1,5 +1,6 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AdaptiveImageMasonry } from '../../common/AdaptiveImageThumb';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNoticeKind } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
@@ -3934,34 +3935,24 @@ export struct DynamicDetailPage {
                       this.openBigImage(this.dyn.images[0], 'hl_dynd_img_' + this.dyn.id + '_0', Tokens.rMd);
                     })
                 } else if (this.dyn.images.length > 1) {
-                  Column({ space: 6 }) {
-                    ForEach(this.chunkImages(this.dyn.images), (rowImgs: string[], rIdx: number) => {
-                      Row({ space: 6 }) {
-                        ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
-                          Image(imgUrl)
-                            .id('hl_dynd_img_' + this.dyn.id + '_' + this.gridFlatIndex(this.dyn.images.length, rIdx, cIdx))
-                            .layoutWeight(1)
-                            .aspectRatio(1)
-                            .borderRadius(Tokens.rSm)
-                            .objectFit(ImageFit.Cover)
-                            .autoResize(true)
-                            .backgroundColor(this.pal.surface2)
-                            .onClick(() => {
-                              this.openBigImageGallery(
-                                this.dyn.images,
-                                this.gridFlatIndex(this.dyn.images.length, rIdx, cIdx),
-                                Tokens.rSm
-                              );
-                            })
-                        }, (imgUrl: string, cIdx: number) => 'dimg_r' + rIdx + '_c' + cIdx + '_' + imgUrl)
-                        if (rowImgs.length < this.gridImageCols(this.dyn.images.length)) {
-                          Blank().layoutWeight(this.gridImageCols(this.dyn.images.length) - rowImgs.length)
-                        }
-                      }
-                      .width('100%')
-                    }, (_row: string[], rIdx: number) => 'drow_' + rIdx + '_' + this.dyn.images.length)
-                  }
-                  .width('100%')
+                  AdaptiveImageMasonry({
+                    images: this.dyn.images,
+                    columns: this.gridImageCols(this.dyn.images.length),
+                    maxShown: 0,
+                    gap: 6,
+                    cornerRadius: Tokens.rSm,
+                    bgColor: this.pal.surface2,
+                    idPrefix: 'hl_dynd_img_' + this.dyn.id + '_',
+                    showLargeBadge: false,
+                    enableLongPress: false,
+                    onImageClick: (idx: number) => {
+                      this.openBigImageGallery(
+                        this.dyn.images,
+                        idx,
+                        Tokens.rSm
+                      );
+                    }
+                  })
                 }
 
                 // 预约 / 预约抽奖活动卡片
@@ -4187,37 +4178,27 @@ export struct DynamicDetailPage {
                           }
                         })
                     } else if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 1) {
-                      Column({ space: 5 }) {
-                        ForEach(this.chunkImages(this.dyn.origItem.images), (rowImgs: string[], rIdx: number) => {
-                          Row({ space: 5 }) {
-                            ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
-                              Image(imgUrl)
-                                .id('hl_dynd_oimg_' + this.dyn.id + '_' + this.gridFlatIndex(this.dyn.origItem !== undefined ? this.dyn.origItem.images.length : 0, rIdx, cIdx))
-                                .layoutWeight(1)
-                                .aspectRatio(1)
-                                .borderRadius(Tokens.rSm)
-                                .objectFit(ImageFit.Cover)
-                                .autoResize(true)
-                                .backgroundColor(this.pal.surface3)
-                                .onClick(() => {
-                                  if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 0) {
-                                    this.openBigImageGallery(
-                                      this.dyn.origItem.images,
-                                      this.gridFlatIndex(this.dyn.origItem.images.length, rIdx, cIdx),
-                                      Tokens.rSm,
-                                      'hl_dynd_oimg_' + this.dyn.id + '_'
-                                    );
-                                  }
-                                })
-                            }, (imgUrl: string, cIdx: number) => 'doimg_r' + rIdx + '_c' + cIdx + '_' + imgUrl)
-                            if (rowImgs.length < this.gridImageCols(this.dyn.origItem !== undefined ? this.dyn.origItem.images.length : 0)) {
-                              Blank().layoutWeight(this.gridImageCols(this.dyn.origItem !== undefined ? this.dyn.origItem.images.length : 0) - rowImgs.length)
-                            }
+                      AdaptiveImageMasonry({
+                        images: this.dyn.origItem.images,
+                        columns: this.gridImageCols(this.dyn.origItem.images.length),
+                        maxShown: 0,
+                        gap: 5,
+                        cornerRadius: Tokens.rSm,
+                        bgColor: this.pal.surface3,
+                        idPrefix: 'hl_dynd_oimg_' + this.dyn.id + '_',
+                        showLargeBadge: false,
+                        enableLongPress: false,
+                        onImageClick: (idx: number) => {
+                          if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 0) {
+                            this.openBigImageGallery(
+                              this.dyn.origItem.images,
+                              idx,
+                              Tokens.rSm,
+                              'hl_dynd_oimg_' + this.dyn.id + '_'
+                            );
                           }
-                          .width('100%')
-                        }, (_row: string[], rIdx: number) => 'dorow_' + rIdx + '_' + (this.dyn.origItem !== undefined ? this.dyn.origItem.images.length : 0))
-                      }
-                      .width('100%')
+                        }
+                      })
                     }
                     if (this.dyn.origReserve !== undefined) {
                       DynamicReserveCard({

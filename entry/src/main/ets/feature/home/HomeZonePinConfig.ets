@@ -358,3 +358,17 @@ export function buildZoneSubBarOptions(
 
   return out;
 }
+
+/**
+ * 分区总览页编辑态生命周期收口规则：
+ * 仅当用户仍停留在分区总览可见态且首页 Tab 位于前台时保留编辑态；
+ * 一旦切离顶栏频道、切到底部其它 Tab 或组件失活，立即回落浏览态，
+ * 保证每次从顶栏「分区」入口进入「全部分区」默认以浏览态展示，编辑由显式按钮触发。
+ */
+export function resolveZoneDirEditMode(
+  editing: boolean,
+  isActive: boolean,
+  shellTab: number
+): boolean {
+  return editing && isActive && Number.isFinite(shellTab) && shellTab === 0;
+}

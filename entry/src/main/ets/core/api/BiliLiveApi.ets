@@ -86,9 +86,10 @@ export class BiliLiveApi {
    * 直播间多协议/多 CDN 候选流信息：
    * - 携带 live.bilibili.com Referer/Origin 与 buvid，避免风控空流与 403；
    * - 校验 live_status，精准区分未开播 / 轮播 / 流不可用；
-   * - 优先 AVC (H.264) 并按「HTTP-FLV -> HLS fMP4 -> HLS TS」跨协议交错排序备用主机：
-   *   HTTP-FLV 单条长连接在鸿蒙 HiStreamer 上 293ms 完成探测、无 1s m3u8 轮询与分片边界卡顿，
-   *   同时按直连区域边缘节点优先于 gotcha 302 节点排序，并保留 HLS fMP4 / HLS TS 跨协议故障转移。
+   * - 优先 AVC (H.264) 并按「HLS fMP4 -> HLS TS -> HTTP-FLV」跨协议交错排序备用主机：
+   *   API 26 实测 HTTP-FLV 直播正片在 HiPlayer SetFlvObs 报「no duration water line」后仅以不足 1s 缓存起播，
+   *   起播约 1~2s 即触发 HiPlayer BUFFERING_START PAUSE 停顿数秒（#865）；HLS fMP4 默认 4MB 缓存 + 1s 分片
+   *   可持续稳定播放，故以 HLS fMP4 为主线，HTTP-FLV 退居跨协议备用，同时按直连区域边缘节点优先于 gotcha 302 节点排序。
    */
   static async fetchLivePlayInfo(roomId: number, qn: number = 150): Promise<LivePlayInfo> {
     const emptyInfo: LivePlayInfo = {
@@ -308,8 +309,9 @@ export class BiliLiveApi {
       }
     };
 
-    // 第一轮跨协议交错：主 HTTP-FLV -> 主 HLS-fMP4 -> 主 HLS-TS；优先走直连边缘 HTTP-FLV 单长连接秒开，异常 1 跳即跨协议容灾
-    const primaryBuckets: LiveStreamCandidate[][] = [sFlvAvc, sFmp4Avc, sTsAvc];
+    // 第一轮跨协议交错：主 HLS-fMP4 -> 备用 HLS-TS -> 末位 HTTP-FLV；规避 API 26 FLV 直播浅缓存起播后 1~2s 自动缓冲停顿/异常（#865）
+    // 主协议 HLS fMP4 保持 4MB 默认缓存与 1s 分片，异常 1 跳即跨协议容灾
+    const primaryBuckets: LiveStreamCandidate[][] = [sFmp4Avc, sTsAvc, sFlvAvc];
     for (let slot = 0; slot < 2; slot++) {
       for (let b = 0; b < primaryBuckets.length; b++) {
         if (slot < primaryBuckets[b].length) {
@@ -324,7 +326,7 @@ export class BiliLiveApi {
       }
     }
     // 兜底 HEVC 节点（适配部分 4K/杜比仅下发 HEVC 流的直播间）
-    const hevcBuckets: LiveStreamCandidate[][] = [sFlvHevc, sFmp4Hevc, sTsHevc, sOther];
+    const hevcBuckets: LiveStreamCandidate[][] = [sFmp4Hevc, sTsHevc, sFlvHevc, sOther];
     for (let b = 0; b < hevcBuckets.length; b++) {
       for (let idx = 0; idx < hevcBuckets[b].length; idx++) {
         addCand(hevcBuckets[b][idx]);

@@ -24,6 +24,27 @@ import {
   resolveDockAutoHideFromAlwaysShow
 } from '../entry/src/main/ets/common/DockConfig.ets';
 import {
+  ADAPTIVE_IMAGE_RATIO_CACHE_MAX,
+  ADAPTIVE_IMAGE_RATIO_MAX,
+  ADAPTIVE_IMAGE_RATIO_MIN,
+  buildMasonryColumnIndices,
+  clearAdaptiveImageRatioCacheForTests,
+  lookupAdaptiveImageRatio,
+  normalizeAdaptiveImageRatio,
+  rememberAdaptiveImageRatio,
+  resolveAdaptiveThumbBox
+} from '../entry/src/main/ets/common/AdaptiveImageRules.ets';
+import {
+  CHAT_CONTENT_RESIZE_EPSILON_VP,
+  resolveChatContentHeight,
+  shouldPinChatAfterResize
+} from '../entry/src/main/ets/common/ChatKeyboardResizeRules.ets';
+import {
+  resolveWhisperChatContentHeight,
+  shouldPinWhisperChatAfterResize,
+  WHISPER_CHAT_CONTENT_RESIZE_EPSILON_VP
+} from '../entry/src/main/ets/feature/mine/WhisperChatLayoutRules.ets';
+import {
   filterNeedsVideoTagHydration,
   normalizeVideoTagStrings,
   parseVideoTagNamesFromApi,
@@ -1618,6 +1639,7 @@ import {
   normalizeHomeZonePinned,
   parseHomeZonePinnedKey,
   resolveZoneEntryAction,
+  resolveZoneDirEditMode,
   resolveZoneFeedTabId,
   serializeHomeZonePinned,
   summarizeHomeZonePinned,
@@ -50161,7 +50183,7 @@ describe('Suite 254: Dynamic & BigImageViewer Original Image System Share Pipeli
     assert.equal(bigImgRulesSrc.includes('hasShareBtn && batchCount > 1 ? 196 : 148'), true);
 
     // Whole-repo sibling parity: UpSpacePage own dynamic images directly open BigImageViewer/Gallery
-    assert.equal(upSpaceSrc.includes("id('hl_up_img_' + d.id + '_' + idx)"), true);
+    assert.equal(upSpaceSrc.includes("nodeId: 'hl_up_img_' + d.id + '_' + String(idx)"), true);
     assert.equal(upSpaceSrc.includes("'hl_up_img_' + d.id + '_0'"), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
@@ -65663,7 +65685,9 @@ describe('Suite 344: Global Scroll Smoothness across Home / Related / Comments /
 
     const picSrc = srcMap.get('CommentPicHelper.ets')!;
     assert.equal(picSrc.includes('.onAreaChange('), false);
-    assert.equal(picSrc.includes('.autoResize(true)'), true);
+    assert.equal(picSrc.includes('AdaptiveAspectImage({'), true);
+    const adaptiveThumbSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/AdaptiveImageThumb.ets'), 'utf8');
+    assert.equal(adaptiveThumbSrc.includes('.autoResize(true)'), true);
 
     const avatarSrc = srcMap.get('CachedAvatarImage.ets')!;
     assert.equal(avatarSrc.includes('AvatarCache.resolveLocal(nextUrl)'), true);
@@ -73693,7 +73717,7 @@ describe('Suite 387: Live Room Entry Jank & Playback Buffering Deadlock Governan
     assert.equal(reloads, 1);
   });
 
-  it('wires #782 live strategy, HTTP-FLV priority, preload, push deferral, onRefreshStream & zero Emoji across all modified files', () => {
+  it('wires #782/#865 live strategy, HLS fMP4 priority, preload, push deferral, onRefreshStream & zero Emoji across all modified files', () => {
     const files = [
       'entry/src/main/ets/core/player/LiveStreamStrategyRules.ets',
       'entry/src/main/ets/core/player/AvPlayerController.ets',
@@ -73712,7 +73736,21 @@ describe('Suite 387: Live Room Entry Jank & Playback Buffering Deadlock Governan
 
     const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliLiveApi.ets'), 'utf8');
     assert.equal(apiSrc.includes('resolveLiveHostTier({'), true);
-    assert.equal(apiSrc.includes('const primaryBuckets: LiveStreamCandidate[][] = [sFlvAvc, sFmp4Avc, sTsAvc];'), true);
+    assert.equal(
+      apiSrc.includes('const primaryBuckets: LiveStreamCandidate[][] = [sFmp4Avc, sTsAvc, sFlvAvc];'),
+      true,
+      'API 26 HTTP-FLV live stalls after 1~2s with shallow cache (#865); HLS fMP4 must stay primary'
+    );
+    assert.equal(
+      apiSrc.includes('const hevcBuckets: LiveStreamCandidate[][] = [sFmp4Hevc, sTsHevc, sFlvHevc, sOther];'),
+      true,
+      'HEVC live fallback must also prefer HLS before HTTP-FLV (#865)'
+    );
+    assert.equal(
+      apiSrc.indexOf('const primaryBuckets: LiveStreamCandidate[][] = [sFmp4Avc, sTsAvc, sFlvAvc];') > 0 &&
+        apiSrc.includes('第一轮跨协议交错：主 HLS-fMP4 -> 备用 HLS-TS -> 末位 HTTP-FLV'),
+      true
+    );
 
     const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
     assert.equal(avSrc.includes('resolveLivePlaybackStrategy({'), true);
@@ -75108,14 +75146,13 @@ describe('Suite 394: Post-v1.8.17 Deep Smoothness & Frame-Drop Elimination (#822
 
     const dynCardSrc = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
     const dynImgs = (dynCardSrc.match(/^\s*Image\(/gm) || []).length;
-    const dynSrcSizes = (dynCardSrc.match(/\.sourceSize\(resolveDynamicMediaSourceSize\(/g) || []).length;
-    assert.ok(dynImgs >= 20 && dynSrcSizes === dynImgs - 4,
-      'fixed-aspect DynamicCardView media declare ratio-locked sourceSize; variable-aspect single images use autoResize only');
-    assert.equal(dynCardSrc.includes(".sourceSize(resolveDynamicMediaSourceSize('single_large'))"), false);
-    assert.equal(dynCardSrc.includes(".sourceSize(resolveDynamicMediaSourceSize('single_card'))"), false);
+    assert.ok(dynImgs >= 10, 'DynamicCardView keeps explicit media Image nodes for covers/singles');
+    assert.equal(dynCardSrc.includes('.sourceSize('), false, 'DynamicCardView must not force fixed-aspect sourceSize on user images');
+    assert.equal(dynCardSrc.includes('AdaptiveImageMasonry({'), true, 'DynamicCardView multi-image grids must preserve natural aspect ratios');
 
     const cmtPicSrc = read('entry/src/main/ets/common/CommentPicHelper.ets');
-    assert.equal(cmtPicSrc.includes('.sourceSize(resolveCommentThumbSourceSize(this.thumbSize))'), true);
+    assert.equal(cmtPicSrc.includes('.sourceSize('), false, 'comment thumbnails must not force square sourceSize');
+    assert.equal(cmtPicSrc.includes('AdaptiveAspectImage({'), true, 'comment thumbnails must adapt to natural image ratio');
 
     const coverBadgeSrc = read('entry/src/main/ets/common/CoverViewCountPolicy.ets');
     assert.equal(coverBadgeSrc.includes('@Reusable\n@Component\nexport struct CoverViewCountBadge') || coverBadgeSrc.includes('@Reusable\r\n@Component\r\nexport struct CoverViewCountBadge'), true);
@@ -84561,6 +84598,337 @@ describe('Suite 449: Residual Selectable-Text Scroll Isolation Siblings & Baseli
   });
 });
 
+// ============================================================================
+// Suite 465: Whisper Chat Keyboard Resize Bottom Anchor (#858)
+// ============================================================================
+describe('Suite 465: WhisperChatPage soft-keyboard resize bottom anchoring (#858)', () => {
+  it('resolves available message list height from viewport minus composer bar with safe fallbacks', () => {
+    assert.equal(resolveWhisperChatContentHeight(844, 78), 766);
+    assert.equal(resolveWhisperChatContentHeight(520, 78), 442);
+    assert.equal(resolveWhisperChatContentHeight(0, 78), 0);
+    assert.equal(resolveWhisperChatContentHeight(-10, 78), 0);
+    assert.equal(resolveWhisperChatContentHeight(Number.NaN, 78), 0);
+    assert.equal(resolveWhisperChatContentHeight(844, Number.NaN), 844);
+    assert.equal(resolveWhisperChatContentHeight(844, -20), 844);
+    assert.equal(resolveWhisperChatContentHeight(70, 90), 0);
+    assert.equal(resolveChatContentHeight(844, 78), 766);
+    assert.equal(CHAT_CONTENT_RESIZE_EPSILON_VP, 8);
+  });
+
+  it('pins the list only when the visible content area shrinks by at least the keyboard threshold', () => {
+    assert.equal(WHISPER_CHAT_CONTENT_RESIZE_EPSILON_VP, 8);
+    assert.equal(shouldPinWhisperChatAfterResize(766, 442), true, 'keyboard rise shrinking list must re-anchor');
+    assert.equal(shouldPinWhisperChatAfterResize(766, 759), false, 'tiny layout jitter must not jump scroll');
+    assert.equal(shouldPinWhisperChatAfterResize(442, 766), false, 'keyboard close growth must not force scroll');
+    assert.equal(shouldPinWhisperChatAfterResize(766, 766), false);
+    assert.equal(shouldPinWhisperChatAfterResize(0, 442), false, 'first layout measurement must not force scroll');
+    assert.equal(shouldPinWhisperChatAfterResize(766, 0), false);
+    assert.equal(shouldPinWhisperChatAfterResize(Number.NaN, 442), false);
+    assert.equal(shouldPinWhisperChatAfterResize(766, Number.NaN), false);
+    assert.equal(shouldPinChatAfterResize(766, 442), true);
+    assert.equal(shouldPinChatAfterResize(442, 766), false);
+  });
+
+  it('wires viewport and composer area changes plus input focus into WhisperChatPage bottom pinning', () => {
+    const chatSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WhisperChatPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WhisperChatLayoutRules.ets'), 'utf8');
+    assert.equal(chatSrc.includes("from './WhisperChatLayoutRules'"), true);
+    assert.equal(chatSrc.includes('resolveWhisperChatContentHeight('), true);
+    assert.equal(chatSrc.includes('shouldPinWhisperChatAfterResize('), true);
+    assert.equal(chatSrc.includes('this.pinChatListToBottom();'), true);
+    assert.equal(chatSrc.includes('this.scroller.scrollEdge(Edge.Bottom);'), true);
+    assert.equal(chatSrc.includes('this.clearChatPinBottomTimer();'), true);
+    assert.equal(chatSrc.includes('onInputFocus: () => {'), true);
+    assert.equal(chatSrc.includes('this.scheduleChatPinBottom(160);'), true);
+    assert.equal(chatSrc.includes('this.chatViewportH = h;'), true);
+    assert.equal(chatSrc.includes('const prevContentH: number = resolveWhisperChatContentHeight(this.chatViewportH, this.resolvedInputBarHeight());'), true);
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(chatSrc), false, 'WhisperChatPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(rulesSrc), false, 'WhisperChatLayoutRules.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 466: Adaptive Thumbnail Aspect Ratio across Comments / Dynamic / Article (#862)
+// ============================================================================
+describe('Suite 466: Adaptive Thumbnail Aspect Ratio across Comments / Dynamic / Article (#862)', () => {
+  it('normalizes image ratios and keeps a bounded LRU cache shared by dynamic/comment hosts', () => {
+    clearAdaptiveImageRatioCacheForTests();
+    assert.equal(normalizeAdaptiveImageRatio(0, 100), 0);
+    assert.equal(normalizeAdaptiveImageRatio(100, -1), 0);
+    assert.equal(normalizeAdaptiveImageRatio(Number.NaN, 100), 0);
+    assert.equal(normalizeAdaptiveImageRatio(100, 10000), ADAPTIVE_IMAGE_RATIO_MIN);
+    assert.equal(normalizeAdaptiveImageRatio(10000, 100), ADAPTIVE_IMAGE_RATIO_MAX);
+    assert.equal(normalizeAdaptiveImageRatio(1600, 900), 1600 / 900);
+
+    const portraitUrl = 'https://i0.hdslb.com/bfs/new_dyn/portrait.png@720w.webp';
+    assert.equal(lookupAdaptiveImageRatio(portraitUrl), 0);
+    assert.ok(Math.abs(rememberAdaptiveImageRatio(portraitUrl, 1284, 2778) - (1284 / 2778)) < 1e-6);
+    assert.ok(Math.abs(lookupAdaptiveImageRatio(portraitUrl) - (1284 / 2778)) < 1e-6);
+    assert.equal(rememberAdaptiveImageRatio('', 100, 100), 0);
+    assert.equal(rememberAdaptiveImageRatio(portraitUrl, 0, 100), 0);
+
+    for (let i = 0; i < ADAPTIVE_IMAGE_RATIO_CACHE_MAX + 4; i++) {
+      rememberAdaptiveImageRatio('https://i0.hdslb.com/bfs/test_' + String(i) + '.jpg@640w.webp', 1600, 900);
+    }
+    assert.equal(lookupAdaptiveImageRatio(portraitUrl), 0);
+    assert.ok(lookupAdaptiveImageRatio('https://i0.hdslb.com/bfs/test_' + String(ADAPTIVE_IMAGE_RATIO_CACHE_MAX + 3) + '.jpg@640w.webp') > 0);
+    clearAdaptiveImageRatioCacheForTests();
+    assert.equal(lookupAdaptiveImageRatio(portraitUrl), 0);
+  });
+
+  it('fits thumbnails inside a bounded box without forcing 1:1 square compression', () => {
+    const landscape = resolveAdaptiveThumbBox(16 / 9, 152, 76, 1);
+    assert.equal(landscape.height, 76);
+    assert.ok(Math.abs(landscape.width - 135.1) < 0.01);
+    assert.ok(Math.abs(landscape.width / landscape.height - 16 / 9) < 0.01);
+
+    const portrait = resolveAdaptiveThumbBox(1284 / 2778, 152, 76, 1);
+    assert.equal(portrait.height, 76);
+    assert.ok(Math.abs(portrait.width - 35.1) < 0.01);
+    assert.ok(Math.abs(portrait.width / portrait.height - 1284 / 2778) < 0.01);
+
+    const square = resolveAdaptiveThumbBox(1, 152, 76, 1);
+    assert.deepEqual(square, { width: 76, height: 76, ratio: 1 });
+
+    const unknown = resolveAdaptiveThumbBox(0, 152, 76, 1);
+    assert.deepEqual(unknown, { width: 76, height: 76, ratio: 1 });
+
+    const panoramic = resolveAdaptiveThumbBox(5, 152, 76, 1);
+    assert.equal(panoramic.width, 152);
+    assert.ok(Math.abs(panoramic.height - 30.4) < 0.01);
+    assert.ok(Math.abs(panoramic.width / panoramic.height - 5) < 0.01);
+  });
+
+  it('distributes multi-image grids into masonry columns preserving each original index', () => {
+    assert.deepEqual(buildMasonryColumnIndices(9, 3, 0), [[0, 3, 6], [1, 4, 7], [2, 5, 8]]);
+    assert.deepEqual(buildMasonryColumnIndices(4, 2, 0), [[0, 2], [1, 3]]);
+    assert.deepEqual(buildMasonryColumnIndices(1, 3, 0), [[0]]);
+    assert.deepEqual(buildMasonryColumnIndices(6, 3, 4), [[0, 3], [1], [2]]);
+    assert.deepEqual(buildMasonryColumnIndices(0, 3, 0), []);
+    assert.deepEqual(buildMasonryColumnIndices(3, 0, 0), [[0, 1, 2]]);
+  });
+
+  it('removes fixed-aspect sourceSize from comment/dynamic thumbnails and wires adaptive hosts', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const thumbSrc = read('entry/src/main/ets/common/AdaptiveImageThumb.ets');
+    assert.equal(thumbSrc.includes('.sourceSize('), false, 'AdaptiveAspectImage must rely on autoResize(true) instead of fixed sourceSize');
+    assert.equal(thumbSrc.includes('.autoResize(true)'), true);
+    assert.equal(thumbSrc.includes('.aspectRatio(this.effectiveRatio())'), true);
+    assert.equal(thumbSrc.includes('AdaptiveImageMasonry'), true);
+
+    const commentSrc = read('entry/src/main/ets/common/CommentPicHelper.ets');
+    assert.equal(commentSrc.includes('.sourceSize('), false);
+    assert.equal(commentSrc.includes('AdaptiveAspectImage({'), true);
+    assert.equal(commentSrc.includes('HeroTransition.recordImageNaturalSize('), true);
+    assert.equal(commentSrc.includes('aspectRatio(1)'), false);
+
+    const dynCardSrc = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
+    assert.equal(dynCardSrc.includes('.sourceSize('), false);
+    assert.equal(dynCardSrc.includes('AdaptiveImageMasonry({'), true);
+    assert.equal(dynCardSrc.includes('aspectRatio(1)'), false);
+    assert.equal(dynCardSrc.includes('aspectRatio(1.25)'), false);
+
+    const dynDetailSrc = read('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    assert.equal(dynDetailSrc.includes('AdaptiveImageMasonry({'), true);
+    assert.equal(dynDetailSrc.includes('aspectRatio(1)'), false);
+    assert.equal(dynDetailSrc.includes('singleImageReservedHeight(this.dyn.images[0], 360, false)'), true);
+
+    const upSpaceSrc = read('entry/src/main/ets/feature/up/UpSpacePage.ets');
+    assert.equal(upSpaceSrc.includes('AdaptiveAspectImage({'), true);
+    assert.equal(upSpaceSrc.includes('AdaptiveImageMasonry({'), true);
+    assert.equal(upSpaceSrc.includes('aspectRatio(1)'), false);
+
+    const commentApiSrc = read('entry/src/main/ets/core/api/BiliCommentApi.ets');
+    assert.equal(commentApiSrc.includes('rememberAdaptiveImageRatio('), true, 'legacy comment pictures should prerecord natural ratio');
+
+    const ratioRulesSrc = read('entry/src/main/ets/feature/dynamic/DynamicDetailLayoutRules.ets');
+    assert.equal(ratioRulesSrc.includes('rememberAdaptiveImageRatio'), true);
+    assert.equal(ratioRulesSrc.includes('lookupAdaptiveImageRatio'), true);
+
+    const touched = [
+      'entry/src/main/ets/common/AdaptiveImageRules.ets',
+      'entry/src/main/ets/common/AdaptiveImageThumb.ets',
+      'entry/src/main/ets/common/CommentPicHelper.ets',
+      'entry/src/main/ets/core/api/BiliCommentApi.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailLayoutRules.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicCardView.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of touched) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      assert.equal(src.includes('D:\\\\project'), false, rel + ' must not hardcode local absolute paths');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 467: Zone Directory Default Browse Mode & Edit State Lifecycle (#864)
+// ============================================================================
+describe('Suite 467: Zone Directory Default Browse Mode & Edit State Lifecycle (#864)', () => {
+  it('drops zone directory edit state as soon as the page is inactive or shell leaves home', () => {
+    assert.equal(resolveZoneDirEditMode(true, true, 0), true);
+    assert.equal(resolveZoneDirEditMode(false, true, 0), false);
+    assert.equal(resolveZoneDirEditMode(true, false, 0), false);
+    assert.equal(resolveZoneDirEditMode(true, true, 1), false);
+    assert.equal(resolveZoneDirEditMode(true, true, 2), false);
+    assert.equal(resolveZoneDirEditMode(true, false, 3), false);
+    assert.equal(resolveZoneDirEditMode(true, true, Number.NaN), false);
+  });
+
+  it('wires lifecycle reset, keeps explicit edit trigger, and removes implicit empty-hint click (#864)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const dir = read('entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets');
+    const cfg = read('entry/src/main/ets/feature/home/HomeZonePinConfig.ets');
+    assert.equal(dir.includes("@Prop @Watch('onZoneDirLifecycleChange') isActive: boolean = false;"), true);
+    assert.equal(dir.includes("@StorageLink('shellTab') @Watch('onZoneDirLifecycleChange') shellTab: number = 0;"), true);
+    assert.equal(dir.includes('resolveZoneDirEditMode('), true);
+    assert.equal(dir.includes('private onZoneDirLifecycleChange(): void'), true);
+    assert.equal(dir.includes('this.editMode = EDIT_MODE_NONE;'), true);
+    assert.equal(dir.includes('this.customSheetOpen = false;'), true);
+    assert.equal(dir.includes('this.pinnedSheetOpen = false;'), true);
+    assert.equal(dir.includes('@State private editMode: string = EDIT_MODE_NONE;'), true);
+    assert.equal(dir.includes(".id('home_zone_pin_edit_btn')"), true);
+    assert.equal(dir.includes('this.editMode = this.isZonePinEditMode() ? EDIT_MODE_NONE : EDIT_MODE_ZONE_PIN;'), true);
+    assert.equal(cfg.includes('export function resolveZoneDirEditMode('), true);
+
+    const hintStart = dir.indexOf(".id('home_zone_pinned_empty_hint')");
+    const hintEnd = dir.indexOf(".id('home_zone_pinned_section')");
+    assert.equal(hintStart > 0 && hintEnd > hintStart, true);
+    const hintBlock = dir.slice(hintStart, hintEnd);
+    assert.equal(hintBlock.includes('.onClick('), false, 'empty hint must not enter edit mode implicitly');
+    assert.equal(hintBlock.includes('EDIT_MODE_ZONE_PIN'), false);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(dir), false);
+    assert.equal(emojiRe.test(cfg), false);
+  });
+});
+
+// ============================================================================
+// Suite 468: Live Auto-Pause After 1~2s & Buffering Stutter Governance (#865)
+// ============================================================================
+describe('Suite 468: Live Auto-Pause After 1~2s & Buffering Stutter Governance (#865)', () => {
+  const readRel = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+  it('keeps HLS fMP4 live playback strategy on HiStreamer native defaults to avoid UI pause/stall (#865)', () => {
+    const fmp4Url = 'https://cn-bj-fx-01-11.bilivideo.com/live-bvc/385310/live_4zhgwg_SPY093n_4uhpz/index.m3u8?expires=1798695180&qn=10000';
+    const tsUrl = 'https://cn-bj-fx-01-11.bilivideo.com/live-bvc/385310/live_4zhgwg_SPY093n_4uhpz.m3u8?expires=1798695180&qn=10000';
+    assert.equal(detectLiveStreamProtocol(fmp4Url), 'hls_fmp4');
+    assert.equal(detectLiveStreamProtocol(tsUrl), 'hls_ts');
+    for (const url of [fmp4Url, tsUrl]) {
+      const plan = resolveLivePlaybackStrategy({
+        url,
+        compactBufferMode: false,
+        pureAudioStream: false,
+        isCellular: true,
+        smoothPriority: 'on',
+        bufferDurationSec: 12
+      });
+      assert.equal(plan.preferredBufferDuration, undefined, 'HLS live must keep default 4MB cache instead of narrow user duration');
+      assert.equal(plan.preferredBufferDurationForPlaying, undefined);
+      assert.equal(plan.thresholdForAutoQuickPlay, undefined);
+      assert.equal(plan.showFirstFrameOnPrepare, true);
+      assert.equal(plan.preferredHdr, false);
+    }
+  });
+
+  it('orders HLS fMP4 ahead of HTTP-FLV for all live entrypoints and keeps shared route/preload wiring intact (#865)', () => {
+    const apiSrc = readRel('entry/src/main/ets/core/api/BiliLiveApi.ets');
+    assert.equal(apiSrc.includes('const primaryBuckets: LiveStreamCandidate[][] = [sFmp4Avc, sTsAvc, sFlvAvc];'), true);
+    assert.equal(apiSrc.includes('API 26 实测 HTTP-FLV 直播正片'), true);
+    assert.equal(apiSrc.includes('#865'), true);
+
+    const rulesSrc = readRel('entry/src/main/ets/core/player/LiveStreamStrategyRules.ets');
+    assert.equal(rulesSrc.includes('HLS fMP4 / HLS TS 作为主线与优先备用，HTTP-FLV 退居末位'), true);
+
+    // 全部直播播放/预加载/后台听/画中画入口均经 BiliLiveApi.fetchLivePlayInfo 取候选顺序，无独立绕行排序
+    const videoApiSrc = readRel('entry/src/main/ets/core/api/BiliVideoApi.ets');
+    assert.equal(videoApiSrc.includes('return await BiliLiveApi.fetchLivePlayInfo(roomId, qn);'), true);
+    const callers = [
+      ['entry/src/main/ets/feature/live/LivePlayerPage.ets', 'BiliLiveApi.fetchLivePlayInfo('],
+      ['entry/src/main/ets/common/InAppPip.ets', 'BiliVideoApi.fetchLivePlayInfo('],
+      ['entry/src/main/ets/core/player/AudioPlayerManager.ets', 'BiliVideoApi.fetchLivePlayInfo('],
+      ['entry/src/main/ets/core/player/PlayPreloadCache.ets', 'BiliLiveApi.fetchLivePlayInfo(']
+    ];
+    for (const pair of callers) {
+      assert.equal(readRel(pair[0]).includes(pair[1]), true, pair[0] + ' must resolve live candidates through shared API');
+    }
+    assert.equal(apiSrc.includes('primaryBuckets[b][slot]'), true);
+  });
+});
+
+// ============================================================================
+// Suite 469: Cross-Issue Synthesis & Shared Surface Reconciliation (#858 / #862 / #864 / #865)
+// ============================================================================
+describe('Suite 469: Cross-Issue Synthesis & Shared Surface Reconciliation (#858 / #862 / #864 / #865)', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+  it('shares keyboard-resize bottom anchoring rules between WhisperChatPage and sibling AI chat', () => {
+    const whisper = read('entry/src/main/ets/feature/mine/WhisperChatPage.ets');
+    const aiChat = read('entry/src/main/ets/feature/ai/AiChatSheet.ets');
+    const commonRules = read('entry/src/main/ets/common/ChatKeyboardResizeRules.ets');
+    assert.equal(commonRules.includes('export function resolveChatContentHeight('), true);
+    assert.equal(commonRules.includes('export function shouldPinChatAfterResize('), true);
+    assert.equal(aiChat.includes("from '../../common/ChatKeyboardResizeRules'"), true);
+    assert.equal(aiChat.includes('resolveChatContentHeight('), true);
+    assert.equal(aiChat.includes('shouldPinChatAfterResize('), true);
+    assert.equal(aiChat.includes('this.scheduleScrollToBottom(true, 90);'), true);
+    assert.equal(aiChat.includes('this.scheduleScrollToBottom(true, 160);'), true);
+    assert.equal(whisper.includes('this.scheduleChatPinBottom(60);'), true);
+    assert.equal(whisper.includes('this.scrollBottomTimer = -1;'), true);
+    assert.equal(whisper.includes('private chatPinBottomTimer'), false, 'WhisperChatPage must reuse the single bottom scroll timer');
+  });
+
+  it('keeps adaptive image ratio hosts, zone edit lifecycle and live HLS ordering coherent with baseline features', () => {
+    const commentPic = read('entry/src/main/ets/common/CommentPicHelper.ets');
+    const dynCard = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
+    const dynRules = read('entry/src/main/ets/feature/dynamic/DynamicDetailLayoutRules.ets');
+    const zoneDir = read('entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets');
+    const liveApi = read('entry/src/main/ets/core/api/BiliLiveApi.ets');
+    assert.equal(commentPic.includes('AdaptiveAspectImage({'), true);
+    assert.equal(dynCard.includes('AdaptiveImageMasonry({'), true);
+    assert.equal(dynRules.includes('lookupAdaptiveImageRatio('), true);
+    assert.equal(zoneDir.includes("@StorageLink('shellTab') @Watch('onZoneDirLifecycleChange') shellTab: number = 0;"), true);
+    assert.equal(liveApi.includes('const primaryBuckets: LiveStreamCandidate[][] = [sFmp4Avc, sTsAvc, sFlvAvc];'), true);
+    assert.equal(liveApi.includes('const hevcBuckets: LiveStreamCandidate[][] = [sFmp4Hevc, sTsHevc, sFlvHevc, sOther];'), true);
+    // #848 ratio-locked decode helper remains available for sibling avatar/cover decoders
+    const perfRules = read('entry/src/main/ets/common/ScrollPerfRules.ets');
+    assert.equal(perfRules.includes('export function resolveDynamicMediaSourceSize('), true);
+    assert.equal(perfRules.includes('aspectLockedDecodeSize('), true);
+  });
+
+  it('keeps every #858/#862/#864/#865 touched source free of literal Emoji and local paths', () => {
+    const files = [
+      'entry/src/main/ets/common/ChatKeyboardResizeRules.ets',
+      'entry/src/main/ets/feature/mine/WhisperChatLayoutRules.ets',
+      'entry/src/main/ets/feature/mine/WhisperChatPage.ets',
+      'entry/src/main/ets/feature/ai/AiChatSheet.ets',
+      'entry/src/main/ets/common/AdaptiveImageRules.ets',
+      'entry/src/main/ets/common/AdaptiveImageThumb.ets',
+      'entry/src/main/ets/common/CommentPicHelper.ets',
+      'entry/src/main/ets/core/api/BiliCommentApi.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicCardView.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailLayoutRules.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets',
+      'entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets',
+      'entry/src/main/ets/feature/home/HomeZonePinConfig.ets',
+      'entry/src/main/ets/core/api/BiliLiveApi.ets',
+      'entry/src/main/ets/core/player/LiveStreamStrategyRules.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');
+    }
+  });
+});
+
 
 // ============================================================================
 // Suite 450: Proactive Whisper Entry Rules & Multi-Surface Wiring (#811)
@@ -85439,11 +85807,12 @@ describe('Suite 458: Dynamic Feed Image Decode Aspect Lock (#848)', () => {
       path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'),
       'utf8'
     );
-    assert.equal(dynCardSrc.includes(".sourceSize(resolveDynamicMediaSourceSize('single_large'))"), false);
-    assert.equal(dynCardSrc.includes(".sourceSize(resolveDynamicMediaSourceSize('single_card'))"), false);
-    assert.ok(dynCardSrc.includes("sourceSize(resolveDynamicMediaSourceSize('list_thumb'))"));
-    assert.ok(dynCardSrc.includes("sourceSize(resolveDynamicMediaSourceSize('single_dense'))"));
-    assert.ok(dynCardSrc.includes("sourceSize(resolveDynamicMediaSourceSize(isLarge ? 'video_large' : 'video_cover'))"));
+    assert.equal(dynCardSrc.includes('.sourceSize('), false,
+      'DynamicCardView must not force fixed-aspect sourceSize on user images');
+    assert.equal(dynCardSrc.includes('AdaptiveImageMasonry({'), true,
+      'DynamicCardView multi-image grids must preserve natural aspect ratios');
+    assert.equal(dynCardSrc.includes('aspectRatio(1)'), false);
+    assert.equal(dynCardSrc.includes('aspectRatio(1.25)'), false);
 
     const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ScrollPerfRules.ets'), 'utf8');
     assert.ok(rulesSrc.includes('HarmonyOS Image.sourceSize'));

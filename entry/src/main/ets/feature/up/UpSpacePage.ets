@@ -1,4 +1,5 @@
 import { resolveListColumns, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AdaptiveAspectImage, AdaptiveImageMasonry } from '../../common/AdaptiveImageThumb';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
@@ -3900,51 +3901,42 @@ export struct UpSpacePage {
                 } else if (d.images.length > 0) {
                   Row({ space: 6 }) {
                     ForEach(d.images.slice(0, 3), (img: string, idx: number) => {
-                      Stack({ alignContent: Alignment.Center }) {
-                        Image(img)
-                          .id('hl_up_img_' + d.id + '_' + idx)
-                          .width(86)
-                          .height(86)
-                          .borderRadius(Tokens.rSm)
-                          .objectFit(ImageFit.Cover)
-                          .backgroundColor(Tokens.surface2)
-                        if (d.images.length > 3 && idx === 2) {
-                          Stack({ alignContent: Alignment.Center }) {
-                            Text('+' + (d.images.length - 3))
-                              .fontSize(13)
-                              .fontWeight(FontWeight.Bold)
-                              .fontColor('#FFFFFF')
+                      AdaptiveAspectImage({
+                        src: img,
+                        fillWidth: false,
+                        maxWidthVp: 86,
+                        maxHeightVp: 86,
+                        fallbackRatio: 1,
+                        cornerRadius: Tokens.rSm,
+                        bgColor: Tokens.surface2,
+                        nodeId: 'hl_up_img_' + d.id + '_' + String(idx),
+                        applyOrientation: true,
+                        overlayText: (d.images.length > 3 && idx === 2) ? ('+' + String(d.images.length - 3)) : '',
+                        overlayTextSize: 13,
+                        overlayBgColor: '#80000000',
+                        onImageClick: () => {
+                          Haptics.tap();
+                          if (d.images.length === 1) {
+                            HeroTransition.openBigImage(
+                              this.getUIContext(),
+                              d.images[0],
+                              'hl_up_img_' + d.id + '_0',
+                              Tokens.rSm
+                            );
+                          } else {
+                            const nodeIds: string[] = [];
+                            const maxShown: number = Math.min(3, d.images.length);
+                            for (let k = 0; k < maxShown; k++) {
+                              nodeIds.push('hl_up_img_' + d.id + '_' + k);
+                            }
+                            HeroTransition.openBigImageGallery(
+                              this.getUIContext(),
+                              d.images,
+                              idx,
+                              nodeIds,
+                              Tokens.rSm
+                            );
                           }
-                          .width(86)
-                          .height(86)
-                          .borderRadius(Tokens.rSm)
-                          .backgroundColor('#80000000')
-                        }
-                      }
-                      .width(86)
-                      .height(86)
-                      .onClick(() => {
-                        Haptics.tap();
-                        if (d.images.length === 1) {
-                          HeroTransition.openBigImage(
-                            this.getUIContext(),
-                            d.images[0],
-                            'hl_up_img_' + d.id + '_0',
-                            Tokens.rSm
-                          );
-                        } else {
-                          const nodeIds: string[] = [];
-                          const maxShown: number = Math.min(3, d.images.length);
-                          for (let k = 0; k < maxShown; k++) {
-                            nodeIds.push('hl_up_img_' + d.id + '_' + k);
-                          }
-                          HeroTransition.openBigImageGallery(
-                            this.getUIContext(),
-                            d.images,
-                            idx,
-                            nodeIds,
-                            Tokens.rSm
-                          );
                         }
                       })
                     }, (img: string, idx: number) => d.id + '_uimg_' + idx)
@@ -4124,53 +4116,34 @@ export struct UpSpacePage {
                           }
                         })
                     } else if (d.origItem !== undefined && d.origItem.images.length > 1) {
-                      Row({ space: 6 }) {
-                        ForEach(d.origItem.images.slice(0, 3), (img: string, idx: number) => {
-                          Stack({ alignContent: Alignment.Center }) {
-                            Image(img)
-                              .id('hl_up_oimg_' + d.id + '_' + idx)
-                              .width('100%')
-                              .aspectRatio(1)
-                              .borderRadius(Tokens.rSm)
-                              .objectFit(ImageFit.Cover)
-                              .backgroundColor(Tokens.surface3)
-                            if (d.origItem !== undefined && d.origItem.images.length > 3 && idx === 2) {
-                              Stack({ alignContent: Alignment.Center }) {
-                                Text('+' + (d.origItem.images.length - 3))
-                                  .fontSize(13)
-                                  .fontWeight(FontWeight.Bold)
-                                  .fontColor('#FFFFFF')
-                              }
-                              .width('100%')
-                              .aspectRatio(1)
-                              .borderRadius(Tokens.rSm)
-                              .backgroundColor('#80000000')
+                      AdaptiveImageMasonry({
+                        images: d.origItem.images,
+                        columns: 3,
+                        maxShown: 3,
+                        gap: 6,
+                        cornerRadius: Tokens.rSm,
+                        bgColor: Tokens.surface3,
+                        idPrefix: 'hl_up_oimg_' + d.id + '_',
+                        showLargeBadge: false,
+                        enableLongPress: false,
+                        onImageClick: (idx: number) => {
+                          if (d.origItem !== undefined && d.origItem.images.length > 0) {
+                            Haptics.tap();
+                            const nodeIds: string[] = [];
+                            const maxShown: number = Math.min(3, d.origItem.images.length);
+                            for (let k = 0; k < maxShown; k++) {
+                              nodeIds.push('hl_up_oimg_' + d.id + '_' + k);
                             }
+                            HeroTransition.openBigImageGallery(
+                              this.getUIContext(),
+                              d.origItem.images,
+                              idx,
+                              nodeIds,
+                              Tokens.rSm
+                            );
                           }
-                          .layoutWeight(1)
-                          .onClick(() => {
-                            if (d.origItem !== undefined && d.origItem.images.length > 0) {
-                              Haptics.tap();
-                              const nodeIds: string[] = [];
-                              const maxShown: number = Math.min(3, d.origItem.images.length);
-                              for (let k = 0; k < maxShown; k++) {
-                                nodeIds.push('hl_up_oimg_' + d.id + '_' + k);
-                              }
-                              HeroTransition.openBigImageGallery(
-                                this.getUIContext(),
-                                d.origItem.images,
-                                idx,
-                                nodeIds,
-                                Tokens.rSm
-                              );
-                            }
-                          })
-                        }, (img: string, idx: number) => d.id + '_uoimg_' + idx + '_' + img)
-                        if (d.origItem.images.length === 2) {
-                          Blank().layoutWeight(1)
                         }
-                      }
-                      .width('100%')
+                      })
                     }
                   }
                   .width('100%')

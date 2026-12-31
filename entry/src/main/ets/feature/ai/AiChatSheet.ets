@@ -1,5 +1,6 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { resolveChatContentHeight, shouldPinChatAfterResize } from '../../common/ChatKeyboardResizeRules';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { MarkdownTextView } from '../../common/MarkdownText';
 import { shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
@@ -101,6 +102,8 @@ export struct AiSubtitleChatView {
   private chatScroller: Scroller = new Scroller();
   private autoFollowBottom: boolean = true;
   private scrollTimer: number = -1;
+  private chatViewportH: number = 0;
+  private chatInputBarH: number = 0;
   private readonly inputFocusToken: string = KeyboardShortcuts.allocId('ai_chat_input');
 
   aboutToAppear(): void {
@@ -132,20 +135,45 @@ export struct AiSubtitleChatView {
     this.autoFollowBottom = true;
   }
 
-  private scheduleScrollToBottom(force: boolean = false): void {
+  private scheduleScrollToBottom(force: boolean = false, delayMs: number = 36): void {
     if (!force && !this.autoFollowBottom) {
       return;
     }
     if (this.scrollTimer >= 0) {
       clearTimeout(this.scrollTimer);
     }
+    const safeDelay: number = Number.isFinite(delayMs) && delayMs >= 0 ? Math.floor(delayMs) : 36;
     this.scrollTimer = setTimeout(() => {
       this.scrollTimer = -1;
       try {
         this.chatScroller.scrollEdge(Edge.Bottom);
       } catch (_e) {
       }
-    }, 36);
+    }, safeDelay);
+  }
+
+  private updateChatViewportHeight(h: number): void {
+    if (!Number.isFinite(h) || h <= 100 || Math.abs(h - this.chatViewportH) < 1) {
+      return;
+    }
+    const prevContentH: number = resolveChatContentHeight(this.chatViewportH, this.chatInputBarH);
+    this.chatViewportH = h;
+    const nextContentH: number = resolveChatContentHeight(this.chatViewportH, this.chatInputBarH);
+    if (shouldPinChatAfterResize(prevContentH, nextContentH)) {
+      this.scheduleScrollToBottom(true, 90);
+    }
+  }
+
+  private updateChatInputBarHeight(h: number): void {
+    if (!Number.isFinite(h) || h < 32 || Math.abs(h - this.chatInputBarH) < 1) {
+      return;
+    }
+    const prevContentH: number = resolveChatContentHeight(this.chatViewportH, this.chatInputBarH);
+    this.chatInputBarH = h;
+    const nextContentH: number = resolveChatContentHeight(this.chatViewportH, this.chatInputBarH);
+    if (shouldPinChatAfterResize(prevContentH, nextContentH)) {
+      this.scheduleScrollToBottom(true, 90);
+    }
   }
 
   private transcriptStatusLabel(): string {
@@ -709,7 +737,10 @@ export struct AiSubtitleChatView {
             .borderRadius(Tokens.rPill)
             .padding({ left: 14, right: 14 })
             .onChange((v: string) => { this.draft = v; })
-            .onFocus(() => { KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true); })
+            .onFocus(() => {
+              KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true);
+              this.scheduleScrollToBottom(true, 160);
+            })
             .onBlur(() => { KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false); })
             .onSubmit(() => { void this.sendMessage(this.draft); })
 
@@ -732,8 +763,14 @@ export struct AiSubtitleChatView {
       }
       .width('100%')
       .backgroundColor(this.pal.bg)
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        this.updateChatInputBarHeight(Number(newArea.height));
+      })
     }
     .width('100%')
     .height('100%')
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      this.updateChatViewportHeight(Number(newArea.height));
+    })
   }
 }

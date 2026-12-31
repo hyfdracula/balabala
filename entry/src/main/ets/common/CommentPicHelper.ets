@@ -1,5 +1,4 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroTransition } from './HeroTransition';
 import { StorageKeys } from './StorageKeys';
@@ -10,7 +9,8 @@ import { UploadedDynPic } from './Types';
 import { BiliUserApi } from '../core/api/BiliUserApi';
 import { BiliHttp } from '../core/net/BiliHttp';
 import { PrefsStore } from '../core/storage/PrefsStore';
-import { resolveCommentThumbSourceSize } from './ScrollPerfRules';
+import { AdaptiveAspectImage } from './AdaptiveImageThumb';
+import { lookupAdaptiveImageRatio, resolveAdaptiveThumbBox } from './AdaptiveImageRules';
 import { resolveCommentThumbRadius } from '../feature/player/PlayerInfoBoxStylePolicy';
 
 /**
@@ -82,6 +82,7 @@ export struct CommentPicStrip {
   onAddMore: () => void = () => {};
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+  private readonly previewPrefix: string = HeroTransition.allocId('cpic');
 
   private thumbRadius(): number {
     return resolveCommentThumbRadius(this.playerInfoBoxStyle);
@@ -93,16 +94,18 @@ export struct CommentPicStrip {
         Row({ space: 8 }) {
           ForEach(this.pics, (pic: UploadedDynPic, idx: number) => {
             Stack({ alignContent: Alignment.TopEnd }) {
-              Image(pic.imgSrc)
-                .width(60)
-                .height(60)
-                .borderRadius(this.thumbRadius())
-                .objectFit(ImageFit.Cover)
-                .autoResize(true)
-                .sourceSize(resolveCommentThumbSourceSize(60))
-                .orientation(Format.imageOrientation(pic.imgSrc))
-                .backgroundColor(this.pal.surface2)
-                .draggable(false)
+              AdaptiveAspectImage({
+                src: pic.imgSrc,
+                fillWidth: false,
+                maxWidthVp: 120,
+                maxHeightVp: 60,
+                fallbackRatio: 1,
+                cornerRadius: this.thumbRadius(),
+                bgColor: this.pal.surface2,
+                nodeId: this.previewPrefix + '_' + String(idx),
+                applyOrientation: true,
+                dragEnabled: false
+              })
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.xmark'))
                   .fontSize(10)
@@ -118,8 +121,6 @@ export struct CommentPicStrip {
                 this.onRemove(idx);
               })
             }
-            .width(60)
-            .height(60)
           }, (pic: UploadedDynPic, idx: number) => pic.imgSrc + '_' + idx)
 
           if (this.uploading) {
@@ -183,9 +184,27 @@ export struct CommentImageStrip {
   private readonly heroPrefix: string = HeroTransition.allocId('cimg');
   private readonly stripScroller: Scroller = new Scroller();
   @State private stripWidthVp: number = 0;
+  @State private ratioRev: number = 0;
 
   private thumbRadius(): number {
     return resolveCommentThumbRadius(this.playerInfoBoxStyle);
+  }
+
+  private maxThumbWidth(): number {
+    return Math.max(this.thumbSize, Math.round(this.thumbSize * 2));
+  }
+
+  private thumbBoxWidth(imgUrl: string): number {
+    if (this.ratioRev < 0) {
+      return this.thumbSize;
+    }
+    const box = resolveAdaptiveThumbBox(
+      lookupAdaptiveImageRatio(imgUrl),
+      this.maxThumbWidth(),
+      this.thumbSize,
+      1
+    );
+    return box.width;
   }
 
   private contentWidthVp(): number {
@@ -193,7 +212,11 @@ export struct CommentImageStrip {
     if (count <= 0) {
       return 0;
     }
-    return count * this.thumbSize + (count - 1) * 6;
+    let total: number = 0;
+    for (let i = 0; i < count; i++) {
+      total += this.thumbBoxWidth(this.images[i]);
+    }
+    return total + (count - 1) * 6;
   }
 
   private canScrollHoriz(): boolean {
@@ -259,23 +282,24 @@ export struct CommentImageStrip {
       Scroll(this.stripScroller) {
         Row({ space: 6 }) {
           ForEach(this.images, (imgUrl: string, imgIdx: number) => {
-            Image(imgUrl)
-              .id(this.heroPrefix + '_' + imgIdx)
-              .width(this.thumbSize)
-              .height(this.thumbSize)
-              .borderRadius(this.thumbRadius())
-              .objectFit(ImageFit.Cover)
-              .autoResize(true)
-              .sourceSize(resolveCommentThumbSourceSize(this.thumbSize))
-              .orientation(Format.imageOrientation(imgUrl))
-              .backgroundColor(this.pal.surface2)
-              .draggable(false)
-              .onComplete((ev) => {
-                if (ev !== undefined && ev.width > 0 && ev.height > 0) {
-                  HeroTransition.recordImageNaturalSize(imgUrl, ev.width, ev.height);
+            AdaptiveAspectImage({
+              src: imgUrl,
+              fillWidth: false,
+              maxWidthVp: this.maxThumbWidth(),
+              maxHeightVp: this.thumbSize,
+              fallbackRatio: 1,
+              cornerRadius: this.thumbRadius(),
+              bgColor: this.pal.surface2,
+              nodeId: this.heroPrefix + '_' + String(imgIdx),
+              applyOrientation: true,
+              dragEnabled: false,
+              onNaturalSize: (url: string, natW: number, natH: number) => {
+                if (natW > 0 && natH > 0) {
+                  HeroTransition.recordImageNaturalSize(url, natW, natH);
+                  this.ratioRev += 1;
                 }
-              })
-              .onClick(() => {
+              },
+              onImageClick: () => {
                 Haptics.tap();
                 const ids: string[] = [];
                 for (let i = 0; i < this.images.length; i++) {
@@ -289,7 +313,8 @@ export struct CommentImageStrip {
                   this.thumbRadius(),
                   this.heroPrefix + '_strip'
                 );
-              })
+              }
+            })
           }, (imgUrl: string, imgIdx: number) => this.keyPrefix + '_' + imgIdx + '_' + imgUrl)
         }
       }
