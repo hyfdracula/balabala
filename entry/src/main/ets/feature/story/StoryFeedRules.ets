@@ -1,4 +1,8 @@
 import { VideoCardItem } from '../../common/Types';
+import {
+  resolveInitialResumeDecision,
+  WatchProgressRecord
+} from '../../core/storage/WatchProgressHelper';
 
 /**
  * Story 竖屏连刷推荐流与观看历史规则纯函数（规范化视频键、去重、跨重进游标延续、入口锚点释放、空批重试、到底补拉、冷却兜底、历史双轨写入判定），由单测锁死，
@@ -11,6 +15,51 @@ export const STORY_HISTORY_MIN_WATCH_MS: number = 1000;
 export const STORY_PERIODIC_HEARTBEAT_INTERVAL_SEC: number = 12;
 /** 退场与 onHidden 连发时的云端心跳防重发窗口（毫秒）。 */
 export const STORY_HEARTBEAT_DEDUP_WINDOW_MS: number = 5000;
+
+export interface StoryEntryResumeInput {
+  /** 路由显式携带的精确续播毫秒位置（播放页无缝移交 / 横屏全屏返回；>= 1000 生效） */
+  explicitResumeMs?: number;
+  /** 卡片内嵌历史进度秒数（历史/稍后再看等入口），< 0 表示已看完 */
+  embeddedProgressSec?: number;
+  /** 卡片角标是否标记已看完 */
+  cardCompleted?: boolean;
+  /** 卡片/详情提供的视频时长（秒），0 表示未知 */
+  durationSec?: number;
+  local?: WatchProgressRecord | null;
+  cloud?: WatchProgressRecord | null;
+}
+
+/**
+ * 解析 Story 竖屏首条视频的起播续播位置（毫秒，0 表示从头播放）：
+ * - 路由显式传入的移交位置最高优先，避免被旧断点覆盖；
+ * - 卡片已看完/内嵌进度 < 0 时一律从头重播；
+ * - 其余情况复用全站断点仲裁（卡片内嵌自动续播点 + 本地与云端记录按时间戳胜出），
+ *   与普通播放页 PlayerPage 的自动续播规则保持完全一致。
+ */
+export function resolveStoryEntryResumeMs(input: StoryEntryResumeInput): number {
+  const explicitRaw: number | undefined = input.explicitResumeMs;
+  if (explicitRaw !== undefined && Number.isFinite(explicitRaw) && explicitRaw >= 0) {
+    return explicitRaw >= 1000 ? Math.floor(explicitRaw) : 0;
+  }
+  const durSec: number = input.durationSec !== undefined && Number.isFinite(input.durationSec) && input.durationSec > 0
+    ? Math.floor(input.durationSec)
+    : 0;
+  const embRaw: number = input.embeddedProgressSec !== undefined && Number.isFinite(input.embeddedProgressSec)
+    ? Math.floor(input.embeddedProgressSec)
+    : 0;
+  if (input.cardCompleted === true || embRaw < 0) {
+    return 0;
+  }
+  const embMs: number = embRaw > 0 ? embRaw * 1000 : 0;
+  const decision = resolveInitialResumeDecision({
+    explicitStartMs: embMs > 0 ? embMs : undefined,
+    explicitIsAutoResume: embMs > 0 ? true : undefined,
+    local: input.local ?? null,
+    cloud: input.cloud ?? null,
+    durationMs: durSec * 1000
+  });
+  return decision.resumeMs;
+}
 
 /** 单次加载最多自动重试的轮数（空批或全被去重时）。 */
 export const STORY_FEED_MAX_RETRY: number = 2;

@@ -147,7 +147,10 @@ import {
 } from '../../core/player/VrController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { resolveFullscreenFillEffectiveAspectMode } from '../player/PlayerAspectFillRules';
-import { isResumePositionCompleted } from '../../core/storage/WatchProgressHelper';
+import {
+  isResumePositionCompleted,
+  sharedWatchProgressIndex
+} from '../../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import {
@@ -268,6 +271,7 @@ import {
   storyNeedsPreloadAfterAppend,
   storyNormalizeVideoKey,
   storyPickFreshItems,
+  resolveStoryEntryResumeMs,
   storyResolveEffectiveCompleteAction,
   storyResolveHistoryReport,
   storyShouldDrainDeferredLoadMore,
@@ -2082,6 +2086,38 @@ export struct StoryPage {
   }
 
   private resolveItemBvid(item: VideoCardItem): string { return storyResolveItemBvid(item); }
+
+  /**
+   * 解析从外部入口进入 Story 竖屏页时首条视频的续播位置（毫秒，0 表示从头）：
+   * - 路由显式移交位置（播放页切竖屏、横屏全屏返回）优先；
+   * - 否则读取本地断点与账号云端进度索引，并与卡片内嵌进度按全站统一仲裁规则合并，
+   *   修复竖屏模式退出后再进入同一视频从 0:00 开头的问题。
+   */
+  private resolveStoryInitialResumeMs(item: VideoCardItem | null, routeResumeMs?: number): number {
+    if (item === null || item.isLive) {
+      return routeResumeMs !== undefined && Number.isFinite(routeResumeMs) && routeResumeMs >= 1000
+        ? Math.floor(routeResumeMs)
+        : 0;
+    }
+    const bvid: string = this.resolveItemBvid(item);
+    if (bvid === '') {
+      return routeResumeMs !== undefined && Number.isFinite(routeResumeMs) && routeResumeMs >= 1000
+        ? Math.floor(routeResumeMs)
+        : 0;
+    }
+    const local = PrefsStore.loadProgressRecord(bvid, item.cid);
+    const cloud = BiliHttp.hasLoginCookie()
+      ? sharedWatchProgressIndex.lookupCloud(BiliHttp.authIdentityTag(), bvid, item.cid, item.epId ?? 0, false)
+      : null;
+    return resolveStoryEntryResumeMs({
+      explicitResumeMs: routeResumeMs,
+      embeddedProgressSec: item.progressSec,
+      cardCompleted: item.badgeText === '已看完',
+      durationSec: item.duration,
+      local: local,
+      cloud: cloud
+    });
+  }
 
   /**
    * 调度下一条视频预加载：
@@ -6006,6 +6042,8 @@ export struct StoryPage {
     this.handedOffToDetailItemId = '';
     this.lentToPlayerItemId = '';
     this.lentToPlayerLastPosMs = 0;
+    this.pendingInitialResumeMs = 0;
+    this.pendingInitialResumeItemId = '';
 
     if (this.param.initialItems !== undefined && this.param.initialItems.length > 0) {
       this.startedWithInitialItems = true;
@@ -6027,10 +6065,7 @@ export struct StoryPage {
       this.dataSource.setInitial(initList);
       this.items = initList;
       const first: VideoCardItem = initList[startIdx];
-      this.pendingInitialResumeMs = (this.param.initialResumeMs !== undefined &&
-        Number.isFinite(this.param.initialResumeMs) && this.param.initialResumeMs >= 1000)
-        ? Math.floor(this.param.initialResumeMs)
-        : 0;
+      this.pendingInitialResumeMs = this.resolveStoryInitialResumeMs(first, this.param.initialResumeMs);
       this.pendingInitialResumeItemId = this.pendingInitialResumeMs > 0 ? first.id : '';
       if (this.pendingInitialResumeMs > 0) {
         this.currentMs = this.pendingInitialResumeMs;
@@ -6095,6 +6130,11 @@ export struct StoryPage {
         this.items = restored.items;
         const first: VideoCardItem = restored.items[0];
         this.markStoryItemSeen(first);
+        this.pendingInitialResumeMs = this.resolveStoryInitialResumeMs(first, undefined);
+        this.pendingInitialResumeItemId = this.pendingInitialResumeMs > 0 ? first.id : '';
+        if (this.pendingInitialResumeMs > 0) {
+          this.currentMs = this.pendingInitialResumeMs;
+        }
         if (first.width !== undefined && first.width > 0 && first.height !== undefined && first.height > 0) {
           this.videoW = first.width;
           this.videoH = first.height;
@@ -6344,6 +6384,11 @@ export struct StoryPage {
       this.currentIndex = 0;
       this.dataSource.setInitial(added);
       this.items = added;
+      this.pendingInitialResumeMs = this.resolveStoryInitialResumeMs(added[0], undefined);
+      this.pendingInitialResumeItemId = this.pendingInitialResumeMs > 0 ? added[0].id : '';
+      if (this.pendingInitialResumeMs > 0) {
+        this.currentMs = this.pendingInitialResumeMs;
+      }
     } else {
       const prevLen: number = this.items.length;
       this.items = this.items.concat(added);

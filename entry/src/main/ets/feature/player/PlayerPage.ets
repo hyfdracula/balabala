@@ -93,6 +93,7 @@ import {
 } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import {
+  buildStoryRouteParamFromPlayerParam,
   playerRouteSignature,
   pushFreshStoryRoute,
   replaceFreshStoryRoute
@@ -10366,12 +10367,20 @@ export struct PlayerPage {
     PlayerStoryReturnBridge.clear();
     HeroTransition.clearPendingPlayerSource();
     HeroTransition.clearPendingStorySource();
-    const sp: StoryRouteParam = {
-      initialItems: [card],
-      startIndex: 0,
-      initialResumeMs: resumeMs > 0 ? resumeMs : undefined,
-      fromPlayerDetail: true
-    };
+    const sp: StoryRouteParam = buildStoryRouteParamFromPlayerParam({
+      bvid: card.bvid,
+      aid: card.aid,
+      cid: card.cid,
+      title: card.title,
+      cover: card.cover,
+      ownerName: card.ownerName,
+      ownerMid: card.ownerMid,
+      ownerFace: card.ownerFace,
+      duration: card.duration,
+      startMs: resumeMs > 0 ? resumeMs : undefined
+    });
+    sp.initialItems = [card];
+    sp.fromPlayerDetail = true;
     pushFreshStoryRoute(this.stack, sp);
   }
 
@@ -17014,7 +17023,11 @@ export struct PlayerPage {
             oldCtrl.silenceAndPauseNow(true);
             await oldCtrl.release();
           }
-          const sp: StoryRouteParam = { initialItems: [singleCard], startIndex: 0 };
+          const sp: StoryRouteParam = {
+            initialItems: [singleCard],
+            startIndex: 0,
+            initialResumeMs: resumeMs > 0 ? resumeMs : undefined
+          };
           replaceFreshStoryRoute(this.stack, sp);
           return;
         }

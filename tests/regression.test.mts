@@ -3269,6 +3269,7 @@ import {
   storyNeedsPreloadAfterAppend,
   storyNormalizeVideoKey,
   storyPickFreshItems,
+  resolveStoryEntryResumeMs,
   storyResolveEffectiveCompleteAction,
   storyResolveHistoryReport,
   storyResolveModeForPortraitFsNoAutoNextToggle,
@@ -86900,6 +86901,122 @@ describe('Suite 470: Home immersive hero interest-random carousel (#867)', () =>
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of changedFiles) {
       const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 471: Story vertical entry resume position arbitration (#868)
+// ============================================================================
+describe('Suite 471: Story vertical entry resume position arbitration (#868)', () => {
+  const localRec = (progressSec: number, updatedAtMs: number, completed: boolean = false, durationSec: number = 0) => ({
+    progressSec,
+    durationSec,
+    completed,
+    updatedAtMs,
+    source: 'local' as const
+  });
+  const cloudRec = (progressSec: number, updatedAtMs: number, completed: boolean = false, durationSec: number = 0) => ({
+    progressSec,
+    durationSec,
+    completed,
+    updatedAtMs,
+    source: 'cloud' as const
+  });
+
+  it('prefers explicit handoff position and never falls back to stale local progress', () => {
+    assert.equal(resolveStoryEntryResumeMs({
+      explicitResumeMs: 42650,
+      local: localRec(10, 500000),
+      durationSec: 120
+    }), 42650);
+    assert.equal(resolveStoryEntryResumeMs({
+      explicitResumeMs: 500,
+      local: localRec(60, 500000),
+      durationSec: 120
+    }), 0, 'sub-second explicit handoff must restart from 0 rather than old saved progress');
+  });
+
+  it('restores story exit progress from local record and clears completed videos', () => {
+    assert.equal(resolveStoryEntryResumeMs({
+      durationSec: 120,
+      local: localRec(37, 500000)
+    }), 37000);
+    assert.equal(resolveStoryEntryResumeMs({
+      durationSec: 120,
+      local: localRec(37, 500000, true)
+    }), 0);
+    assert.equal(resolveStoryEntryResumeMs({
+      durationSec: 120,
+      local: localRec(1, 500000)
+    }), 0, 'progress below min auto-resume threshold restarts from 0');
+  });
+
+  it('arbitrates local vs cloud and embedded card progress consistently with player page', () => {
+    assert.equal(resolveStoryEntryResumeMs({
+      durationSec: 300,
+      local: localRec(40, 100000),
+      cloud: cloudRec(160, 220000)
+    }), 160000, 'newer cloud record wins');
+    assert.equal(resolveStoryEntryResumeMs({
+      durationSec: 300,
+      local: localRec(90, 300000),
+      cloud: cloudRec(20, 100000)
+    }), 90000, 'newer local record wins');
+    assert.equal(resolveStoryEntryResumeMs({
+      durationSec: 180,
+      embeddedProgressSec: 75
+    }), 75000, 'embedded card progress used when store has no record');
+    assert.equal(resolveStoryEntryResumeMs({
+      durationSec: 180,
+      embeddedProgressSec: 75,
+      cardCompleted: true,
+      local: localRec(75, 500000)
+    }), 0, 'completed card badge restarts from 0');
+    assert.equal(resolveStoryEntryResumeMs({
+      durationSec: 180,
+      embeddedProgressSec: -1
+    }), 0, 'negative embedded progress means completed');
+    assert.equal(resolveStoryEntryResumeMs({
+      durationSec: 120,
+      local: localRec(117, 500000)
+    }), 0, 'near-end saved record restarts from 0 instead of seeking to end');
+  });
+
+  it('wires StoryPage entry resume resolution for card, restored feed and empty feed entries', () => {
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    assert.equal(storySrc.includes('private resolveStoryInitialResumeMs('), true);
+    assert.equal(storySrc.includes('sharedWatchProgressIndex.lookupCloud(BiliHttp.authIdentityTag(), bvid, item.cid'), true);
+    assert.ok(storySrc.indexOf('this.resolveStoryInitialResumeMs(first, this.param.initialResumeMs)') > 0);
+    assert.ok(storySrc.indexOf('this.resolveStoryInitialResumeMs(added[0], undefined)') > 0);
+    assert.ok(playerSrc.indexOf('initialResumeMs: resumeMs > 0 ? resumeMs : undefined') > 0);
+  });
+
+  it('reuses shared route builder and StoryFeedRules across player auto-vertical redirect, story handoff and restored entry', () => {
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryFeedRules.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    assert.equal(rulesSrc.includes('export interface StoryEntryResumeInput'), true);
+    assert.equal(rulesSrc.includes('export function resolveStoryEntryResumeMs('), true);
+    assert.equal(/import \{\s*isResumePositionCompleted,\s*sharedWatchProgressIndex\s*\} from '\.\.\/\.\.\/core\/storage\/WatchProgressHelper';/.test(storySrc), true);
+    assert.equal(storySrc.includes('resolveStoryEntryResumeMs,') && storySrc.includes("} from './StoryFeedRules';"), true);
+    assert.ok(storySrc.indexOf('this.resolveStoryInitialResumeMs(first, undefined)') > 0, 'restored continuation entry must resolve saved progress');
+    assert.ok(storySrc.indexOf('this.pendingInitialResumeMs = 0;') > 0, 'each new Story entry must clear stale pending resume state');
+    assert.equal(playerSrc.includes('buildStoryRouteParamFromPlayerParam({'), true, 'player handoff should reuse shared Story route builder');
+    assert.ok(playerSrc.indexOf('const sp: StoryRouteParam = buildStoryRouteParamFromPlayerParam({') > 0);
+    assert.ok(playerSrc.indexOf('initialResumeMs: resumeMs > 0 ? resumeMs : undefined') > 0);
+    assert.ok(playerSrc.indexOf('sp.fromPlayerDetail = true;') > 0);
+    const changed = [
+      'entry/src/main/ets/feature/story/StoryFeedRules.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of changed) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
       assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
       assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');
     }
