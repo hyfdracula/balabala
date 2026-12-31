@@ -28,6 +28,7 @@ import {
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
+import { normalizeUpSpaceAvatarUrl, UP_SPACE_AVATAR_RADIUS_VP } from '../up/UpSpaceAvatarRules';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
@@ -204,6 +205,7 @@ export struct MineTabPage {
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
+  private readonly profileAvatarHeroId: string = HeroTransition.allocId('mine_profile_avatar');
   private pullRefreshCtrl: FloatingRefreshController = new FloatingRefreshController();
   private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
   private refreshInFlight: boolean = false;
@@ -2295,10 +2297,31 @@ export struct MineTabPage {
     Column({ space: 14 }) {
       Row({ space: 12 }) {
         if (this.profile.face !== '') {
-          VerifiedAvatarView({
-            srcUrl: this.profile.face,
-            avatarSize: 56,
-            officialVerify: this.profile.officialVerify ?? -1
+          Stack() {
+            VerifiedAvatarView({
+              srcUrl: this.profile.face,
+              avatarSize: 56,
+              officialVerify: this.profile.officialVerify ?? -1
+            })
+          }
+          .id(this.profileAvatarHeroId)
+          .width(56)
+          .height(56)
+          .borderRadius(28)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .accessibilityText('查看高清头像')
+          .onClick(() => {
+            const faceUrl: string = normalizeUpSpaceAvatarUrl(this.profile.face);
+            if (faceUrl === '') {
+              return;
+            }
+            Haptics.tap();
+            HeroTransition.openBigImage(
+              this.getUIContext(),
+              faceUrl,
+              this.profileAvatarHeroId,
+              UP_SPACE_AVATAR_RADIUS_VP
+            );
           })
         }
         Column({ space: 4 }) {

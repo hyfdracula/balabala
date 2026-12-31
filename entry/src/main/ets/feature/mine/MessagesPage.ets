@@ -83,6 +83,8 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
+import { openWhisperChatWithGuard } from '../../common/WhisperEntryHelper';
+import { canShowWhisperEntry } from '../../common/WhisperEntryRules';
 import {
   ArticleDetailRouteParam,
   CommentItem,
@@ -94,7 +96,6 @@ import {
   PlayerRouteParam,
   UpSpaceRouteParam,
   UploadedDynPic,
-  WhisperChatRouteParam,
   WhisperSessionItem
 } from '../../common/Types';
 import {
@@ -2487,18 +2488,13 @@ export struct MessagesPage {
     sessionType: number = 1,
     maxSeqno: string = ''
   ): void {
-    if (talkerId <= 0) {
-      return;
-    }
-    Haptics.tap();
-    const wp: WhisperChatRouteParam = {
-      talkerId: talkerId,
+    openWhisperChatWithGuard(this.stack, {
+      mid: talkerId,
       uname: uname,
       face: face,
       sessionType: sessionType,
       maxSeqno: maxSeqno
-    };
-    this.stack.pushPathByName('whisper_chat', wp);
+    });
   }
 
   private openWhisperSession(s: WhisperSessionItem): void {
@@ -3219,18 +3215,20 @@ export struct MessagesPage {
             }
           )
 
-          this.actionMenuRow(
-            $r('sys.symbol.message'),
-            '发私信给 TA',
-            this.pal.fg,
-            () => {
-              if (this.actionFeed !== null) {
-                const target: MessageFeedItem = this.actionFeed;
-                this.actionSheetOpen = false;
-                this.openWhisperChat(target.userMid, target.userName, target.userAvatar);
+          if (canShowWhisperEntry(this.actionFeed.userMid, BiliHttp.cookieMid())) {
+            this.actionMenuRow(
+              $r('sys.symbol.message'),
+              '发私信给 TA',
+              this.pal.fg,
+              () => {
+                if (this.actionFeed !== null) {
+                  const target: MessageFeedItem = this.actionFeed;
+                  this.actionSheetOpen = false;
+                  this.openWhisperChat(target.userMid, target.userName, target.userAvatar);
+                }
               }
-            }
-          )
+            )
+          }
         }
 
         if (this.feedBodyText(this.actionFeed) !== '') {
@@ -3351,6 +3349,7 @@ export struct MessagesPage {
                 EmptyStateView({
                   symbol: $r('sys.symbol.message'),
                   title: BiliHttp.hasLoginCookie() ? '暂时没有私信会话' : '登录后查看并回复私信消息',
+                  desc: BiliHttp.hasLoginCookie() ? '可在 UP 主个人空间、搜索用户卡片或关注列表中主动发起私信' : '',
                   actionLabel: BiliHttp.hasLoginCookie() ? '' : '去登录',
                   onAction: () => {
                     this.stack.pushPathByName('login', null);

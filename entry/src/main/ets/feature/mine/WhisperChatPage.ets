@@ -22,10 +22,20 @@ import {
   WhisperSubCardItem
 } from '../../common/Types';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import {
+  buildOptimisticWhisperMessage,
+  canOpenWhisperTalkerSpace,
+  mergeWhisperMessagesWithLocalSent,
+  resolveWhisperChatDisplayTitle,
+  shouldAckWhisperSession,
+  WhisperLocalMergeResult
+} from '../../common/WhisperEntryRules';
+import { BiliAuthApi } from '../../core/api/BiliAuthApi';
 import { BiliUserApi, WhisperMessagesFetchResult, WhisperSendResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /**
  * 完整 B 站私信聊天页（对齐 PiliNara 私信系统）：
@@ -44,6 +54,7 @@ export struct WhisperChatPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
 
   @State private messages: WhisperMessageItem[] = [];
   @State private loading: boolean = true;
@@ -57,39 +68,47 @@ export struct WhisperChatPage {
   private scroller: Scroller = new Scroller();
   private latestAckSeqno: string = '';
   private lastCardLongPressAt: number = 0;
+  private pageDisposed: boolean = false;
+  private loadReqSeq: number = 0;
+  private scrollBottomTimer: number = -1;
+  private localSentBuffer: WhisperMessageItem[] = [];
   private readonly inputBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
   private readonly chatInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('whisper_chat');
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     this.myMid = BiliHttp.cookieMid();
     this.latestAckSeqno = (this.param.maxSeqno ?? '').trim();
-    void this.loadMessages();
+    this.localSentBuffer = [];
+    void this.loadMessages(true);
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
+    if (this.scrollBottomTimer >= 0) {
+      clearTimeout(this.scrollBottomTimer);
+      this.scrollBottomTimer = -1;
+    }
     this.pageTrans.unbind();
     if (this.param.talkerId > 0) {
       const seq: string = this.latestAckSeqno !== '' ? this.latestAckSeqno : (this.param.maxSeqno ?? '');
-      BiliUserApi.markWhisperTalkerCleared(this.param.talkerId, this.param.sessionType ?? 1, seq);
+      if (shouldAckWhisperSession(seq, this.messages.length)) {
+        BiliUserApi.markWhisperTalkerCleared(this.param.talkerId, this.param.sessionType ?? 1, seq);
+      }
     }
   }
 
-  private async loadMessages(): Promise<void> {
-    this.loading = true;
-    const sType: number = this.param.sessionType ?? 1;
-    const res: WhisperMessagesFetchResult = await BiliUserApi.fetchWhisperMessagesWithMeta(this.param.talkerId, sType);
-    this.messages = res.items;
-    this.loading = false;
-    if (this.param.talkerId > 0) {
-      const bestSeq: string = res.maxSeqno !== '' ? res.maxSeqno : (this.param.maxSeqno ?? '').trim();
-      if (bestSeq !== '') {
-        this.latestAckSeqno = bestSeq;
-      }
-      BiliUserApi.markWhisperTalkerCleared(this.param.talkerId, sType, bestSeq);
-      void BiliUserApi.ackWhisperSession(this.param.talkerId, bestSeq, sType);
+  private scrollToBottomSoon(): void {
+    if (this.scrollBottomTimer >= 0) {
+      clearTimeout(this.scrollBottomTimer);
+      this.scrollBottomTimer = -1;
     }
-    setTimeout(() => {
+    this.scrollBottomTimer = setTimeout(() => {
+      this.scrollBottomTimer = -1;
+      if (this.pageDisposed) {
+        return;
+      }
       try {
         this.scroller.scrollEdge(Edge.Bottom);
       } catch (_e) {
@@ -97,24 +116,100 @@ export struct WhisperChatPage {
     }, 60);
   }
 
+  private async loadMessages(showLoadingIfEmpty: boolean = true): Promise<void> {
+    const reqSeq: number = ++this.loadReqSeq;
+    if (showLoadingIfEmpty && this.messages.length === 0) {
+      this.loading = true;
+    }
+    if (this.myMid <= 0 && BiliHttp.hasLoginCookie()) {
+      const resolvedMid: number = await BiliAuthApi.resolveLoggedInMid();
+      if (this.pageDisposed || reqSeq !== this.loadReqSeq) {
+        return;
+      }
+      if (resolvedMid > 0) {
+        this.myMid = resolvedMid;
+      }
+    }
+    const sType: number = this.param.sessionType ?? 1;
+    const res: WhisperMessagesFetchResult = await BiliUserApi.fetchWhisperMessagesWithMeta(this.param.talkerId, sType);
+    if (this.pageDisposed || reqSeq !== this.loadReqSeq) {
+      return;
+    }
+    const mergeRes: WhisperLocalMergeResult = mergeWhisperMessagesWithLocalSent(
+      res.items,
+      this.localSentBuffer,
+      Math.floor(Date.now() / 1000)
+    );
+    this.localSentBuffer = mergeRes.remainingLocal;
+    this.messages = mergeRes.merged;
+    this.loading = false;
+    if (this.param.talkerId > 0) {
+      const bestSeq: string = res.maxSeqno !== '' ? res.maxSeqno : (this.param.maxSeqno ?? '').trim();
+      if (bestSeq !== '') {
+        this.latestAckSeqno = bestSeq;
+      }
+      if (shouldAckWhisperSession(bestSeq, res.items.length)) {
+        BiliUserApi.markWhisperTalkerCleared(this.param.talkerId, sType, bestSeq);
+        void BiliUserApi.ackWhisperSession(this.param.talkerId, bestSeq, sType);
+      }
+    }
+    if (mergeRes.merged.length > 0) {
+      this.scrollToBottomSoon();
+    }
+  }
+
   private async handleSend(): Promise<void> {
     const txt: string = this.draft.trim();
     if (txt === '' || this.sending || this.param.talkerId <= 0) {
       return;
     }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
     this.sending = true;
     Haptics.confirm();
+    if (this.myMid <= 0) {
+      const resolvedMid: number = await BiliAuthApi.resolveLoggedInMid();
+      if (this.pageDisposed) {
+        return;
+      }
+      if (resolvedMid > 0) {
+        this.myMid = resolvedMid;
+      }
+    }
     const res: WhisperSendResult = await BiliUserApi.sendWhisperMessageDetailed(
       this.param.talkerId,
       txt,
       this.param.sessionType ?? 1
     );
+    if (this.pageDisposed) {
+      return;
+    }
     this.sending = false;
     if (res.ok) {
       this.draft = '';
       this.emoteOpen = false;
       Haptics.success();
-      await this.loadMessages();
+      if (this.myMid > 0) {
+        const localMsg: WhisperMessageItem = buildOptimisticWhisperMessage(
+          res.msgKey,
+          this.myMid,
+          this.param.talkerId,
+          txt,
+          Math.floor(Date.now() / 1000)
+        );
+        this.localSentBuffer.push(localMsg);
+        const mergeNow: WhisperLocalMergeResult = mergeWhisperMessagesWithLocalSent(
+          this.messages,
+          [localMsg],
+          Math.floor(Date.now() / 1000)
+        );
+        this.messages = mergeNow.merged;
+        this.loading = false;
+        this.scrollToBottomSoon();
+      }
+      await this.loadMessages(false);
     } else {
       Toast.err(res.message !== '' ? res.message : '私信发送失败，请检查账号权限或隐私限制');
     }
@@ -130,13 +225,48 @@ export struct WhisperChatPage {
       msg.msgKey,
       this.param.sessionType ?? 1
     ).then((res: WhisperSendResult) => {
+      if (this.pageDisposed) {
+        return;
+      }
       if (res.ok) {
+        const nextBuf: WhisperMessageItem[] = [];
+        for (let i = 0; i < this.localSentBuffer.length; i++) {
+          if (this.localSentBuffer[i].msgKey !== msg.msgKey) {
+            nextBuf.push(this.localSentBuffer[i]);
+          }
+        }
+        this.localSentBuffer = nextBuf;
         Toast.ok('已撤回该条私信');
-        void this.loadMessages();
+        void this.loadMessages(false);
       } else {
         Toast.err(res.message !== '' ? res.message : '撤回失败（可能超过 2 分钟撤回时限）');
       }
     });
+  }
+
+  private canOpenTalkerSpace(): boolean {
+    return canOpenWhisperTalkerSpace(this.param.talkerId, this.param.sessionType ?? 1);
+  }
+
+  private openTalkerSpace(): void {
+    if (!this.canOpenTalkerSpace()) {
+      return;
+    }
+    Haptics.tap();
+    const up: UpSpaceRouteParam = {
+      mid: this.param.talkerId,
+      name: this.param.uname,
+      face: this.param.face
+    };
+    this.stack.pushPathByName('up_space', up);
+  }
+
+  private resolvedChatTitle(): string {
+    const _rev: number = this.upRemarkRev;
+    const formatted: string = (_rev >= 0 && this.param.talkerId > 0 && this.param.uname.trim() !== '')
+      ? PrefsStore.formatUpName(this.param.talkerId, this.param.uname)
+      : '';
+    return resolveWhisperChatDisplayTitle(this.param.talkerId, this.param.uname, formatted);
   }
 
   private containerWidth(): number {
@@ -820,9 +950,14 @@ export struct WhisperChatPage {
   @Builder
   pageTopBar() {
     SubPageHeader({
-      title: this.param.uname !== '' ? this.param.uname : ('用户 ' + this.param.talkerId),
+      title: this.resolvedChatTitle(),
       subtitle: '',
-      onBack: () => { this.stack.pop(); }
+      titlePillId: 'whisper_chat_title_pill',
+      rightLabel: this.canOpenTalkerSpace() ? '主页' : '',
+      rightLeadingSymbol: this.canOpenTalkerSpace() ? $r('sys.symbol.person') : undefined,
+      rightAccent: false,
+      onBack: () => { this.stack.pop(); },
+      onRight: () => { this.openTalkerSpace(); }
     })
   }
 
@@ -844,7 +979,7 @@ export struct WhisperChatPage {
             EmptyStateView({
               symbol: $r('sys.symbol.message'),
               title: '暂无聊天记录',
-              desc: ''
+              desc: '在下方输入消息即可发起私信会话'
             })
           }
           .width('100%')

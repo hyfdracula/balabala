@@ -1,6 +1,6 @@
 import { HeroTransition } from './HeroTransition';
 import { PageTransitionEngine } from './PageTransitionEngine';
-import { PlayerRouteParam, StoryRouteParam, VideoCardItem } from './Types';
+import { PlayerRouteParam, StoryRouteParam, VideoCardItem, WhisperChatRouteParam } from './Types';
 import { NetUtil } from '../core/net/NetUtil';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
@@ -169,6 +169,26 @@ export function pushFreshStoryRoute(stack: NavPathStack, param: StoryRouteParam,
   }
   param.routeToken = allocateRouteToken();
   const info: NavPathInfo = new NavPathInfo('story', param);
+  const opts: NavigationOptions = {
+    launchMode: LaunchMode.NEW_INSTANCE,
+    animated: animated
+  };
+  stack.pushPath(info, opts);
+}
+
+/** 强制以 LaunchMode.NEW_INSTANCE 压入私信聊天页，避免多入口连续发起不同用户私信时复用旧实例状态 */
+export function pushFreshWhisperChatRoute(
+  stack: NavPathStack,
+  param: WhisperChatRouteParam,
+  animated: boolean = true
+): void {
+  if (HeroTransition.isPopInFlight()) {
+    HeroTransition.flushActiveNavTransition();
+  }
+  if (PageTransitionEngine.isTransitionInFlight()) {
+    PageTransitionEngine.flushActiveTransition();
+  }
+  const info: NavPathInfo = new NavPathInfo('whisper_chat', param);
   const opts: NavigationOptions = {
     launchMode: LaunchMode.NEW_INSTANCE,
     animated: animated

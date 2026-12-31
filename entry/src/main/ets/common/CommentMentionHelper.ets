@@ -156,8 +156,14 @@ export function extractMentionLinksFromContent(contentObj: Record<string, Object
     return [];
   }
   const pairs: CommentMentionPair[] = [];
-  const atMapObj: Record<string, Object> | null = asObj(contentObj['at_name_to_mid']);
-  if (atMapObj !== null) {
+  // REST 评论同时下发数值表 `at_name_to_mid` 与字符串表 `at_name_to_mid_str`，
+  // 部分精简回包/缓存路径可能只带其中一个，双表兜底避免 @ 提及退化为不可点纯文本。
+  const atMapKeys: string[] = ['at_name_to_mid', 'at_name_to_mid_str'];
+  for (let m = 0; m < atMapKeys.length; m++) {
+    const atMapObj: Record<string, Object> | null = asObj(contentObj[atMapKeys[m]]);
+    if (atMapObj === null) {
+      continue;
+    }
     const keys: string[] = Object.keys(atMapObj);
     for (let i = 0; i < keys.length; i++) {
       const k: string = keys[i];

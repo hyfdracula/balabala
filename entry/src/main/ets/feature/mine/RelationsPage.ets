@@ -12,6 +12,8 @@ import {
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
+import { openWhisperChatWithGuard } from '../../common/WhisperEntryHelper';
+import { canShowWhisperEntry } from '../../common/WhisperEntryRules';
 import {
   FollowGroupItem,
   RelationUserItem,
@@ -608,6 +610,24 @@ export struct RelationsPage {
     this.manageSheetOpen = true;
   }
 
+  private openWhisperToUser(u: RelationUserItem): void {
+    openWhisperChatWithGuard(this.stack, {
+      mid: u.mid,
+      uname: u.uname,
+      face: u.face
+    });
+  }
+
+  private shouldShowInlineRowWhisperBtn(u: RelationUserItem): boolean {
+    if (this.mode === 'blacklist' || !canShowWhisperEntry(u.mid, BiliHttp.cookieMid())) {
+      return false;
+    }
+    if (!this.isSelfAccount()) {
+      return true;
+    }
+    return resolveListColumns(this.winWidthVp) === 1 && this.winWidthVp >= 360;
+  }
+
   private async executeFollowChange(u: RelationUserItem, nextFollow: boolean, removeOnUnfollow: boolean): Promise<void> {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录');
@@ -732,6 +752,27 @@ export struct RelationsPage {
         }
         .width('100%')
         .padding({ bottom: 4 })
+
+        if (this.mode !== 'blacklist' && canShowWhisperEntry(this.manageTarget.mid, BiliHttp.cookieMid())) {
+          Text('发私信给 TA')
+            .id('relations_manage_whisper_btn')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .padding({ top: 12, bottom: 12 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.accentSoft)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              const target: RelationUserItem | null = this.manageTarget;
+              this.manageSheetOpen = false;
+              if (target !== null) {
+                this.openWhisperToUser(target);
+              }
+            })
+        }
 
         if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0 && this.manageTarget.isFollowed) {
           Text('调整关注分组')
@@ -1227,6 +1268,25 @@ export struct RelationsPage {
                             this.executeUnblockUserFromBlacklist(u);
                           })
                       } else {
+                        if (this.shouldShowInlineRowWhisperBtn(u)) {
+                          Stack({ alignContent: Alignment.Center }) {
+                            SymbolGlyph($r('sys.symbol.message'))
+                              .fontSize(13.5)
+                              .fontColor([Tokens.accent])
+                          }
+                          .id('relations_row_whisper_btn_' + String(u.mid))
+                          .accessibilityText('发私信')
+                          .width(28)
+                          .height(28)
+                          .borderRadius(14)
+                          .backgroundColor(Tokens.accentSoft)
+                          .flexShrink(0)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                          .onClick(() => {
+                            this.openWhisperToUser(u);
+                          })
+                        }
+
                         if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0 && u.isFollowed) {
                           Text('分组')
                             .fontSize(11)

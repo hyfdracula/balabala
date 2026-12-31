@@ -18,6 +18,22 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import {
+  createUpSpaceAvatarLongPressGuard,
+  isUpSpaceLiveActive,
+  markUpSpaceAvatarLongPressCancel,
+  markUpSpaceAvatarLongPressStart,
+  markUpSpaceAvatarTouchFinish,
+  resolveUpSpaceAvatarAccessibilityText,
+  resolveUpSpaceAvatarLongPressAction,
+  resolveUpSpaceAvatarTapAction,
+  resolveUpSpaceAvatarUrl,
+  UP_SPACE_AVATAR_LONG_PRESS_MS,
+  UP_SPACE_AVATAR_RADIUS_VP,
+  UP_SPACE_AVATAR_SIZE_VP,
+  UpSpaceAvatarAction,
+  UpSpaceAvatarLongPressGuard
+} from './UpSpaceAvatarRules';
+import {
   evaluateUpSpaceDockTransition,
   listInactiveUpSpaceTabIds,
   resolveUpSpaceEffectiveProfileH,
@@ -54,6 +70,8 @@ import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
+import { openWhisperChatWithGuard } from '../../common/WhisperEntryHelper';
+import { canShowWhisperEntry } from '../../common/WhisperEntryRules';
 import { formatUpSpaceIpLabel, shouldRefreshUpSpaceInfoOnShown } from '../../common/UpSpaceIpRules';
 import {
   ArticleDetailRouteParam,
@@ -443,6 +461,8 @@ export struct UpSpacePage {
   private mouseSelectionPressed: boolean = false;
   private readonly signTextCtrl: TextController = new TextController();
   private readonly collectionDescTextCtrl: TextController = new TextController();
+  private readonly avatarHeroNodeId: string = HeroTransition.allocId('up_avatar');
+  private readonly avatarLongPressGuard: UpSpaceAvatarLongPressGuard = createUpSpaceAvatarLongPressGuard();
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('up_space');
 
   private pressMouseSelection(): void {
@@ -533,6 +553,8 @@ export struct UpSpacePage {
     this.pageDisposed = true;
     this.releaseMouseSelectionPress();
     this.collectionDescSelecting = false;
+    this.avatarLongPressGuard.active = false;
+    this.avatarLongPressGuard.lastGuardAt = 0;
     this.playingCtrl.dispose();
     this.pageTrans.unbind();
     Motion.endTransitionPriority('up_swiper');
@@ -2275,7 +2297,61 @@ export struct UpSpacePage {
   }
 
   private upFaceUrl(): string {
-    return this.info !== null && this.info.face !== '' ? this.info.face : this.param.face;
+    return resolveUpSpaceAvatarUrl(this.info !== null ? this.info.face : '', this.param.face);
+  }
+
+  private isUpLiveNow(): boolean {
+    return isUpSpaceLiveActive(
+      this.info !== null ? this.info.liveStatus : 0,
+      this.info !== null ? this.info.liveRoomId : 0
+    );
+  }
+
+  private openUpAvatarBigImage(fromLongPress: boolean = false): void {
+    const faceUrl: string = this.upFaceUrl();
+    if (faceUrl === '') {
+      return;
+    }
+    if (fromLongPress) {
+      Haptics.long();
+    } else {
+      Haptics.tap();
+    }
+    HeroTransition.openBigImage(
+      this.getUIContext(),
+      faceUrl,
+      this.avatarHeroNodeId,
+      UP_SPACE_AVATAR_RADIUS_VP
+    );
+  }
+
+  private handleUpAvatarTap(): void {
+    const action: UpSpaceAvatarAction = resolveUpSpaceAvatarTapAction({
+      liveStatus: this.info !== null ? this.info.liveStatus : 0,
+      liveRoomId: this.info !== null ? this.info.liveRoomId : 0,
+      infoFace: this.info !== null ? this.info.face : '',
+      paramFace: this.param.face,
+      longPressActive: this.avatarLongPressGuard.active,
+      lastLongPressGuardAt: this.avatarLongPressGuard.lastGuardAt,
+      nowMs: Date.now()
+    });
+    if (action === 'open_live') {
+      this.openUpLiveRoom();
+    } else if (action === 'open_big_image') {
+      this.openUpAvatarBigImage(false);
+    }
+  }
+
+  private handleUpAvatarLongPress(): void {
+    const action: UpSpaceAvatarAction = resolveUpSpaceAvatarLongPressAction(
+      this.info !== null ? this.info.face : '',
+      this.param.face
+    );
+    if (action !== 'open_big_image') {
+      return;
+    }
+    markUpSpaceAvatarLongPressStart(this.avatarLongPressGuard, Date.now());
+    this.openUpAvatarBigImage(true);
   }
 
   private displayUpName(): string {
@@ -2311,6 +2387,14 @@ export struct UpSpacePage {
     this.syncCachedAccountBlockState();
     Haptics.tap();
     this.blockSheetOpen = true;
+  }
+
+  private openWhisperToUp(): void {
+    openWhisperChatWithGuard(this.stack, {
+      mid: this.param.mid,
+      uname: this.rawUpName(),
+      face: this.upFaceUrl()
+    });
   }
 
   private triggerAccountBlockSync(): void {
@@ -5096,32 +5180,40 @@ export struct UpSpacePage {
         Row({ space: 12 }) {
           Stack({ alignContent: Alignment.Bottom }) {
             Stack({
-              alignContent: (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0)
+              alignContent: this.isUpLiveNow()
                 ? Alignment.TopEnd
                 : Alignment.BottomEnd
             }) {
               Image(this.upFaceUrl())
-                .width(56)
-                .height(56)
-                .borderRadius(28)
+                .id(this.avatarHeroNodeId)
+                .width(UP_SPACE_AVATAR_SIZE_VP)
+                .height(UP_SPACE_AVATAR_SIZE_VP)
+                .borderRadius(UP_SPACE_AVATAR_RADIUS_VP)
                 .objectFit(ImageFit.Cover)
+                .draggable(false)
                 .backgroundColor(Tokens.surface2)
                 .border({
-                  width: (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) ? 2.2 : 0,
+                  width: this.isUpLiveNow() ? 2.2 : 0,
                   color: Tokens.accent
+                })
+                .onComplete((ev) => {
+                  const faceUrl: string = this.upFaceUrl();
+                  if (faceUrl !== '' && ev !== undefined && ev.width > 0 && ev.height > 0) {
+                    HeroTransition.recordImageNaturalSize(faceUrl, ev.width, ev.height);
+                  }
                 })
               if (this.info !== null && (this.info.officialVerify === 0 || this.info.officialVerify === 1)) {
                 OfficialVerifyBadge({
                   verifyType: this.info.officialVerify,
-                  avatarSize: 56,
+                  avatarSize: UP_SPACE_AVATAR_SIZE_VP,
                   badgeId: 'up_space_official_badge'
                 })
               }
             }
-            .width(56)
-            .height(56)
+            .width(UP_SPACE_AVATAR_SIZE_VP)
+            .height(UP_SPACE_AVATAR_SIZE_VP)
             .clip(false)
-            if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
+            if (this.isUpLiveNow()) {
               Text('直播中')
                 .fontSize(9)
                 .maxFontScale(1.12)
@@ -5134,14 +5226,32 @@ export struct UpSpacePage {
                 .offset({ y: 4 })
             }
           }
-          .width(56)
+          .id('up_space_avatar')
+          .accessibilityText(resolveUpSpaceAvatarAccessibilityText(
+            this.info !== null ? this.info.liveStatus : 0,
+            this.info !== null ? this.info.liveRoomId : 0,
+            this.upFaceUrl() !== ''
+          ))
+          .width(UP_SPACE_AVATAR_SIZE_VP)
           .height(60)
           .clip(false)
           .flexShrink(0)
-          .onClick(() => {
-            if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
-              this.openUpLiveRoom();
+          .onTouch((ev: TouchEvent) => {
+            if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+              markUpSpaceAvatarTouchFinish(this.avatarLongPressGuard, Date.now());
             }
+          })
+          .gesture(
+            LongPressGesture({ repeat: false, duration: UP_SPACE_AVATAR_LONG_PRESS_MS })
+              .onAction(() => {
+                this.handleUpAvatarLongPress();
+              })
+              .onActionCancel(() => {
+                markUpSpaceAvatarLongPressCancel(this.avatarLongPressGuard, Date.now());
+              })
+          )
+          .onClick(() => {
+            this.handleUpAvatarTap();
           })
 
           Column({ space: 4 }) {
@@ -5244,8 +5354,34 @@ export struct UpSpacePage {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        // PiliNara 快捷管理行：本地备注 / 共享白名单 / 本地无限屏蔽
+        // 快捷互动与管理行：主动发私信 / 本地备注 / 共享白名单 / 拉黑屏蔽
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          if (canShowWhisperEntry(this.param.mid, BiliHttp.cookieMid())) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.message'))
+                .fontSize(12)
+                .maxFontScale(1.15)
+                .fontColor([Tokens.accent])
+                .flexShrink(0)
+              Text('发私信')
+                .fontSize(11.5)
+                .maxFontScale(1.18)
+                .maxLines(1)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+            }
+            .id('up_space_whisper_btn')
+            .accessibilityText('发私信')
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .margin({ right: 8, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.openWhisperToUp();
+            })
+          }
+
           Row({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.square_and_pencil'))
               .fontSize(12)

@@ -29,8 +29,10 @@ export struct SearchFeaturedUpCard {
   @Prop isFollowed: boolean = false;
   @Prop followBusy: boolean = false;
   @Prop canFollow: boolean = false;
+  @Prop canWhisper: boolean = false;
   onOpenUp?: () => void = undefined;
   onToggleFollow?: () => void = undefined;
+  onOpenWhisper?: () => void = undefined;
   onOpenLive?: () => void = undefined;
   onOpenAllUps?: () => void = undefined;
 
@@ -204,50 +206,82 @@ export struct SearchFeaturedUpCard {
           .constraintSize({ minWidth: 0 })
           .alignItems(HorizontalAlign.Start)
 
-          if (this.canFollow) {
-            Text(this.isFollowed ? '已关注' : '+ 关注')
-              .id('search_featured_up_follow_btn')
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.15)
-              .maxLines(1)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.isFollowed ? this.dimColor() : this.pal.accentInk)
-              .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.isFollowed ? this.surface2Color() : this.accentColor())
-              .opacity(this.followBusy ? 0.65 : 1)
-              .flexShrink(0)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                if (!this.followBusy && this.onToggleFollow !== undefined) {
-                  this.onToggleFollow();
-                }
-              })
-          } else {
-            Row({ space: 2 }) {
-              Text('主页')
+          Column({ space: 6 }) {
+            if (this.canFollow) {
+              Text(this.isFollowed ? '已关注' : '+ 关注')
+                .id('search_featured_up_follow_btn')
                 .fontSize(Tokens.fsCaption)
                 .maxFontScale(1.15)
                 .maxLines(1)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.accentColor())
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(12)
-                .fontColor([this.accentColor()])
-            }
-            .id('search_featured_up_space_btn')
-            .padding({ left: 10, right: 8, top: 6, bottom: 6 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(this.accentSoftColor())
-            .flexShrink(0)
-            .alignItems(VerticalAlign.Center)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
-              if (this.onOpenUp !== undefined) {
-                this.onOpenUp();
+                .fontColor(this.isFollowed ? this.dimColor() : this.pal.accentInk)
+                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.isFollowed ? this.surface2Color() : this.accentColor())
+                .opacity(this.followBusy ? 0.65 : 1)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  if (!this.followBusy && this.onToggleFollow !== undefined) {
+                    this.onToggleFollow();
+                  }
+                })
+            } else {
+              Row({ space: 2 }) {
+                Text('主页')
+                  .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.accentColor())
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(12)
+                  .fontColor([this.accentColor()])
               }
-            })
+              .id('search_featured_up_space_btn')
+              .padding({ left: 10, right: 8, top: 5.5, bottom: 5.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.accentSoftColor())
+              .flexShrink(0)
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                if (this.onOpenUp !== undefined) {
+                  this.onOpenUp();
+                }
+              })
+            }
+
+            if (this.canWhisper) {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.message'))
+                  .fontSize(11.5)
+                  .fontColor([this.accentColor()])
+                  .flexShrink(0)
+                Text('私信')
+                  .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.accentColor())
+              }
+              .id('search_featured_up_whisper_btn')
+              .accessibilityText('发私信')
+              .padding({ left: 10, right: 10, top: 5.5, bottom: 5.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.accentSoftColor())
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                if (this.onOpenWhisper !== undefined) {
+                  this.onOpenWhisper();
+                }
+              })
+            }
           }
+          .alignItems(HorizontalAlign.End)
+          .flexShrink(0)
         }
         .id('search_featured_up_card')
         .width('100%')

@@ -19,6 +19,35 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  buildOptimisticWhisperMessage,
+  canOpenWhisperTalkerSpace,
+  canShowWhisperEntry,
+  evaluateWhisperEntry,
+  mergeWhisperMessagesWithLocalSent,
+  resolveWhisperChatDisplayTitle,
+  shouldAckWhisperSession,
+  WHISPER_INVALID_TARGET_TOAST,
+  WHISPER_LOGIN_REQUIRED_TOAST,
+  WHISPER_SELF_FORBIDDEN_TOAST
+} from '../entry/src/main/ets/common/WhisperEntryRules.ets';
+import {
+  createUpSpaceAvatarLongPressGuard,
+  isUpSpaceLiveActive,
+  markUpSpaceAvatarLongPressCancel,
+  markUpSpaceAvatarLongPressStart,
+  markUpSpaceAvatarTouchFinish,
+  normalizeUpSpaceAvatarUrl,
+  resolveUpSpaceAvatarAccessibilityText,
+  resolveUpSpaceAvatarLongPressAction,
+  resolveUpSpaceAvatarTapAction,
+  resolveUpSpaceAvatarUrl,
+  shouldSuppressUpSpaceAvatarTap,
+  UP_SPACE_AVATAR_LONG_PRESS_MS,
+  UP_SPACE_AVATAR_LONG_PRESS_TAP_COOLDOWN_MS,
+  UP_SPACE_AVATAR_RADIUS_VP,
+  UP_SPACE_AVATAR_SIZE_VP
+} from '../entry/src/main/ets/feature/up/UpSpaceAvatarRules.ets';
+import {
   clampFreeWindowDecorHeightVp,
   FREE_WINDOW_DECOR_HEIGHT_MAX_VP,
   FREE_WINDOW_DECOR_HEIGHT_MIN_VP,
@@ -5671,7 +5700,6 @@ const STALE_ASYNC_ALLOWLIST: Set<string> = new Set<string>([
   'mine/MessagesPage.ets::pickThreadPics',
   'mine/RelationsPage.ets::executeFollowChange',
   'mine/RelationsPage.ets::executeRemoveFollower',
-  'mine/WhisperChatPage.ets::handleSend',
   'player/PlayerPage.ets::downloadToSystemFolder',
   'player/PlayerPage.ets::pickMainCommentPics',
   'player/PlayerPage.ets::pickSubCommentPics',
@@ -5694,7 +5722,6 @@ const STALE_ASYNC_ALLOWLIST: Set<string> = new Set<string>([
   'listen/ListenTabPage.ets::loadRadioLives',
   'listen/ListenTabPage.ets::loadWatchLater',
   'mine/FavDetailPage.ets::loadAllRemaining',
-  'mine/WhisperChatPage.ets::loadMessages',
   'settings/SettingsFeedbackPage.ets::loadMine'
 ]);
 
@@ -84479,6 +84506,368 @@ describe('Suite 449: Residual Selectable-Text Scroll Isolation Siblings & Baseli
       const src = read(rel);
       assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
       assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 450: Proactive Whisper Entry Rules & Multi-Surface Wiring (#811)
+// ============================================================================
+describe('Suite 450: Proactive Whisper Entry Rules & Multi-Surface Wiring (#811)', () => {
+  it('gates proactive whisper button visibility and launch decisions across guest, invalid, self, direct, and group targets (#811)', () => {
+    assert.equal(canShowWhisperEntry(329352223, 0), true);
+    assert.equal(canShowWhisperEntry(329352223, 10001), true);
+    assert.equal(canShowWhisperEntry(10001, 10001), false);
+    assert.equal(canShowWhisperEntry(0, 10001), false);
+    assert.equal(canShowWhisperEntry(-5, 10001), false);
+    assert.equal(canShowWhisperEntry(Number.NaN, 10001), false);
+
+    const guestRes = evaluateWhisperEntry({ mid: 329352223, uname: '纯洁碳酸钠', face: 'https://i0.hdslb.com/a.jpg' }, false, 0);
+    assert.equal(guestRes.allowed, false);
+    assert.equal(guestRes.reason, 'not_logged_in');
+    assert.equal(guestRes.toastMessage, WHISPER_LOGIN_REQUIRED_TOAST);
+    assert.equal(guestRes.param, null);
+
+    const invalidRes = evaluateWhisperEntry({ mid: 0, uname: '', face: '' }, true, 10001);
+    assert.equal(invalidRes.allowed, false);
+    assert.equal(invalidRes.reason, 'invalid_mid');
+    assert.equal(invalidRes.toastMessage, WHISPER_INVALID_TARGET_TOAST);
+
+    const selfRes = evaluateWhisperEntry({ mid: 10001, uname: '自己', face: '' }, true, 10001);
+    assert.equal(selfRes.allowed, false);
+    assert.equal(selfRes.reason, 'self');
+    assert.equal(selfRes.toastMessage, WHISPER_SELF_FORBIDDEN_TOAST);
+
+    const groupRes = evaluateWhisperEntry({ mid: 10001, uname: '粉丝团', face: '', sessionType: 2, maxSeqno: '99' }, true, 10001);
+    assert.equal(groupRes.allowed, true);
+    assert.equal(groupRes.param?.sessionType, 2);
+    assert.equal(groupRes.param?.maxSeqno, '99');
+
+    const okRes = evaluateWhisperEntry(
+      { mid: 329352223.8, uname: ' 纯洁碳酸钠 ', face: ' https://i0.hdslb.com/face.jpg ', maxSeqno: '0' },
+      true,
+      10001
+    );
+    assert.equal(okRes.allowed, true);
+    assert.deepEqual(okRes.param, {
+      talkerId: 329352223,
+      uname: '纯洁碳酸钠',
+      face: 'https://i0.hdslb.com/face.jpg',
+      sessionType: 1,
+      maxSeqno: ''
+    });
+  });
+
+  it('prevents empty-session ack poisoning, merges optimistic first sent messages, and resolves titles/space shortcuts (#811)', () => {
+    assert.equal(shouldAckWhisperSession('', 0), false);
+    assert.equal(shouldAckWhisperSession('0', 0), false);
+    assert.equal(shouldAckWhisperSession('   ', 0), false);
+    assert.equal(shouldAckWhisperSession('123456', 0), true);
+    assert.equal(shouldAckWhisperSession('', 2), true);
+
+    const sent = buildOptimisticWhisperMessage('7001', 10001, 329352223, ' 你好呀 ', 1700000000);
+    assert.equal(sent.msgKey, '7001');
+    assert.equal(sent.content, '你好呀');
+    assert.equal(sent.senderUid, 10001);
+
+    const lagMerge = mergeWhisperMessagesWithLocalSent([], [sent], 1700000005);
+    assert.equal(lagMerge.merged.length, 1);
+    assert.equal(lagMerge.merged[0].msgKey, '7001');
+    assert.equal(lagMerge.remainingLocal.length, 1);
+
+    const serverConfirmed = mergeWhisperMessagesWithLocalSent([sent], [sent], 1700000010);
+    assert.equal(serverConfirmed.merged.length, 1);
+    assert.equal(serverConfirmed.remainingLocal.length, 0);
+
+    const serverRecalled = mergeWhisperMessagesWithLocalSent(
+      [{ msgKey: '7001', senderUid: 10001, receiverId: 329352223, content: '[已撤回消息]', timestamp: 1700000000, msgType: 5, recalled: true }],
+      [sent],
+      1700000012
+    );
+    assert.equal(serverRecalled.merged.length, 1);
+    assert.equal(serverRecalled.merged[0].recalled, true);
+    assert.equal(serverRecalled.remainingLocal.length, 0);
+
+    const expiredMerge = mergeWhisperMessagesWithLocalSent([], [sent], 1700000200);
+    assert.equal(expiredMerge.merged.length, 0);
+    assert.equal(expiredMerge.remainingLocal.length, 0);
+
+    assert.equal(resolveWhisperChatDisplayTitle(329352223, '纯洁碳酸钠', '纯洁碳酸钠 (好朋友)'), '纯洁碳酸钠 (好朋友)');
+    assert.equal(resolveWhisperChatDisplayTitle(329352223, '纯洁碳酸钠', ''), '纯洁碳酸钠');
+    assert.equal(resolveWhisperChatDisplayTitle(329352223, '', ''), '用户 329352223');
+    assert.equal(canOpenWhisperTalkerSpace(329352223, 1), true);
+    assert.equal(canOpenWhisperTalkerSpace(329352223, 2), false);
+    assert.equal(canOpenWhisperTalkerSpace(0, 1), false);
+  });
+
+  it('guards end-to-end #811 proactive whisper wiring across UpSpace, Search, Relations, Messages & WhisperChat with zero Emoji (#811)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const files: Array<[string, string]> = [
+      ['WhisperEntryRules.ets', read('entry/src/main/ets/common/WhisperEntryRules.ets')],
+      ['WhisperEntryHelper.ets', read('entry/src/main/ets/common/WhisperEntryHelper.ets')],
+      ['NavRouteHelper.ets', read('entry/src/main/ets/common/NavRouteHelper.ets')],
+      ['UpSpacePage.ets', read('entry/src/main/ets/feature/up/UpSpacePage.ets')],
+      ['SearchFeaturedUpCard.ets', read('entry/src/main/ets/feature/search/SearchFeaturedUpCard.ets')],
+      ['SearchPage.ets', read('entry/src/main/ets/feature/search/SearchPage.ets')],
+      ['RelationsPage.ets', read('entry/src/main/ets/feature/mine/RelationsPage.ets')],
+      ['MessagesPage.ets', read('entry/src/main/ets/feature/mine/MessagesPage.ets')],
+      ['WhisperChatPage.ets', read('entry/src/main/ets/feature/mine/WhisperChatPage.ets')]
+    ];
+    const map = new Map<string, string>(files);
+
+    assert.equal(map.get('NavRouteHelper.ets')!.includes('export function pushFreshWhisperChatRoute('), true);
+    assert.equal(map.get('WhisperEntryHelper.ets')!.includes('pushFreshWhisperChatRoute(stack, decision.param);'), true);
+
+    const upSrc = map.get('UpSpacePage.ets')!;
+    assert.equal(upSrc.includes(".id('up_space_whisper_btn')"), true);
+    assert.equal(upSrc.includes('openWhisperChatWithGuard(this.stack,'), true);
+
+    const featSrc = map.get('SearchFeaturedUpCard.ets')!;
+    assert.equal(featSrc.includes(".id('search_featured_up_whisper_btn')"), true);
+    const searchSrc = map.get('SearchPage.ets')!;
+    assert.equal(searchSrc.includes(".id('search_up_whisper_btn_' + String(up.mid))"), true);
+    assert.equal(searchSrc.includes('onOpenWhisper: () => {'), true);
+
+    const relSrc = map.get('RelationsPage.ets')!;
+    assert.equal(relSrc.includes(".id('relations_manage_whisper_btn')"), true);
+    assert.equal(relSrc.includes(".id('relations_row_whisper_btn_' + String(u.mid))"), true);
+
+    assert.equal(map.get('MessagesPage.ets')!.includes('openWhisperChatWithGuard(this.stack,'), true);
+
+    const chatSrc = map.get('WhisperChatPage.ets')!;
+    assert.equal(chatSrc.includes('BiliAuthApi.resolveLoggedInMid()'), true);
+    assert.equal(chatSrc.includes('shouldAckWhisperSession('), true);
+    assert.equal(chatSrc.includes('mergeWhisperMessagesWithLocalSent('), true);
+    assert.equal(chatSrc.includes("titlePillId: 'whisper_chat_title_pill'"), true);
+    assert.equal(chatSrc.includes('this.openTalkerSpace();'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 451: UpSpace Avatar Big-Image Preview (#818)
+// ============================================================================
+describe('Suite 451: UpSpaceAvatarRules & UpSpacePage avatar big-image preview (#818)', () => {
+  it('normalizes avatar URLs and resolves infoFace with paramFace fallback', () => {
+    assert.equal(UP_SPACE_AVATAR_SIZE_VP, 56);
+    assert.equal(UP_SPACE_AVATAR_RADIUS_VP, 28);
+    assert.equal(UP_SPACE_AVATAR_LONG_PRESS_MS, 420);
+
+    assert.equal(normalizeUpSpaceAvatarUrl(''), '');
+    assert.equal(normalizeUpSpaceAvatarUrl('   '), '');
+    assert.equal(normalizeUpSpaceAvatarUrl(null), '');
+    assert.equal(normalizeUpSpaceAvatarUrl(undefined), '');
+    assert.equal(
+      normalizeUpSpaceAvatarUrl('http://i0.hdslb.com/bfs/face/abc.jpg@160w.webp'),
+      'https://i0.hdslb.com/bfs/face/abc.jpg@160w.webp'
+    );
+    assert.equal(
+      normalizeUpSpaceAvatarUrl('  //i1.hdslb.com/bfs/face/def.png  '),
+      'https://i1.hdslb.com/bfs/face/def.png'
+    );
+    assert.equal(
+      resolveUpSpaceAvatarUrl('https://i0.hdslb.com/bfs/face/info.jpg@160w.webp', 'https://i0.hdslb.com/bfs/face/param.jpg'),
+      'https://i0.hdslb.com/bfs/face/info.jpg@160w.webp'
+    );
+    assert.equal(
+      resolveUpSpaceAvatarUrl('  ', 'http://i0.hdslb.com/bfs/face/param.jpg@96w_96h_1c_1s.webp'),
+      'https://i0.hdslb.com/bfs/face/param.jpg@96w_96h_1c_1s.webp'
+    );
+    assert.equal(resolveUpSpaceAvatarUrl('', ''), '');
+
+    const resolved = resolveUpSpaceAvatarUrl('https://i0.hdslb.com/bfs/face/sample.jpg@160w.webp', '');
+    assert.equal(Format.origImgUrl(resolved), 'https://i0.hdslb.com/bfs/face/sample.jpg');
+    assert.equal(Format.bigImgUrl(resolved, 'orig'), 'https://i0.hdslb.com/bfs/face/sample.jpg');
+    assert.equal(Format.bigImgUrl(resolved, 'hd'), 'https://i0.hdslb.com/bfs/face/sample.jpg@1920w.webp');
+  });
+
+  it('dispatches tap and long-press actions cleanly across live, non-live, empty, and API 26 long-press guard states', () => {
+    assert.equal(isUpSpaceLiveActive(1, 22637261), true);
+    assert.equal(isUpSpaceLiveActive(0, 22637261), false);
+    assert.equal(isUpSpaceLiveActive(1, 0), false);
+    assert.equal(isUpSpaceLiveActive(1, -1), false);
+    assert.equal(isUpSpaceLiveActive(1, undefined), false);
+    assert.equal(isUpSpaceLiveActive(null, 123), false);
+
+    assert.equal(resolveUpSpaceAvatarTapAction({
+      liveStatus: 0,
+      liveRoomId: 0,
+      infoFace: 'https://i0.hdslb.com/bfs/face/a.jpg@160w.webp',
+      paramFace: '',
+      longPressActive: false,
+      lastLongPressGuardAt: 0,
+      nowMs: 1000
+    }), 'open_big_image');
+
+    assert.equal(resolveUpSpaceAvatarTapAction({
+      liveStatus: 0,
+      liveRoomId: 0,
+      infoFace: '',
+      paramFace: '//i0.hdslb.com/bfs/face/p.jpg',
+      longPressActive: false,
+      lastLongPressGuardAt: 0,
+      nowMs: 1000
+    }), 'open_big_image');
+
+    assert.equal(resolveUpSpaceAvatarTapAction({
+      liveStatus: 0,
+      liveRoomId: 0,
+      infoFace: '',
+      paramFace: '   ',
+      longPressActive: false,
+      lastLongPressGuardAt: 0,
+      nowMs: 1000
+    }), 'none');
+
+    assert.equal(resolveUpSpaceAvatarTapAction({
+      liveStatus: 1,
+      liveRoomId: 9988,
+      infoFace: 'https://i0.hdslb.com/bfs/face/live.jpg@160w.webp',
+      paramFace: '',
+      longPressActive: false,
+      lastLongPressGuardAt: 0,
+      nowMs: 1000
+    }), 'open_live');
+    assert.equal(resolveUpSpaceAvatarLongPressAction('https://i0.hdslb.com/bfs/face/live.jpg@160w.webp', ''), 'open_big_image');
+    assert.equal(resolveUpSpaceAvatarLongPressAction('', ''), 'none');
+
+    const guard = createUpSpaceAvatarLongPressGuard();
+    markUpSpaceAvatarLongPressStart(guard, 1000);
+    assert.equal(shouldSuppressUpSpaceAvatarTap(guard.active, guard.lastGuardAt, 2600), true);
+    assert.equal(resolveUpSpaceAvatarTapAction({
+      liveStatus: 1,
+      liveRoomId: 9988,
+      infoFace: 'https://i0.hdslb.com/bfs/face/live.jpg@160w.webp',
+      paramFace: '',
+      longPressActive: guard.active,
+      lastLongPressGuardAt: guard.lastGuardAt,
+      nowMs: 2600
+    }), 'none');
+
+    markUpSpaceAvatarTouchFinish(guard, 2600);
+    assert.equal(guard.active, false);
+    assert.equal(guard.lastGuardAt, 2600);
+    assert.equal(shouldSuppressUpSpaceAvatarTap(guard.active, guard.lastGuardAt, 2600 + UP_SPACE_AVATAR_LONG_PRESS_TAP_COOLDOWN_MS - 1), true);
+    assert.equal(shouldSuppressUpSpaceAvatarTap(guard.active, guard.lastGuardAt, 2600 + UP_SPACE_AVATAR_LONG_PRESS_TAP_COOLDOWN_MS), false);
+
+    markUpSpaceAvatarLongPressStart(guard, 5000);
+    markUpSpaceAvatarLongPressCancel(guard, 5200);
+    assert.equal(guard.active, false);
+    assert.equal(shouldSuppressUpSpaceAvatarTap(guard.active, guard.lastGuardAt, 5300), true);
+    assert.equal(shouldSuppressUpSpaceAvatarTap(guard.active, guard.lastGuardAt, 5700), false);
+
+    assert.equal(resolveUpSpaceAvatarAccessibilityText(0, 0, true), '查看高清头像');
+    assert.equal(resolveUpSpaceAvatarAccessibilityText(0, 0, false), '用户头像');
+    assert.equal(resolveUpSpaceAvatarAccessibilityText(1, 100, true), '进入直播间，长按查看高清头像');
+    assert.equal(resolveUpSpaceAvatarAccessibilityText(1, 100, false), '进入直播间');
+  });
+
+  it('wires UpSpacePage header avatar to HeroTransition.openBigImage with QA anchor, unique hero id, and zero emoji', () => {
+    const upSpaceSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpaceAvatarRules.ets'), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(upSpaceSrc), false, 'UpSpacePage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(rulesSrc), false, 'UpSpaceAvatarRules.ets must contain zero literal Emoji');
+
+    assert.equal(upSpaceSrc.includes("HeroTransition.allocId('up_avatar')"), true, 'avatar Hero node id must be unique per UpSpacePage instance');
+    assert.equal(upSpaceSrc.includes(".id('up_space_avatar')"), true, 'UpSpacePage must expose stable QA anchor up_space_avatar');
+    assert.equal(upSpaceSrc.includes('.id(this.avatarHeroNodeId)'), true, 'Hero node id must be bound directly on the 56x56 avatar Image');
+    assert.equal(upSpaceSrc.includes('.draggable(false)'), true, 'avatar Image must disable system drag to avoid hijacking long press');
+    assert.equal(upSpaceSrc.includes('HeroTransition.recordImageNaturalSize(faceUrl, ev.width, ev.height)'), true, 'avatar onComplete must pre-record natural size');
+    assert.equal(upSpaceSrc.includes('HeroTransition.openBigImage('), true);
+    assert.equal(upSpaceSrc.includes('UP_SPACE_AVATAR_RADIUS_VP'), true);
+    assert.equal(upSpaceSrc.includes('markUpSpaceAvatarTouchFinish(this.avatarLongPressGuard, Date.now())'), true);
+    assert.equal(upSpaceSrc.includes('this.handleUpAvatarTap();'), true);
+    assert.equal(upSpaceSrc.includes('this.handleUpAvatarLongPress();'), true);
+  });
+});
+
+// ============================================================================
+// Suite 452: Comment @ Mention String-Map Fallback (#841)
+// ============================================================================
+describe('Suite 452: Comment @ Mention String-Map Fallback & Dedup (#841)', () => {
+  it('parses at_name_to_mid_str when numeric map/members are absent and deduplicates dual maps', () => {
+    const strOnlyRest = extractMentionLinksFromContent({
+      at_name_to_mid_str: { '影视飓风': '946974', '无效用户': '0' },
+      members: []
+    });
+    assert.equal(strOnlyRest.length, 1);
+    assert.deepEqual(strOnlyRest[0], {
+      key: '@影视飓风',
+      title: '影视飓风',
+      url: 'https://space.bilibili.com/946974',
+      kind: 'mention'
+    });
+
+    const dualMapRest = extractMentionLinksFromContent({
+      at_name_to_mid: { '影视飓风': 946974 },
+      at_name_to_mid_str: { '影视飓风': '946974', '老番茄': '546195' }
+    });
+    assert.equal(dualMapRest.length, 2);
+    assert.equal(dualMapRest[0].key, '@影视飓风');
+    assert.equal(dualMapRest[1].key, '@老番茄');
+  });
+});
+
+// ============================================================================
+// Suite 453: Cross-Issue Synthesis & Sibling Reconciliation (#811 / #818 / #841)
+// ============================================================================
+describe('Suite 453: Cross-Issue Synthesis & Sibling Reconciliation (#811 / #818 / #841)', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+  it('coexists whisper entry and avatar preview in UpSpacePage without breaking profile actions', () => {
+    const up = read('entry/src/main/ets/feature/up/UpSpacePage.ets');
+    assert.equal(up.includes('openWhisperChatWithGuard(this.stack,'), true);
+    assert.equal(up.includes(".id('up_space_whisper_btn')"), true);
+    assert.equal(up.includes(".id('up_space_avatar')"), true);
+    assert.equal(up.includes("HeroTransition.allocId('up_avatar')"), true);
+    assert.equal(up.includes('this.openUpAvatarBigImage('), true);
+    assert.equal(up.includes('this.handleUpAvatarTap();'), true);
+    assert.equal(up.includes("from './UpSpaceAvatarRules'"), true);
+  });
+
+  it('keeps whisper guards unified and @ mention extraction shared across features', () => {
+    const helper = read('entry/src/main/ets/common/WhisperEntryHelper.ets');
+    const nav = read('entry/src/main/ets/common/NavRouteHelper.ets');
+    const mention = read('entry/src/main/ets/common/CommentMentionHelper.ets');
+    assert.equal(helper.includes('evaluateWhisperEntry('), true);
+    assert.equal(helper.includes('pushFreshWhisperChatRoute(stack, decision.param);'), true);
+    assert.equal(nav.includes('launchMode: LaunchMode.NEW_INSTANCE'), true);
+    assert.equal(mention.includes('at_name_to_mid_str'), true);
+    assert.equal(read('entry/src/main/ets/feature/mine/WhisperChatPage.ets').includes('shouldAckWhisperSession('), true);
+    assert.equal(read('entry/src/main/ets/feature/mine/MessagesPage.ets').includes('openWhisperChatWithGuard(this.stack,'), true);
+    assert.equal(read('entry/src/main/ets/feature/search/SearchFeaturedUpCard.ets').includes('search_featured_up_whisper_btn'), true);
+    assert.equal(read('entry/src/main/ets/feature/search/SearchPage.ets').includes('search_up_whisper_btn_'), true);
+    assert.equal(read('entry/src/main/ets/feature/mine/RelationsPage.ets').includes('relations_manage_whisper_btn'), true);
+    const mineSrc = read('entry/src/main/ets/feature/mine/MineTabPage.ets');
+    assert.equal(mineSrc.includes("HeroTransition.allocId('mine_profile_avatar')"), true);
+    assert.equal(mineSrc.includes('normalizeUpSpaceAvatarUrl(this.profile.face)'), true);
+    assert.equal(mineSrc.includes('HeroTransition.openBigImage('), true);
+  });
+
+  it('keeps all #811/#818/#841 touched source files free of literal Emoji', () => {
+    const files = [
+      'entry/src/main/ets/common/NavRouteHelper.ets',
+      'entry/src/main/ets/common/WhisperEntryHelper.ets',
+      'entry/src/main/ets/common/WhisperEntryRules.ets',
+      'entry/src/main/ets/common/CommentMentionHelper.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/feature/mine/RelationsPage.ets',
+      'entry/src/main/ets/feature/mine/MineTabPage.ets',
+      'entry/src/main/ets/feature/mine/WhisperChatPage.ets',
+      'entry/src/main/ets/feature/search/SearchFeaturedUpCard.ets',
+      'entry/src/main/ets/feature/search/SearchPage.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets',
+      'entry/src/main/ets/feature/up/UpSpaceAvatarRules.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
     }
   });
 });

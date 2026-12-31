@@ -30,6 +30,8 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
+import { openWhisperChatWithGuard } from '../../common/WhisperEntryHelper';
+import { canShowWhisperEntry } from '../../common/WhisperEntryRules';
 import {
   ArticleDetailRouteParam,
   BangumiCardItem,
@@ -2198,6 +2200,18 @@ export struct SearchPage {
     this.stack.pushPathByName('up_space', p);
   }
 
+  private canWhisperUp(mid: number): boolean {
+    return canShowWhisperEntry(mid, BiliHttp.cookieMid());
+  }
+
+  private openWhisperToUp(mid: number, name: string, face: string): void {
+    openWhisperChatWithGuard(this.stack, {
+      mid: mid,
+      uname: name,
+      face: face
+    });
+  }
+
   private openArticle(art: SearchArticleItem): void {
     Haptics.tap();
     const ap: ArticleDetailRouteParam = buildSearchArticleDetailParam(art);
@@ -2682,6 +2696,7 @@ export struct SearchPage {
         isFollowed: this.isFeaturedUpFollowed(this.featuredUpDecision.up.mid),
         followBusy: this.followBusyMid === this.featuredUpDecision.up.mid,
         canFollow: this.canFollowFeaturedUp(this.featuredUpDecision.up),
+        canWhisper: this.canWhisperUp(this.featuredUpDecision.up.mid),
         onOpenUp: () => {
           const target: SearchUpItem | null = this.featuredUpDecision.up;
           if (target !== null) {
@@ -2693,6 +2708,12 @@ export struct SearchPage {
           const target: SearchUpItem | null = this.featuredUpDecision.up;
           if (target !== null) {
             this.toggleFeaturedUpFollow(target);
+          }
+        },
+        onOpenWhisper: () => {
+          const target: SearchUpItem | null = this.featuredUpDecision.up;
+          if (target !== null) {
+            this.openWhisperToUp(target.mid, target.uname, target.face);
           }
         },
         onOpenLive: () => {
@@ -3011,23 +3032,56 @@ export struct SearchPage {
                     .fontSize(Tokens.fsSub)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.fg)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
                   Text('粉丝 ' + Format.count(up.fans) + ' · 投稿 ' + up.videos)
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
                   if (up.sign !== '') {
                     Text(up.sign)
                       .fontSize(Tokens.fsCaption)
                       .fontColor(Tokens.dim)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
                   }
                 }
                 .layoutWeight(1)
+                .constraintSize({ minWidth: 0 })
                 .alignItems(HorizontalAlign.Start)
 
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(16)
-                  .fontColor([Tokens.dim2])
+                if (this.canWhisperUp(up.mid)) {
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.message'))
+                      .fontSize(12)
+                      .fontColor([Tokens.accent])
+                      .flexShrink(0)
+                    Text('私信')
+                      .fontSize(Tokens.fsCaption)
+                      .maxFontScale(1.15)
+                      .maxLines(1)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                  }
+                  .accessibilityText('发私信')
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.openWhisperToUp(up.mid, up.uname, up.face);
+                  })
+                } else {
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(16)
+                    .fontColor([Tokens.dim2])
+                }
               }
               .width('100%')
               .padding(this.searchListLayout().flatContinuous
@@ -4043,23 +4097,57 @@ export struct SearchPage {
                           .fontSize(Tokens.fsSub)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.pal.fg)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .width('100%')
                         Text('粉丝 ' + Format.count(up.fans) + ' · 投稿 ' + up.videos)
                           .fontSize(Tokens.fsCaption)
                           .fontColor(this.pal.dim2)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .width('100%')
                         if (up.sign !== '') {
                           Text(up.sign)
                             .fontSize(Tokens.fsCaption)
                             .fontColor(this.pal.dim)
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .width('100%')
                         }
                       }
                       .layoutWeight(1)
+                      .constraintSize({ minWidth: 0 })
                       .alignItems(HorizontalAlign.Start)
 
-                      SymbolGlyph($r('sys.symbol.chevron_right'))
-                        .fontSize(16)
-                        .fontColor([this.pal.dim2])
+                      if (this.canWhisperUp(up.mid)) {
+                        Row({ space: 4 }) {
+                          SymbolGlyph($r('sys.symbol.message'))
+                            .fontSize(12)
+                            .fontColor([this.pal.accent])
+                            .flexShrink(0)
+                          Text('私信')
+                            .fontSize(Tokens.fsCaption)
+                            .maxFontScale(1.15)
+                            .maxLines(1)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.pal.accent)
+                        }
+                        .id('search_up_whisper_btn_' + String(up.mid))
+                        .accessibilityText('发私信')
+                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.pal.accentSoft)
+                        .alignItems(VerticalAlign.Center)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          this.openWhisperToUp(up.mid, up.uname, up.face);
+                        })
+                      } else {
+                        SymbolGlyph($r('sys.symbol.chevron_right'))
+                          .fontSize(16)
+                          .fontColor([this.pal.dim2])
+                      }
                     }
                     .width('100%')
                     .padding(this.searchListLayout().flatContinuous
