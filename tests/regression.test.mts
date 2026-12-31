@@ -75,6 +75,14 @@ import {
   normalizeHomeCoverMarginVp,
   resolveHomeCoverMarginOverride
 } from '../entry/src/main/ets/feature/home/HomeCoverMarginPolicy.ets';
+import {
+  HERO_RANDOM_POOL_LIMIT,
+  HeroCarouselCandidate,
+  heroRandomCandidateWeight,
+  pickHeroInterestRandomIndices,
+  resolveHeroCarouselCount,
+  resolveHeroSelectedDividerIndex
+} from '../entry/src/main/ets/feature/home/HomeHeroCarouselPolicy.ets';
 import { resolveSubReplyGlassCardLayout } from '../entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -86654,6 +86662,243 @@ describe('Suite 464: Cross-Issue Synthesis & Shared Preferences Reconciliation (
     ];
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 470: Home immersive hero interest-random carousel (#867)
+// ============================================================================
+describe('Suite 470: Home immersive hero interest-random carousel (#867)', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+  function makeHeroCandidates(
+    count: number,
+    followedIndex: number = -1,
+    progressIndex: number = -1
+  ): HeroCarouselCandidate[] {
+    const out: HeroCarouselCandidate[] = [];
+    for (let i = 0; i < count; i++) {
+      out.push({
+        key: 'hero_k_' + String(i),
+        isFollowed: i === followedIndex,
+        progressSec: i === progressIndex ? 36 : 0
+      });
+    }
+    return out;
+  }
+
+  it('resolves hero carousel slot count consistently across item-count boundaries', () => {
+    assert.equal(resolveHeroCarouselCount(false, true, 20), 0);
+    assert.equal(resolveHeroCarouselCount(true, false, 20), 0);
+    assert.equal(resolveHeroCarouselCount(true, true, 3), 0);
+    assert.equal(resolveHeroCarouselCount(true, true, 4), 3);
+    assert.equal(resolveHeroCarouselCount(true, true, 6), 3);
+    assert.equal(resolveHeroCarouselCount(true, true, 7), 5);
+    assert.equal(resolveHeroCarouselCount(true, true, 30), 5);
+    assert.equal(resolveHeroCarouselCount(true, true, Number.NaN), 0);
+  });
+
+  it('weights interest signals while keeping rank-based falloff deterministic', () => {
+    const base: HeroCarouselCandidate = { key: 'hero_base', isFollowed: false, progressSec: 0 };
+    const followed: HeroCarouselCandidate = { key: 'hero_base', isFollowed: true, progressSec: 0 };
+    const progressed: HeroCarouselCandidate = { key: 'hero_base', isFollowed: true, progressSec: 88 };
+    const topWeight: number = heroRandomCandidateWeight(0, HERO_RANDOM_POOL_LIMIT, base);
+    const bottomWeight: number = heroRandomCandidateWeight(HERO_RANDOM_POOL_LIMIT - 1, HERO_RANDOM_POOL_LIMIT, base);
+    assert.ok(topWeight > bottomWeight, 'higher personalized recommendation rank must carry more weight');
+    assert.ok(
+      heroRandomCandidateWeight(4, HERO_RANDOM_POOL_LIMIT, followed) > heroRandomCandidateWeight(4, HERO_RANDOM_POOL_LIMIT, base),
+      'followed UP should raise interest weight'
+    );
+    assert.ok(
+      heroRandomCandidateWeight(4, HERO_RANDOM_POOL_LIMIT, progressed) > heroRandomCandidateWeight(4, HERO_RANDOM_POOL_LIMIT, followed),
+      'in-progress watch history should raise interest weight'
+    );
+    assert.ok(
+      heroRandomCandidateWeight(4, HERO_RANDOM_POOL_LIMIT, base, true) < heroRandomCandidateWeight(4, HERO_RANDOM_POOL_LIMIT, base),
+      'currently shown hero items must be down-weighted when reshuffling'
+    );
+    assert.equal(heroRandomCandidateWeight(-1, 16, base), 0);
+    assert.equal(heroRandomCandidateWeight(16, 16, base), 0);
+
+    const followedPool: HeroCarouselCandidate[] = makeHeroCandidates(16, 8, -1);
+    const plainPool: HeroCarouselCandidate[] = makeHeroCandidates(16, -1, -1);
+    let followedHits: number = 0;
+    let plainHits: number = 0;
+    for (let seed = 1; seed <= 240; seed++) {
+      if (pickHeroInterestRandomIndices(followedPool, 5, seed, []).indexOf(8) >= 0) {
+        followedHits += 1;
+      }
+      if (pickHeroInterestRandomIndices(plainPool, 5, seed, []).indexOf(8) >= 0) {
+        plainHits += 1;
+      }
+    }
+    assert.ok(followedHits > plainHits, 'followed UP should be sampled more often than the same rank without follow');
+  });
+
+  it('picks deterministic unique in-pool hero indices, avoids current items and caps pool size', () => {
+    const pool: HeroCarouselCandidate[] = makeHeroCandidates(20, 2, 5);
+    const first: number[] = pickHeroInterestRandomIndices(pool, 5, 20261231, []);
+    const again: number[] = pickHeroInterestRandomIndices(pool, 5, 20261231, []);
+    assert.deepEqual(again, first);
+    assert.equal(first.length, 5);
+    assert.equal(new Set<number>(first).size, 5);
+    for (let i = 0; i < first.length; i++) {
+      assert.ok(first[i] >= 0 && first[i] < HERO_RANDOM_POOL_LIMIT);
+    }
+
+    const avoidKeys: string[] = pool.slice(0, 5).map((c: HeroCarouselCandidate) => c.key);
+    for (let seed = 1; seed <= 20; seed++) {
+      const picked: number[] = pickHeroInterestRandomIndices(pool, 5, seed * 97, avoidKeys);
+      assert.equal(picked.length, 5);
+      assert.equal(new Set<number>(picked).size, 5);
+      for (let i = 0; i < picked.length; i++) {
+        assert.ok(picked[i] >= 5, 'current hero keys must be avoided when enough alternatives exist');
+      }
+    }
+
+    const smallPool: HeroCarouselCandidate[] = makeHeroCandidates(6, -1, -1);
+    const smallPicked: number[] = pickHeroInterestRandomIndices(
+      smallPool,
+      5,
+      7,
+      smallPool.slice(0, 3).map((c: HeroCarouselCandidate) => c.key)
+    );
+    assert.equal(smallPicked.length, 5);
+    assert.equal(new Set<number>(smallPicked).size, 5);
+    for (let i = 0; i < smallPicked.length; i++) {
+      assert.ok(smallPicked[i] >= 0 && smallPicked[i] < 6);
+    }
+
+    const hugePool: HeroCarouselCandidate[] = makeHeroCandidates(30, -1, -1);
+    const hugePicked: number[] = pickHeroInterestRandomIndices(hugePool, 8, 99, []);
+    assert.equal(hugePicked.length, 8);
+    for (let i = 0; i < hugePicked.length; i++) {
+      assert.ok(hugePicked[i] < HERO_RANDOM_POOL_LIMIT);
+    }
+    assert.deepEqual(pickHeroInterestRandomIndices([], 5, 1, []), []);
+    assert.deepEqual(pickHeroInterestRandomIndices(pool, 0, 1, []), []);
+  });
+
+  it('computes divider index after arbitrary hero selection and keeps edge cases hidden', () => {
+    assert.equal(resolveHeroSelectedDividerIndex(false, 6, 2, 5, 20), 0);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 0, 0, 5, 20), 0);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 6, 2, 5, 20), 4);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 5, 5, 5, 20), 0);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 3, 0, 3, 10), 3);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 4, 1, 5, 10), 3);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 9, 0, 3, 10), 0);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 8, 1, 5, 10), 0);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 6, -2, 5, 20), 6);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 6, 9, 5, 20), 0);
+    assert.equal(resolveHeroSelectedDividerIndex(true, Number.NaN, 0, 5, 20), 0);
+    assert.equal(resolveHeroSelectedDividerIndex(true, 6, 0, Number.NaN, 20), 6);
+  });
+
+  it('wires the new setting through prefs, settings UI, registry, telemetry and home canvas', () => {
+    const prefs = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    assert.equal(prefs.includes('immersiveCoverInterestRandom: boolean;'), true);
+    assert.equal(prefs.includes('immersiveCoverInterestRandom: false,'), true);
+    assert.equal(
+      prefs.includes("out.immersiveCoverInterestRandom = mergeBool('immersiveCoverInterestRandom', def.immersiveCoverInterestRandom);"),
+      true
+    );
+    assert.equal(
+      prefs.includes("AppStorage.setOrCreate('immersiveCoverInterestRandom', cfg.immersiveCoverInterestRandom);"),
+      true
+    );
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsDomains.ets').includes("'immersiveCoverInterestRandom'"), true);
+    assert.equal(read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets').includes("'immersiveCoverInterestRandom'"), true);
+
+    const settings = read('entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets');
+    assert.equal(settings.includes("title: '按兴趣随机轮播封面'"), true);
+    assert.equal(settings.includes(".id('settings_home_immersive_random_row')"), true);
+    assert.equal(settings.includes('c.immersiveCoverInterestRandom = false;'), true);
+    assert.equal(settings.includes('c.immersiveCoverInterestRandom = v;'), true);
+
+    const registry = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    assert.equal(registry.includes("id: 'sr_home_immersive_random'"), true);
+    assert.equal(registry.includes('随机轮播'), true);
+    assert.equal(registry.includes('按兴趣'), true);
+
+    const canvas = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    assert.equal(canvas.includes("@StorageLink('immersiveCoverInterestRandom')"), true);
+    assert.equal(canvas.includes('pickHeroInterestRandomIndices('), true);
+    assert.equal(canvas.includes('resolveHeroSelectedDividerIndex('), true);
+    assert.equal(canvas.includes('ensureHeroSelection('), true);
+    assert.equal(canvas.includes("@StorageLink('appForegroundResumeTick')"), true);
+    assert.equal(canvas.includes('onAppForegroundResumeForHero'), true);
+
+    const policyRel = 'entry/src/main/ets/feature/home/HomeHeroCarouselPolicy.ets';
+    const policySrc = read(policyRel);
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false, policyRel + ' must contain zero literal Emoji');
+    assert.equal(/C:\\Users\\|D:\\project\\/.test(policySrc), false, policyRel + ' must not embed local paths');
+  });
+
+  it('keeps #867 preferences, backup, search, simple mode and source hygiene consistent', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.immersiveCoverInterestRandom, false, 'default must stay off to preserve fixed-order hero');
+    assert.equal(classifyPrefsFieldDomain('immersiveCoverInterestRandom'), 'appearance');
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('immersiveCoverInterestRandom'), true);
+    const changed = computeChangedPrefsDomains(def, { ...def, immersiveCoverInterestRandom: true });
+    assert.equal(changed.any, true);
+    assert.equal(changed.appearance, true);
+    assert.equal(changed.general, false);
+
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    assert.equal(backupSrc.includes("'immersiveCoverInterestRandom'"), true, 'fallback known keys should include #867 flag');
+    assert.equal(PrefsStore.knownSettingKeys().includes('immersiveCoverInterestRandom'), true);
+    assert.equal(
+      inspectCloudBackupJson(
+        JSON.stringify({ schemaVersion: 1, kind: 'settings', settings: { immersiveCoverInterestRandom: true } }),
+        PrefsStore.knownSettingKeys()
+      ).unknownSettingCount,
+      0
+    );
+
+    const settings = read('entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets');
+    const masterIdx = settings.indexOf('c.immersiveCoverOn = v;');
+    assert.ok(masterIdx > 0);
+    const masterBlock = settings.slice(masterIdx, masterIdx + 260);
+    assert.equal(masterBlock.includes('c.immersiveCoverInterestRandom = false;'), true, 'turning off hero recommendation must clear random flag');
+    assert.equal(settings.includes('需先开启上方「首页沉浸封面推荐」'), true);
+    assert.equal(settings.includes('disabled: !this.cfg.immersiveCoverOn'), true);
+    assert.equal(settings.includes('isOn: this.cfg.immersiveCoverOn && this.cfg.immersiveCoverInterestRandom'), true);
+
+    const registryItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_home_immersive_random');
+    assert.ok(registryItem !== undefined, 'sr_home_immersive_random must exist');
+    assert.equal(registryItem!.route, 'settings_home_feed');
+    assert.equal(registryItem!.anchorId, 'rcmd');
+    assert.equal(registryItem!.simpleId, 'home_feed');
+    assert.ok(matchSettingsSearchRank(registryItem!, '随机轮播', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(registryItem!, '按兴趣', false, false) > 0);
+    const feedItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_home_feed');
+    assert.ok(feedItem !== undefined);
+    assert.ok(matchSettingsSearchRank(feedItem!, '随机轮播', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(feedItem!, '兴趣轮播', false, false) > 0);
+
+    const canvas = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    assert.equal(canvas.includes('onImmersiveCoverInterestRandomChange('), true);
+    assert.equal(canvas.includes('selectedHeroItems('), true);
+    assert.equal(canvas.includes('resolveHeroCarouselCount('), true);
+    assert.equal(canvas.includes('HERO_RANDOM_POOL_LIMIT'), true);
+
+    const changedFiles = [
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/home/HomeHeroCarouselPolicy.ets',
+      'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of changedFiles) {
       const src = read(rel);
       assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
       assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');

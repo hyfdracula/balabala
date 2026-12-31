@@ -57,6 +57,7 @@ const APPEARANCE_FIELDS: Set<string> = new Set<string>([
   'searchResultImmersive',
   'immersiveCoverOn',
   'immersiveCoverAutoPlay',
+  'immersiveCoverInterestRandom',
   'showVipBadge',
   'appIcon',
   'launchSplashIconMode',

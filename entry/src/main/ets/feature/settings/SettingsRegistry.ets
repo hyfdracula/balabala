@@ -1437,11 +1437,23 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_home_feed',
     title: '首页与推荐（顶部频道标签 / 推荐源 / 首页封面比例 / 封面左右边距 / 推荐理由 / 封面播放量 / 封面发布时间 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
     subtitle: '首页与动态 → 首页与推荐',
-    keywords: '首页 推荐 顶部频道标签 顶部标签 热门 番剧 排行 直播 推荐源 Web App 混合推荐 推荐理由 角标 封面 封面比例 首页封面比例 封面边距 封面间距 左右边距 留白 16:9 16:10 4:3 不裁切 拉长封面 封面高度 播放量 观看 封面播放量 发布时间 视频封面 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
+    keywords: '首页 推荐 顶部频道标签 顶部标签 热门 番剧 排行 直播 推荐源 Web App 混合推荐 推荐理由 角标 封面 封面比例 首页封面比例 封面边距 封面间距 左右边距 留白 16:9 16:10 4:3 不裁切 拉长封面 封面高度 播放量 观看 封面播放量 发布时间 视频封面 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播 随机轮播 按兴趣 兴趣轮播',
     group: '首页与动态',
     route: 'settings_home_feed',
     anchorId: 'rcmd',
     basic: false,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_home_immersive_random',
+    title: '首页沉浸封面按兴趣随机轮播（避免长期固定重复同几条）',
+    simpleTitle: '沉浸封面按兴趣随机轮播',
+    subtitle: '首页与动态 → 首页与推荐 → 沉浸封面',
+    keywords: '沉浸封面 首页沉浸封面 轮播 自动轮播 随机 随机轮播 按兴趣 兴趣 兴趣轮播 个性推荐 推荐池 固定 重复 不变 换一换 长期 同几条 封面轮播',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'rcmd',
+    basic: true,
     simpleId: 'home_feed'
   },
   {

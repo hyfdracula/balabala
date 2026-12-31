@@ -161,6 +161,13 @@ import {
   resolveHomeCoverMarginOverride
 } from './HomeCoverMarginPolicy';
 import {
+  HeroCarouselCandidate,
+  HERO_RANDOM_POOL_LIMIT,
+  pickHeroInterestRandomIndices,
+  resolveHeroCarouselCount,
+  resolveHeroSelectedDividerIndex
+} from './HomeHeroCarouselPolicy';
+import {
   applyVideoNotInterested,
   CardRect,
   filterListAfterNotInterested,
@@ -317,6 +324,9 @@ export struct HomeFeedCanvas {
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('immersiveCoverOn') @Watch('onImmersiveCoverChange') immersiveCoverOn: boolean = false;
   @StorageLink('immersiveCoverAutoPlay') immersiveCoverAutoPlay: boolean = false;
+  @StorageLink('immersiveCoverInterestRandom') @Watch('onImmersiveCoverInterestRandomChange')
+  immersiveCoverInterestRandom: boolean = false;
+  @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResumeForHero') appForegroundResumeTick: number = 0;
   @StorageLink(StorageKeys.HOME_BG_MODE) homeBgMode: string = 'off';
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
@@ -353,6 +363,7 @@ export struct HomeFeedCanvas {
   @State private emptyNotice: string = '';
   @State private failedHeroCoverUrls: string[] = [];
   @State private choreoHeroRevealed: boolean = true;
+  @State private heroSelectedKeys: string[] = [];
   @State private windowStart: number = 0;
   @State private windowEnd: number = 12;
 
@@ -415,11 +426,19 @@ export struct HomeFeedCanvas {
   private cachedVisItemsRef: VideoCardItem[] | null = null;
   private cachedVisItemsLen: number = -1;
   private cachedVisHeroCount: number = -1;
+  private cachedVisSelRev: number = -1;
   private cachedVisStart: number = -1;
   private cachedVisEnd: number = -1;
   private cachedVisFirstId: string = '';
   private cachedVisLastId: string = '';
   private cachedVisSlice: VideoCardItem[] = [];
+  private cachedGridItemsRef: VideoCardItem[] | null = null;
+  private cachedGridItemsRev: number = -1;
+  private cachedGridItemsHeroN: number = -1;
+  private cachedGridItems: VideoCardItem[] = [];
+  private cachedGridIndexMap: Map<string, number> = new Map<string, number>();
+  private heroPickRev: number = 0;
+  private heroPickNonce: number = 0;
   private refreshDividerCount: number = 0;
   private pendingScrollFollowItems: VideoCardItem[] = [];
   private pendingScrollPubdateItems: VideoCardItem[] = [];
@@ -488,6 +507,7 @@ export struct HomeFeedCanvas {
 
   private onActiveChange(): void {
     if (this.isActive) {
+      const hadFeedItems: boolean = this.items.length >= 4;
       this.topBarTracker.reset(this.lastScrollY);
       const isSc: boolean = this.lastScrollY > 12;
       this.lastReportedScrolled = isSc;
@@ -508,6 +528,15 @@ export struct HomeFeedCanvas {
         this.pruneExternallyDislikedItems();
       }
       this.ensureLoaded(false);
+      if (hadFeedItems && this.tabId === 'rcmd' && this.immersiveCoverOn &&
+        this.immersiveCoverInterestRandom && this.lastScrollY <= 24) {
+        const beforeSig: string = this.heroKeysSignature();
+        this.ensureHeroSelection(true, true);
+        if (beforeSig !== this.heroKeysSignature()) {
+          this.syncDividerAfterIdx();
+          this.syncViewportWindow(this.lastScrollY, true);
+        }
+      }
     } else {
       if (this.lastScrollActiveFlag) {
         this.lastScrollActiveFlag = false;
@@ -1206,8 +1235,7 @@ export struct HomeFeedCanvas {
   }
 
   private gridCountFast(): number {
-    const n: number = this.heroCount();
-    return this.items.length > n ? (this.items.length - n) : 0;
+    return this.gridItems().length;
   }
 
   private computeWindowBounds(scrollY: number, layout: string, gridLen: number): number[] {
@@ -1450,9 +1478,40 @@ export struct HomeFeedCanvas {
   }
 
   private syncDividerAfterIdx(): void {
-    const next: number = this.tabId === 'rcmd'
-      ? resolveEffectiveDividerIndex(this.homeRefreshDivider, this.refreshDividerCount, this.heroCount(), this.items.length)
-      : 0;
+    let next: number = 0;
+    if (this.tabId === 'rcmd') {
+      if (this.immersiveCoverOn && this.immersiveCoverInterestRandom) {
+        const heroN: number = this.heroCount();
+        let heroTop: number = 0;
+        if (heroN > 0 && this.refreshDividerCount > 0) {
+          const heroKeys: Set<string> = new Set<string>();
+          const heroes: VideoCardItem[] = this.selectedHeroItems();
+          for (let i = 0; i < heroes.length; i++) {
+            heroKeys.add(this.heroItemKey(heroes[i]));
+          }
+          const limit: number = Math.min(this.refreshDividerCount, this.items.length);
+          for (let i = 0; i < limit; i++) {
+            if (heroKeys.has(this.heroItemKey(this.items[i]))) {
+              heroTop += 1;
+            }
+          }
+        }
+        next = resolveHeroSelectedDividerIndex(
+          this.homeRefreshDivider,
+          this.refreshDividerCount,
+          heroTop,
+          heroN,
+          this.items.length
+        );
+      } else {
+        next = resolveEffectiveDividerIndex(
+          this.homeRefreshDivider,
+          this.refreshDividerCount,
+          this.heroCount(),
+          this.items.length
+        );
+      }
+    }
     if (this.dividerAfterIdx !== next) {
       this.dividerAfterIdx = next;
     }
@@ -1620,14 +1679,20 @@ export struct HomeFeedCanvas {
     this.pendingScrollFollowItems = [];
     this.pendingScrollPubdateItems = [];
     this.pendingScrollSnapshotCtx = '';
+    const prevFirstKey: string = this.items.length > 0 ? this.heroItemKey(this.items[0]) : '';
+    const nextFirstKey: string = stabilized.length > 0 ? this.heroItemKey(stabilized[0]) : '';
+    const feedHeadChanged: boolean = prevFirstKey !== '' && nextFirstKey !== '' && prevFirstKey !== nextFirstKey;
     this.items = stabilized;
+    this.ensureHeroSelection(feedHeadChanged, true);
     this.syncDividerAfterIdx();
     if (this.tabId === 'rcmd' && progressiveInitial && LaunchCoverChoreoCoordinator.isAwaitingColdStartFeed()) {
       LaunchCoverChoreoCoordinator.bindColdStartFeed(stabilized, this.immersiveCoverOn, this.dividerAfterIdx);
       this.unbindChoreoHeroListener();
+      const heroFirst: VideoCardItem | undefined = this.heroItems().length > 0 ? this.heroItems()[0] : undefined;
+      const choreoHeroId: string = heroFirst !== undefined ? heroFirst.id : stabilized[0].id;
       if (this.heroCount() > 0 && stabilized.length > 0 &&
-        LaunchCoverChoreoCoordinator.registerCoverVisListener(stabilized[0].id, this.onChoreoHeroVisChange)) {
-        this.boundChoreoHeroId = stabilized[0].id;
+        LaunchCoverChoreoCoordinator.registerCoverVisListener(choreoHeroId, this.onChoreoHeroVisChange)) {
+        this.boundChoreoHeroId = choreoHeroId;
         this.choreoHeroRevealed = false;
       } else {
         this.choreoHeroRevealed = true;
@@ -1692,6 +1757,7 @@ export struct HomeFeedCanvas {
       this.appendOrderMap.clear();
     }
     this.items = merged;
+    this.ensureHeroSelection(false, true);
     this.syncDividerAfterIdx();
     this.syncViewportWindow(this.lastScrollY, false);
     if (this.tabId === 'rcmd') {
@@ -1710,46 +1776,225 @@ export struct HomeFeedCanvas {
 
   private onImmersiveCoverChange(): void {
     if (this.tabId === 'rcmd') {
+      this.ensureHeroSelection(true, false);
       this.syncDividerAfterIdx();
       this.indexMapRev += 1;
       this.syncViewportWindow(this.lastScrollY, true);
     }
   }
 
-  private heroCount(): number {
-    if (this.tabId !== 'rcmd' || !this.immersiveCoverOn || this.items.length < 4) {
-      return 0;
+  private onImmersiveCoverInterestRandomChange(): void {
+    if (this.tabId === 'rcmd') {
+      this.ensureHeroSelection(true, false);
+      this.syncDividerAfterIdx();
+      this.indexMapRev += 1;
+      this.syncViewportWindow(this.lastScrollY, true);
     }
-    return this.items.length >= 7 ? 5 : 3;
+  }
+
+  private onAppForegroundResumeForHero(): void {
+    if (this.tabId !== 'rcmd' || !this.isActive || !this.immersiveCoverOn ||
+      !this.immersiveCoverInterestRandom || this.lastScrollY > 24 || this.items.length < 4) {
+      return;
+    }
+    const before: string = this.heroKeysSignature();
+    this.ensureHeroSelection(true, true);
+    if (before !== this.heroKeysSignature()) {
+      this.syncDividerAfterIdx();
+      if (!this.morphActive) {
+        this.syncViewportWindow(this.lastScrollY, true);
+      }
+    }
+  }
+
+  private heroItemKey(item: VideoCardItem): string {
+    const key: string = BiliFeedApi.canonicalVideoKey(item);
+    return key !== '' ? key : item.id;
+  }
+
+  private heroKeysSignature(): string {
+    return this.heroSelectedKeys.join('|');
+  }
+
+  private heroSelectionStillPresent(keys: string[]): boolean {
+    if (keys.length === 0) {
+      return false;
+    }
+    const present: Set<string> = new Set<string>();
+    for (let i = 0; i < this.items.length; i++) {
+      present.add(this.heroItemKey(this.items[i]));
+    }
+    for (let i = 0; i < keys.length; i++) {
+      if (!present.has(keys[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private invalidateHeroDerivedCache(): void {
+    this.cachedGridItemsRef = null;
+    this.cachedGridItemsRev = -1;
+    this.cachedGridItemsHeroN = -1;
+    this.cachedVisItemsRef = null;
+    this.cachedVisSelRev = -1;
+  }
+
+  private ensureHeroSelection(forceReshuffle: boolean, avoidCurrent: boolean = false): void {
+    const n: number = this.heroCount();
+    if (n <= 0 || !this.immersiveCoverInterestRandom) {
+      if (this.heroSelectedKeys.length > 0) {
+        this.heroSelectedKeys = [];
+        this.heroPickRev += 1;
+        this.invalidateHeroDerivedCache();
+        this.indexMapRev += 1;
+      }
+      return;
+    }
+    if (!forceReshuffle && this.heroSelectedKeys.length === n &&
+      this.heroSelectionStillPresent(this.heroSelectedKeys)) {
+      return;
+    }
+    const candidates: HeroCarouselCandidate[] = [];
+    const poolSize: number = Math.min(this.items.length, HERO_RANDOM_POOL_LIMIT);
+    for (let i = 0; i < poolSize; i++) {
+      const it: VideoCardItem = this.items[i];
+      candidates.push({
+        key: this.heroItemKey(it),
+        isFollowed: it.isFollowed === true,
+        progressSec: Number.isFinite(it.progressSec) ? it.progressSec : 0
+      });
+    }
+    if (candidates.length === 0) {
+      return;
+    }
+    this.heroPickNonce += 1;
+    const seedBase: number = Math.floor(Date.now() % 2147483647);
+    const seed: number = (seedBase + this.heroPickNonce * 7919) % 2147483647;
+    const indices: number[] = pickHeroInterestRandomIndices(
+      candidates,
+      n,
+      seed,
+      avoidCurrent ? this.heroSelectedKeys.slice() : []
+    );
+    const nextKeys: string[] = [];
+    for (let i = 0; i < indices.length; i++) {
+      const idx: number = indices[i];
+      if (idx >= 0 && idx < candidates.length) {
+        nextKeys.push(candidates[idx].key);
+      }
+    }
+    let changed: boolean = nextKeys.length !== this.heroSelectedKeys.length;
+    if (!changed) {
+      for (let i = 0; i < nextKeys.length; i++) {
+        if (nextKeys[i] !== this.heroSelectedKeys[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) {
+      return;
+    }
+    this.heroSelectedKeys = nextKeys;
+    this.heroPickRev += 1;
+    this.invalidateHeroDerivedCache();
+    this.indexMapRev += 1;
+  }
+
+  private heroCount(): number {
+    return resolveHeroCarouselCount(this.tabId === 'rcmd', this.immersiveCoverOn, this.items.length);
+  }
+
+  private selectedHeroItems(): VideoCardItem[] {
+    const n: number = this.heroCount();
+    if (n <= 0) {
+      return [];
+    }
+    if (!this.immersiveCoverInterestRandom) {
+      return this.items.slice(0, n);
+    }
+    if (this.heroSelectedKeys.length === n) {
+      const byKey: Map<string, VideoCardItem> = new Map<string, VideoCardItem>();
+      for (let i = 0; i < this.items.length; i++) {
+        const k: string = this.heroItemKey(this.items[i]);
+        if (!byKey.has(k)) {
+          byKey.set(k, this.items[i]);
+        }
+      }
+      const picked: VideoCardItem[] = [];
+      for (let i = 0; i < this.heroSelectedKeys.length; i++) {
+        const hit: VideoCardItem | undefined = byKey.get(this.heroSelectedKeys[i]);
+        if (hit !== undefined) {
+          picked.push(hit);
+        }
+      }
+      if (picked.length === n) {
+        return picked;
+      }
+    }
+    return this.items.slice(0, n);
   }
 
   private heroItems(): VideoCardItem[] {
-    const n: number = this.heroCount();
-    return n > 0 ? this.items.slice(0, n) : [];
+    return this.selectedHeroItems();
   }
 
   private gridItems(): VideoCardItem[] {
-    const n: number = this.heroCount();
-    return n > 0 ? this.items.slice(n) : this.items;
+    const heroN: number = this.heroCount();
+    if (this.cachedGridItemsRef === this.items &&
+      this.cachedGridItemsRev === this.heroPickRev &&
+      this.cachedGridItemsHeroN === heroN) {
+      return this.cachedGridItems;
+    }
+    let next: VideoCardItem[] = [];
+    if (!this.immersiveCoverInterestRandom) {
+      next = heroN > 0 ? this.items.slice(heroN) : this.items.slice();
+    } else {
+      const heroKeys: Set<string> = new Set<string>();
+      const heroes: VideoCardItem[] = this.selectedHeroItems();
+      for (let i = 0; i < heroes.length; i++) {
+        heroKeys.add(this.heroItemKey(heroes[i]));
+      }
+      if (heroKeys.size === 0) {
+        next = this.items.slice();
+      } else {
+        for (let i = 0; i < this.items.length; i++) {
+          const it: VideoCardItem = this.items[i];
+          if (!heroKeys.has(this.heroItemKey(it))) {
+            next.push(it);
+          }
+        }
+      }
+    }
+    const indexMap: Map<string, number> = new Map<string, number>();
+    for (let i = 0; i < next.length; i++) {
+      indexMap.set(next[i].id, i);
+    }
+    this.cachedGridItemsRef = this.items;
+    this.cachedGridItemsRev = this.heroPickRev;
+    this.cachedGridItemsHeroN = heroN;
+    this.cachedGridItems = next;
+    this.cachedGridIndexMap = indexMap;
+    return next;
   }
 
   private visibleGridItems(): VideoCardItem[] {
+    const grid: VideoCardItem[] = this.gridItems();
     const heroN: number = this.heroCount();
-    const totalLen: number = this.items.length;
-    const len: number = totalLen > heroN ? (totalLen - heroN) : 0;
-    if (len === 0) {
+    const totalLen: number = grid.length;
+    if (totalLen === 0) {
       return [];
     }
-    const s: number = this.windowStart < 0 ? 0 : (this.windowStart >= len ? Math.max(0, len - 1) : this.windowStart);
-    const e: number = this.windowEnd <= s ? Math.min(len, s + 24) : Math.min(len, this.windowEnd);
-    const absStart: number = heroN + s;
-    const absEnd: number = heroN + e;
-    const firstId: string = absStart < totalLen ? this.items[absStart].id : '';
-    const lastId: string = absEnd > absStart && (absEnd - 1) < totalLen ? this.items[absEnd - 1].id : '';
+    const s: number = this.windowStart < 0 ? 0 : (this.windowStart >= totalLen ? Math.max(0, totalLen - 1) : this.windowStart);
+    const e: number = this.windowEnd <= s ? Math.min(totalLen, s + 24) : Math.min(totalLen, this.windowEnd);
+    const firstId: string = s < totalLen ? grid[s].id : '';
+    const lastId: string = e > s && (e - 1) < totalLen ? grid[e - 1].id : '';
     if (
       this.cachedVisItemsRef === this.items &&
       this.cachedVisItemsLen === totalLen &&
       this.cachedVisHeroCount === heroN &&
+      this.cachedVisSelRev === this.heroPickRev &&
       this.cachedVisStart === s &&
       this.cachedVisEnd === e &&
       this.cachedVisFirstId === firstId &&
@@ -1757,12 +2002,11 @@ export struct HomeFeedCanvas {
     ) {
       return this.cachedVisSlice;
     }
-    const nextSlice: VideoCardItem[] = (absStart === 0 && absEnd >= totalLen)
-      ? this.items
-      : this.items.slice(absStart, absEnd);
+    const nextSlice: VideoCardItem[] = grid.slice(s, e);
     this.cachedVisItemsRef = this.items;
     this.cachedVisItemsLen = totalLen;
     this.cachedVisHeroCount = heroN;
+    this.cachedVisSelRev = this.heroPickRev;
     this.cachedVisStart = s;
     this.cachedVisEnd = e;
     this.cachedVisFirstId = firstId;
@@ -1772,12 +2016,12 @@ export struct HomeFeedCanvas {
   }
 
   private lookupCardIndex(id: string): number {
-    const idx: number | undefined = this.indexMap.get(id);
+    this.gridItems();
+    const idx: number | undefined = this.cachedGridIndexMap.get(id);
     if (idx === undefined) {
       return 0;
     }
-    const off: number = this.heroCount();
-    return idx >= off ? (idx - off) : 0;
+    return idx;
   }
 
   private markAppendedCards(added: VideoCardItem[]): void {

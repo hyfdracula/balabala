@@ -828,6 +828,7 @@ export struct SettingsHomeFeedPage {
                       c.immersiveCoverOn = v;
                       if (!v) {
                         c.immersiveCoverAutoPlay = false;
+                        c.immersiveCoverInterestRandom = false;
                       }
                     });
                   }
@@ -847,6 +848,22 @@ export struct SettingsHomeFeedPage {
                     this.save((c: AppSettings) => { c.immersiveCoverAutoPlay = v; });
                   }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.shuffle'),
+                  title: '按兴趣随机轮播封面',
+                  subtitle: this.cfg.immersiveCoverOn
+                    ? '每次启动、进入或刷新时从个性推荐池按兴趣权重随机挑选轮播内容，避免长期固定重复同几条'
+                    : '需先开启上方「首页沉浸封面推荐」',
+                  isOn: this.cfg.immersiveCoverOn && this.cfg.immersiveCoverInterestRandom,
+                  disabled: !this.cfg.immersiveCoverOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.immersiveCoverInterestRandom = v; });
+                  }
+                })
+                  .id('settings_home_immersive_random_row')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.play_circle_fill'),

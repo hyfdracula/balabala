@@ -1065,6 +1065,7 @@ export interface AppSettings extends DockCustomSnapshot {
   enterAutoRefresh: boolean;
   immersiveCoverOn: boolean;
   immersiveCoverAutoPlay: boolean;
+  immersiveCoverInterestRandom: boolean; // 首页沉浸封面按兴趣权重随机轮播（默认关闭保持推荐顺序前几条）
   storyEntryOn: boolean;
   swapSearchStoryBtn: boolean;
   listenEntryOn: boolean; // 底栏独立「听」音频入口（融合 BiliMusic 纯音频体验）
@@ -1545,6 +1546,7 @@ export function defaultAppSettings(): AppSettings {
     enterAutoRefresh: false,
     immersiveCoverOn: false,
     immersiveCoverAutoPlay: false,
+    immersiveCoverInterestRandom: false,
     storyEntryOn: false,
     swapSearchStoryBtn: false,
     listenEntryOn: false,
@@ -2865,6 +2867,7 @@ export class PrefsStore {
         out.enterAutoRefresh = mergeBool('enterAutoRefresh', def.enterAutoRefresh);
         out.immersiveCoverOn = mergeBool('immersiveCoverOn', def.immersiveCoverOn);
         out.immersiveCoverAutoPlay = mergeBool('immersiveCoverAutoPlay', def.immersiveCoverAutoPlay);
+        out.immersiveCoverInterestRandom = mergeBool('immersiveCoverInterestRandom', def.immersiveCoverInterestRandom);
         out.storyEntryOn = mergeBool('storyEntryOn', def.storyEntryOn);
         out.swapSearchStoryBtn = mergeBool('swapSearchStoryBtn', def.swapSearchStoryBtn);
         out.listenEntryOn = mergeBool('listenEntryOn', def.listenEntryOn);
@@ -4144,6 +4147,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('audioQualityPref', cfg.audioQualityPref);
     AppStorage.setOrCreate('immersiveCoverOn', cfg.immersiveCoverOn);
     AppStorage.setOrCreate('immersiveCoverAutoPlay', cfg.immersiveCoverAutoPlay);
+    AppStorage.setOrCreate('immersiveCoverInterestRandom', cfg.immersiveCoverInterestRandom);
     AppStorage.setOrCreate(StorageKeys.HOME_BG_MODE, normalizeHomeBgMode(cfg.homeBgMode));
     AppStorage.setOrCreate(StorageKeys.HOME_BG_LOCAL_PATH, normalizeHomeBgRelativePath(cfg.homeBgLocalPath));
     AppStorage.setOrCreate(StorageKeys.HOME_BG_RANDOM_PATH, normalizeHomeBgRelativePath(cfg.homeBgRandomPath));

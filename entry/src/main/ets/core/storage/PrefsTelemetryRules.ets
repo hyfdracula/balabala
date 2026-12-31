@@ -257,6 +257,7 @@ export const PREFS_TELEMETRY_PRIMITIVE_KEYS: string[] = [
   'enterAutoRefresh',
   'immersiveCoverOn',
   'immersiveCoverAutoPlay',
+  'immersiveCoverInterestRandom',
   'storyEntryOn',
   'swapSearchStoryBtn',
   'listenEntryOn',
