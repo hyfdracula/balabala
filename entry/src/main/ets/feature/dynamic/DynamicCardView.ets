@@ -2265,6 +2265,7 @@ export struct DynamicFeedCard {
               HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', Tokens.rSm);
             })
         } else if (isLarge) {
+          // 未知原始宽高比的大图禁止声明固定 sourceSize，避免解码阶段被拉伸变形；交给 autoResize 等比降采样
           Stack({ alignContent: Alignment.BottomEnd }) {
             Image(item.images[0])
               .id(this.heroPrefix + '_i0')
@@ -2273,7 +2274,6 @@ export struct DynamicFeedCard {
               .borderRadius(this.mediaCornerRadius(false))
               .objectFit(ImageFit.Cover)
               .autoResize(true)
-              .sourceSize(resolveDynamicMediaSourceSize('single_large'))
               .backgroundColor(Tokens.surface2)
               .gesture(
                 LongPressGesture({ repeat: false, duration: 400 })
@@ -2315,7 +2315,6 @@ export struct DynamicFeedCard {
             .borderRadius(this.mediaCornerRadius(false))
             .objectFit(ImageFit.Cover)
             .autoResize(true)
-            .sourceSize(resolveDynamicMediaSourceSize('single_card'))
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
               if (this.isSwipeClickBlocked()) {
@@ -2904,6 +2903,7 @@ export struct DynamicFeedCard {
                   }
                 })
             } else if (isLarge) {
+              // 未知原始宽高比的大图禁止声明固定 sourceSize，避免解码阶段被拉伸变形；交给 autoResize 等比降采样
               Stack({ alignContent: Alignment.BottomEnd }) {
                 Image(this.origImagesOf(item)[0])
                   .id(this.heroPrefix + '_oi0')
@@ -2912,7 +2912,6 @@ export struct DynamicFeedCard {
                   .borderRadius(Tokens.rSm)
                   .objectFit(ImageFit.Cover)
                   .autoResize(true)
-                  .sourceSize(resolveDynamicMediaSourceSize('single_large'))
                   .backgroundColor(Tokens.surface3)
                   .gesture(
                     LongPressGesture({ repeat: false, duration: 400 })
@@ -2960,7 +2959,6 @@ export struct DynamicFeedCard {
                 .borderRadius(Tokens.rSm)
                 .objectFit(ImageFit.Cover)
                 .autoResize(true)
-                .sourceSize(resolveDynamicMediaSourceSize('single_card'))
                 .backgroundColor(Tokens.surface3)
                 .onClick(() => {
                   if (this.isSwipeClickBlocked()) {

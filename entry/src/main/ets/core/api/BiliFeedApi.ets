@@ -2835,7 +2835,9 @@ export class BiliFeedApi {
    * 拉取 B 站官方新版主分区视频流（`/x/web-interface/region/feed/rcmd`，`from_region` 为 1001..1031）：
    * - 必须先确保 `buvid3`/`buvid4` 就绪以规避游客 412 风控拦截；
    * - `request_cnt` 严格限制在 1..20（实测超过 20 会触发 code 62013 参数报错）；
-   * - 兼容 `cover` / `author.{mid,name}` / `rec_reason` / `trackid` 字段，过滤非视频卡片，并接入统一内容过滤引擎。
+   * - 兼容 `cover` / `author.{mid,name}` / `rec_reason` / `trackid` 字段，过滤非视频卡片，并接入统一内容过滤引擎；
+   * - 分区频道是用户显式选择的频道，必须按 'zone' 作用域仅应用全局黑名单，严禁套用首页 'rcmd' 专属筛选
+   *   （屏蔽分区/仅看分区/仅看UP/关键词/质量阈值），否则一次「减少该分区推荐」会让整个分区频道永久空列表。
    */
   static async fetchRegionFeed(
     regionTid: number,
@@ -2959,11 +2961,12 @@ export class BiliFeedApi {
         trackId: trackVal !== '' ? trackVal : undefined
       });
     }
+    const filtered: VideoCardItem[] = HomeFilterEngine.filterVideosForScope(out, 'zone');
     return {
-      items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'),
+      items: filtered,
       error: '',
       rawCount: out.length,
-      noMore: out.length === 0
+      noMore: filtered.length === 0
     };
   }
 

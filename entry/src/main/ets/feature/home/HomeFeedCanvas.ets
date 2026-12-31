@@ -350,6 +350,7 @@ export struct HomeFeedCanvas {
   @State private loadMoreError: string = '';
   @State private rcmdDegradedHint: boolean = false;
   @State private errorMsg: string = '';
+  @State private emptyNotice: string = '';
   @State private failedHeroCoverUrls: string[] = [];
   @State private choreoHeroRevealed: boolean = true;
   @State private windowStart: number = 0;
@@ -1226,11 +1227,17 @@ export struct HomeFeedCanvas {
     const vpH: number = this.scrollViewportH > 160 ? this.scrollViewportH : 780;
     const gridTopOff: number = FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()) + this.heroOffsetVp();
     const relY: number = Math.max(0, scrollY - gridTopOff);
-    const overscan: HomeFeedOverscanSpec = (this.freeWindowMode || this.cachedProbeCols >= 4)
-      ? resolveHomeFeedOverscanVp(vpH, this.cachedProbeCols, this.freeWindowMode)
-      : resolveHomeWindowOverscanVp(vpH);
-    const overscanTop: number = overscan.topVp;
-    const overscanBottom: number = overscan.bottomVp;
+    let overscanTop: number = 0;
+    let overscanBottom: number = 0;
+    if (this.freeWindowMode || this.cachedProbeCols >= 4) {
+      const feedOverscan: HomeFeedOverscanSpec = resolveHomeFeedOverscanVp(vpH, this.cachedProbeCols, this.freeWindowMode);
+      overscanTop = feedOverscan.topVp;
+      overscanBottom = feedOverscan.bottomVp;
+    } else {
+      const windowOverscan = resolveHomeWindowOverscanVp(vpH);
+      overscanTop = windowOverscan.topVp;
+      overscanBottom = windowOverscan.bottomVp;
+    }
     return computeWindowBoundsWithDivider(
       relY,
       vpH,
@@ -2189,6 +2196,7 @@ export struct HomeFeedCanvas {
         this.refreshing = true;
       }
       this.errorMsg = '';
+      this.emptyNotice = '';
     } else {
       if (this.loadingMore || this.loading || !this.supportsLoadMore() || !this.channelHasMore) {
         return;
@@ -2227,6 +2235,7 @@ export struct HomeFeedCanvas {
           this.markRcmdDisplayed(pooledMore);
           this.pageNum += 1;
           this.errorMsg = '';
+          this.emptyNotice = '';
           this.loadMoreError = '';
           this.loadMoreAutoCooldownUntil = 0;
           HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items, false);
@@ -2541,6 +2550,7 @@ export struct HomeFeedCanvas {
           }
           this.pageNum += 1;
           this.errorMsg = '';
+          this.emptyNotice = '';
           this.loadMoreError = '';
           this.loadMoreAutoCooldownUntil = 0;
           LocalMpdServer.shared().preconnectCdn();
@@ -2594,6 +2604,7 @@ export struct HomeFeedCanvas {
             }
             this.pageNum += 1;
             this.errorMsg = '';
+            this.emptyNotice = '';
             this.loadMoreError = '';
             this.loadMoreAutoCooldownUntil = 0;
             LocalMpdServer.shared().preconnectCdn();
@@ -2610,7 +2621,17 @@ export struct HomeFeedCanvas {
           this.setFeedItems([], false);
           this.errorMsg = res.error;
         } else if (this.items.length === 0) {
-          this.errorMsg = res.error !== '' ? res.error : '暂时没有获取到内容';
+          this.errorMsg = res.error;
+          if (res.error === '') {
+            const rawCnt: number = res.rawCount !== undefined ? res.rawCount : 0;
+            if (rawCnt > 0) {
+              this.emptyNotice = '当前筛选规则隐藏了全部内容';
+            } else if (this.isZoneFeed()) {
+              this.emptyNotice = '该分区暂时没有新内容';
+            } else {
+              this.emptyNotice = '暂时没有获取到内容';
+            }
+          }
         }
       } else {
         this.loadMoreAutoCooldownUntil = Date.now() + HOME_LOAD_MORE_ERROR_COOLDOWN_MS;
@@ -2869,7 +2890,11 @@ export struct HomeFeedCanvas {
   private handleNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {
     const msg: string = applyVideoNotInterested(item, reason);
     const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
-    const remaining: VideoCardItem[] = filterListAfterNotInterested(this.items, item, reason);
+    // 官方分区频道不套用首页「减少该分区推荐」过滤，当前列表也不应整页清空，避免资讯频道被本地闪空
+    const keepZoneList: boolean = this.isZoneFeed() && reason === 'zone';
+    const remaining: VideoCardItem[] = keepZoneList
+      ? this.items.slice()
+      : filterListAfterNotInterested(this.items, item, reason);
     if (this.tabId === 'rcmd') {
       const nextIds: string[] = remaining.map((v: VideoCardItem) => v.id);
       this.refreshDividerCount = recomputeDividerCountAfterFilter(prevIds, this.refreshDividerCount, nextIds);
@@ -3056,6 +3081,18 @@ export struct HomeFeedCanvas {
               title: '当前关注的 UP 主暂未开播',
               desc: '关注的 UP 开播后会第一时间显示在这里',
               actionLabel: '刷新看看',
+              onAction: () => {
+                void this.loadChannel(true, true);
+              }
+            })
+          } else if (this.emptyNotice !== '' && (this.isBangumiStyle() ? this.bangumis.length === 0 : this.items.length === 0)) {
+            EmptyStateView({
+              symbol: this.emptyNotice === '当前筛选规则隐藏了全部内容'
+                ? $r('sys.symbol.funnel')
+                : $r('sys.symbol.play_video'),
+              title: this.emptyNotice === '当前筛选规则隐藏了全部内容' ? '已隐藏全部内容' : '暂无内容',
+              desc: this.emptyNotice,
+              actionLabel: '刷新',
               onAction: () => {
                 void this.loadChannel(true, true);
               }

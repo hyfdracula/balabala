@@ -22,8 +22,6 @@ export type DynamicMediaDecodeKind =
   'compact_cell' |
   'grid_cell' |
   'single_dense' |
-  'single_card' |
-  'single_large' |
   'video_cover' |
   'video_large';
 
@@ -51,12 +49,24 @@ export function resolveFeedCoverSourceSize(
   return { width: 520, height: 320 };
 }
 
+/**
+ * 按固定显示宽高比推导解码尺寸。
+ * HarmonyOS Image.sourceSize 会把位图按给定 width×height 直接解码，不会自动保持图源宽高比；
+ * 若解码比例与显示容器比例不一致，图片会在解码阶段被拉伸变形（#848）。
+ * 因此只有容器比例固定且与这里比例一致的场景才允许声明 sourceSize；
+ * 未知原始比例的单图（single_card / single_large）必须仅依赖 autoResize(true) 按显示区等比降采样。
+ */
+function aspectLockedDecodeSize(widthPx: number, aspectRatio: number): ImageDecodeSize {
+  const safeAspect: number = (Number.isFinite(aspectRatio) && aspectRatio > 0) ? aspectRatio : 1;
+  return { width: widthPx, height: Math.max(1, Math.round(widthPx / safeAspect)) };
+}
+
 export function resolveDynamicMediaSourceSize(kind: DynamicMediaDecodeKind): ImageDecodeSize {
   if (kind === 'avatar_strip') {
     return { width: 128, height: 128 };
   }
   if (kind === 'list_thumb') {
-    return { width: 320, height: 220 };
+    return aspectLockedDecodeSize(320, 124 / 74);
   }
   if (kind === 'compact_cell') {
     return { width: 300, height: 300 };
@@ -65,18 +75,12 @@ export function resolveDynamicMediaSourceSize(kind: DynamicMediaDecodeKind): Ima
     return { width: 360, height: 360 };
   }
   if (kind === 'single_dense') {
-    return { width: 380, height: 320 };
-  }
-  if (kind === 'single_card') {
-    return { width: 540, height: 420 };
-  }
-  if (kind === 'single_large') {
-    return { width: 720, height: 540 };
+    return aspectLockedDecodeSize(380, 1.25);
   }
   if (kind === 'video_large') {
-    return { width: 720, height: 420 };
+    return aspectLockedDecodeSize(720, 1.77);
   }
-  return { width: 540, height: 320 };
+  return aspectLockedDecodeSize(540, 1.77);
 }
 
 /**

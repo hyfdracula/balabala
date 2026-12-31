@@ -44,7 +44,7 @@ export const COMMON_BILI_ZONES: string[] = [
   '美食', '生活', '影视', '娱乐', '汽车', '运动', '时尚', '舞蹈', '动物圈', '资讯'
 ];
 
-export type VideoFilterScope = 'rcmd' | 'hot' | 'rank' | 'related' | 'search';
+export type VideoFilterScope = 'rcmd' | 'hot' | 'rank' | 'related' | 'search' | 'zone';
 
 /**
  * 判断文本是否命中规则（同时支持普通大小写不敏感子串与 `/regex/flags` 正则表达式）。
@@ -614,10 +614,12 @@ export class HomeFilterEngine {
   }
 
   /**
-   * 按频道作用域过滤视频列表（首页推荐 / 热门 / 排行榜 / 相关推荐 / 搜索结果）：
-   * - 本地 UP 黑名单始终全局生效；
+   * 按频道作用域过滤视频列表（首页推荐 / 热门 / 排行榜 / 相关推荐 / 搜索结果 / 官方分区频道）：
+   * - 本地 UP 黑名单与已标记不感兴趣的具体视频始终全局生效；
    * - 若对应作用域开关开启，则继续应用标题关键词/正则屏蔽、充电专属屏蔽与质量阈值规则；
-   * - 白名单 UP 与（开启时）已关注 UP 豁免关键词与阈值过滤。
+   * - 白名单 UP 与（开启时）已关注 UP 豁免关键词与阈值过滤；
+   * - 'zone' 为显式进入的官方分区频道（资讯/知识/影视等），不套用首页推荐专属筛选（屏蔽分区/仅看分区/仅看UP/关键词/质量阈值），
+   *   否则在资讯卡片点「减少资讯推荐」后会把整个资讯频道过滤成空列表，表现为频道加载失败。
    */
   static filterVideosForScope(items: VideoCardItem[], scope: VideoFilterScope): VideoCardItem[] {
     const cfg: HomeFilterConfig = PrefsStore.settings().homeFilter;

@@ -40,8 +40,10 @@ import {
 import { KeepScreenOnCoordinator } from './KeepScreenOnGuard';
 import {
   LandscapeMultiWindowCoordinator,
+  LandscapeMultiWindowWindowState,
   resolveLandscapeMultiWindowTarget,
   shouldEnableLandscapeMultiWindow,
+  shouldDeferLandscapeMultiWindowDisable,
   shouldForceLandscapeMultiWindowSync
 } from './LandscapeMultiWindowGuard';
 import {
@@ -223,6 +225,7 @@ export class SafeArea {
   private static readonly keepScreenOnCoord: KeepScreenOnCoordinator = new KeepScreenOnCoordinator();
   private static readonly landscapeMultiWinCoord: LandscapeMultiWindowCoordinator =
     new LandscapeMultiWindowCoordinator();
+  private static landscapeMultiWinDeferredDisable: boolean = false;
   private static readonly brightnessTracker: WindowBrightnessTracker = new WindowBrightnessTracker();
   private static fullscreenReqSeq: number = 0;
   private static forcedLandscapeFromLargePortrait: boolean = false;
@@ -1326,6 +1329,7 @@ export class SafeArea {
   private static readonly onFreeWindowModeChange: (inFreeWindow: boolean) => void =
     (inFreeWindow: boolean): void => {
       SafeArea.windowStatusCache.updateFreeWindowModeFromEvent(inFreeWindow === true);
+      SafeArea.flushDeferredLandscapeMultiWindowDisableIfReady();
       SafeArea.reconcileNonPlayerOrientation(false);
       const changed: boolean = SafeArea.publishFreeWindowMode(inFreeWindow === true);
       if (SafeArea.mainWin === null) {
@@ -1462,6 +1466,7 @@ export class SafeArea {
         window.WindowStatusType.SPLIT_SCREEN,
         window.WindowStatusType.MAXIMIZE
       );
+      SafeArea.flushDeferredLandscapeMultiWindowDisableIfReady();
       const win: window.Window | null = SafeArea.mainWin;
       if (win === null) {
         return;
@@ -2165,6 +2170,7 @@ export class SafeArea {
     SafeArea.wideGamutActive = false;
     SafeArea.keepScreenOnCoord.reset();
     SafeArea.landscapeMultiWinCoord.reset();
+    SafeArea.landscapeMultiWinDeferredDisable = false;
     SafeArea.brightnessTracker.reset();
     SafeArea.forcedLandscapeFromLargePortrait = false;
     SafeArea.playerPortraitLocked = false;
@@ -2635,23 +2641,40 @@ export class SafeArea {
    * - 直板机、折叠外屏与各设备全屏态横屏全屏播放时开启，支持全屏上滑直接以 16:9 横向小窗呈现；
    * - 平板与折叠屏展开态在已处于悬浮窗/分屏或自由多窗时，若此前未开启过横向小窗则不强切，避免退出全屏返回时
    *   被系统重置为最小悬浮窗比例（#807）；
+   * - 已开启横向多窗后若当前处于悬浮窗/分屏/自由多窗（例如全屏播放上滑进入悬浮窗），退出全屏、离页或切 Story
+   *   时不强发 disable，避免系统重置用户拖拽/缩放后的窗口尺寸，待窗口离开多窗态后再补发关闭（#852）；
    * - 退出全屏、竖屏视频全屏或离开播放页时按需关闭，恢复常规小窗。
    */
   static async syncLandscapeMultiWindow(enable: boolean, force: boolean = false): Promise<void> {
+    if (!enable && SafeArea.landscapeMultiWinCoord.isEnabledOrDrainingEnable()) {
+      const state: LandscapeMultiWindowWindowState = SafeArea.readLandscapeMultiWindowState();
+      if (shouldDeferLandscapeMultiWindowDisable(state)) {
+        SafeArea.landscapeMultiWinDeferredDisable = true;
+        DiagLog.record(
+          'MULTIWIN',
+          'defer_off float=' + (state.isFloatingWindow ? '1' : '0') +
+            ' split=' + (state.isSplitScreenWindow ? '1' : '0') +
+            ' max=' + (state.isMaximizedWindow ? '1' : '0') +
+            ' free=' + (state.isFreeWindowMode ? '1' : '0') +
+            ' large=' + (state.isLargeScreen ? '1' : '0')
+        );
+        return;
+      }
+    }
+    if (SafeArea.landscapeMultiWinDeferredDisable) {
+      SafeArea.landscapeMultiWinDeferredDisable = false;
+      DiagLog.record('MULTIWIN', 'deferred_off_settled');
+    }
     SafeArea.landscapeMultiWinCoord.setDesired(enable);
     await SafeArea.syncLandscapeMultiWindowAsync(force);
   }
 
-  static async syncLandscapeMultiWindowForPlayer(
-    isFullscreen: boolean,
-    portraitFullscreen: boolean,
-    force: boolean = false
-  ): Promise<void> {
-    const win: window.Window | null = SafeArea.mainWin;
+  private static readLandscapeMultiWindowState(): LandscapeMultiWindowWindowState {
     let isFloating: boolean = false;
     let isSplitScreen: boolean = false;
     let isMaximized: boolean = false;
     let isFreeWin: boolean = false;
+    const win: window.Window | null = SafeArea.mainWin;
     if (win !== null) {
       if (SafeArea.windowStatusCache.needsFallbackRefresh()) {
         SafeArea.refreshWindowStatusCache(win);
@@ -2664,27 +2687,52 @@ export class SafeArea {
       isMaximized = SafeArea.windowStatusCache.isMaximized();
       isFreeWin = SafeArea.windowStatusCache.isFreeWindowMode();
     }
-    const isLargeScreen: boolean = SafeArea.isLargeScreenFormFactor();
+    return {
+      isFloatingWindow: isFloating,
+      isSplitScreenWindow: isSplitScreen,
+      isMaximizedWindow: isMaximized,
+      isFreeWindowMode: isFreeWin,
+      isLargeScreen: SafeArea.isLargeScreenFormFactor()
+    };
+  }
+
+  private static flushDeferredLandscapeMultiWindowDisableIfReady(): void {
+    if (!SafeArea.landscapeMultiWinDeferredDisable) {
+      return;
+    }
+    const state: LandscapeMultiWindowWindowState = SafeArea.readLandscapeMultiWindowState();
+    if (shouldDeferLandscapeMultiWindowDisable(state)) {
+      return;
+    }
+    void SafeArea.syncLandscapeMultiWindow(false).catch(() => {});
+  }
+
+  static async syncLandscapeMultiWindowForPlayer(
+    isFullscreen: boolean,
+    portraitFullscreen: boolean,
+    force: boolean = false
+  ): Promise<void> {
+    const state: LandscapeMultiWindowWindowState = SafeArea.readLandscapeMultiWindowState();
     const currentlyEnabledOrPending: boolean = SafeArea.landscapeMultiWinCoord.isEnabledOrDrainingEnable();
     const baseEnable: boolean = shouldEnableLandscapeMultiWindow(isFullscreen, portraitFullscreen);
     const wantEnable: boolean = resolveLandscapeMultiWindowTarget({
       fullscreen: isFullscreen,
       portraitFullscreen: portraitFullscreen,
-      isFloatingWindow: isFloating,
-      isSplitScreenWindow: isSplitScreen,
-      isMaximizedWindow: isMaximized,
-      isFreeWindowMode: isFreeWin,
-      isLargeScreen: isLargeScreen,
+      isFloatingWindow: state.isFloatingWindow,
+      isSplitScreenWindow: state.isSplitScreenWindow,
+      isMaximizedWindow: state.isMaximizedWindow,
+      isFreeWindowMode: state.isFreeWindowMode,
+      isLargeScreen: state.isLargeScreen,
       currentlyEnabledOrPending: currentlyEnabledOrPending
     });
     if (baseEnable && !wantEnable) {
       DiagLog.record(
         'MULTIWIN',
-        'preserve_ratio float=' + (isFloating ? '1' : '0') +
-          ' split=' + (isSplitScreen ? '1' : '0') +
-          ' max=' + (isMaximized ? '1' : '0') +
-          ' free=' + (isFreeWin ? '1' : '0') +
-          ' large=' + (isLargeScreen ? '1' : '0')
+        'preserve_ratio float=' + (state.isFloatingWindow ? '1' : '0') +
+          ' split=' + (state.isSplitScreenWindow ? '1' : '0') +
+          ' max=' + (state.isMaximizedWindow ? '1' : '0') +
+          ' free=' + (state.isFreeWindowMode ? '1' : '0') +
+          ' large=' + (state.isLargeScreen ? '1' : '0')
       );
     }
     const effectiveForce: boolean = shouldForceLandscapeMultiWindowSync(

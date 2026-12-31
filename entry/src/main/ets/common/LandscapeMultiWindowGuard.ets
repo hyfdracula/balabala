@@ -14,11 +14,7 @@ export function shouldEnableLandscapeMultiWindow(
   return fullscreen && !portraitFullscreen;
 }
 
-export interface LandscapeMultiWindowPolicyInput {
-  /** 当前是否处于播放全屏态 */
-  fullscreen: boolean;
-  /** 当前全屏是否为竖屏全屏 */
-  portraitFullscreen: boolean;
+export interface LandscapeMultiWindowWindowState {
   /** 当前主窗口是否处于悬浮窗模式（WindowStatusType.FLOATING） */
   isFloatingWindow: boolean;
   /** 当前主窗口是否处于分屏模式（WindowStatusType.SPLIT_SCREEN） */
@@ -29,6 +25,13 @@ export interface LandscapeMultiWindowPolicyInput {
   isFreeWindowMode: boolean;
   /** 当前设备形态是否为大屏（平板 / 2in1 / 车机 / 折叠屏展开态） */
   isLargeScreen: boolean;
+}
+
+export interface LandscapeMultiWindowPolicyInput extends LandscapeMultiWindowWindowState {
+  /** 当前是否处于播放全屏态 */
+  fullscreen: boolean;
+  /** 当前全屏是否为竖屏全屏 */
+  portraitFullscreen: boolean;
   /** 当前协调器是否已实际开启（或在途开启）横向多窗 */
   currentlyEnabledOrPending: boolean;
 }
@@ -70,6 +73,20 @@ export function shouldForceLandscapeMultiWindowSync(
     return false;
   }
   return wantEnable || currentlyEnabledOrPending;
+}
+
+/**
+ * 判定是否必须暂缓 `disableLandscapeMultiWindow()` 的真实下发，避免系统重置已记忆的悬浮窗/分屏布局：
+ * - 自由窗口模式（电脑模式 / 自由多窗）或桌面最大化态恒暂缓，与禁止开启的判定保持对称；
+ * - 平板/折叠屏展开等大屏在悬浮窗/分屏下暂缓，完整保留用户手工调整后的窗口尺寸与比例；
+ * - 直板机、折叠外屏窄悬浮窗不暂缓，保留 #546 退出横屏全屏后自动切回竖向小窗的行为；
+ * - 退出横屏全屏、离页、切 Story 或折叠开合收敛时若仍处于上述窗口态，待窗口回到全屏后再补发关闭。
+ */
+export function shouldDeferLandscapeMultiWindowDisable(input: LandscapeMultiWindowWindowState): boolean {
+  if (input.isFreeWindowMode || input.isMaximizedWindow) {
+    return true;
+  }
+  return input.isLargeScreen && (input.isFloatingWindow || input.isSplitScreenWindow);
 }
 
 export class LandscapeMultiWindowCoordinator {

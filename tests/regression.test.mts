@@ -41,6 +41,10 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  LandscapeMultiWindowWindowState,
+  shouldDeferLandscapeMultiWindowDisable
+} from '../entry/src/main/ets/common/LandscapeMultiWindowGuard.ets';
+import {
   buildOptimisticWhisperMessage,
   canOpenWhisperTalkerSpace,
   canShowWhisperEntry,
@@ -65494,7 +65498,10 @@ describe('Suite 344: Global Scroll Smoothness across Home / Related / Comments /
     assert.deepEqual(resolveFeedCoverSourceSize('grid2', 2, false, false), { width: 520, height: 320 });
 
     assert.deepEqual(resolveDynamicMediaSourceSize('avatar_strip'), { width: 128, height: 128 });
-    assert.deepEqual(resolveDynamicMediaSourceSize('list_thumb'), { width: 320, height: 220 });
+    assert.deepEqual(resolveDynamicMediaSourceSize('list_thumb'), { width: 320, height: 191 });
+    assert.deepEqual(resolveDynamicMediaSourceSize('single_dense'), { width: 380, height: 304 });
+    assert.deepEqual(resolveDynamicMediaSourceSize('video_cover'), { width: 540, height: 305 });
+    assert.deepEqual(resolveDynamicMediaSourceSize('video_large'), { width: 720, height: 407 });
     assert.deepEqual(resolveDynamicMediaSourceSize('grid_cell'), { width: 360, height: 360 });
 
     assert.equal(resolveRichTextRenderMode('', []), 'empty');
@@ -75083,7 +75090,10 @@ describe('Suite 394: Post-v1.8.17 Deep Smoothness & Frame-Drop Elimination (#822
     const dynCardSrc = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
     const dynImgs = (dynCardSrc.match(/^\s*Image\(/gm) || []).length;
     const dynSrcSizes = (dynCardSrc.match(/\.sourceSize\(resolveDynamicMediaSourceSize\(/g) || []).length;
-    assert.ok(dynImgs >= 20 && dynSrcSizes === dynImgs, 'every media Image in DynamicCardView must declare sourceSize');
+    assert.ok(dynImgs >= 20 && dynSrcSizes === dynImgs - 4,
+      'fixed-aspect DynamicCardView media declare ratio-locked sourceSize; variable-aspect single images use autoResize only');
+    assert.equal(dynCardSrc.includes(".sourceSize(resolveDynamicMediaSourceSize('single_large'))"), false);
+    assert.equal(dynCardSrc.includes(".sourceSize(resolveDynamicMediaSourceSize('single_card'))"), false);
 
     const cmtPicSrc = read('entry/src/main/ets/common/CommentPicHelper.ets');
     assert.equal(cmtPicSrc.includes('.sourceSize(resolveCommentThumbSourceSize(this.thumbSize))'), true);
@@ -85376,6 +85386,304 @@ describe('Suite 457: Cross-Issue Synthesis & Shared File Reconciliation (#849 / 
       'entry/src/main/ets/common/LaunchIconSplashOverlay.ets',
       'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets',
       'entry/src/main/ets/pages/Index.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 458: Dynamic Feed Image Decode Aspect Lock (#848)
+// ============================================================================
+describe('Suite 458: Dynamic Feed Image Decode Aspect Lock (#848)', () => {
+  it('locks every DynamicCardView fixed-aspect decode box to its rendered aspect and leaves variable-aspect single images to autoResize', () => {
+    const pairs: Array<[number, number, number, string]> = [
+      [resolveDynamicMediaSourceSize('avatar_strip').width, resolveDynamicMediaSourceSize('avatar_strip').height, 1, 'avatar_strip'],
+      [resolveDynamicMediaSourceSize('list_thumb').width, resolveDynamicMediaSourceSize('list_thumb').height, 124 / 74, 'list_thumb'],
+      [resolveDynamicMediaSourceSize('compact_cell').width, resolveDynamicMediaSourceSize('compact_cell').height, 1, 'compact_cell'],
+      [resolveDynamicMediaSourceSize('grid_cell').width, resolveDynamicMediaSourceSize('grid_cell').height, 1, 'grid_cell'],
+      [resolveDynamicMediaSourceSize('single_dense').width, resolveDynamicMediaSourceSize('single_dense').height, 1.25, 'single_dense'],
+      [resolveDynamicMediaSourceSize('video_cover').width, resolveDynamicMediaSourceSize('video_cover').height, 1.77, 'video_cover'],
+      [resolveDynamicMediaSourceSize('video_large').width, resolveDynamicMediaSourceSize('video_large').height, 1.77, 'video_large']
+    ];
+    for (const [w, h, target, kind] of pairs) {
+      const actual = w / h;
+      assert.ok(Math.abs(actual - target) <= 0.01, kind + ' decode aspect ' + actual.toFixed(4) + ' must match display aspect ' + target.toFixed(4));
+    }
+
+    const dynCardSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'),
+      'utf8'
+    );
+    assert.equal(dynCardSrc.includes(".sourceSize(resolveDynamicMediaSourceSize('single_large'))"), false);
+    assert.equal(dynCardSrc.includes(".sourceSize(resolveDynamicMediaSourceSize('single_card'))"), false);
+    assert.ok(dynCardSrc.includes("sourceSize(resolveDynamicMediaSourceSize('list_thumb'))"));
+    assert.ok(dynCardSrc.includes("sourceSize(resolveDynamicMediaSourceSize('single_dense'))"));
+    assert.ok(dynCardSrc.includes("sourceSize(resolveDynamicMediaSourceSize(isLarge ? 'video_large' : 'video_cover'))"));
+
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ScrollPerfRules.ets'), 'utf8');
+    assert.ok(rulesSrc.includes('HarmonyOS Image.sourceSize'));
+    assert.ok(rulesSrc.includes('autoResize(true)'));
+  });
+});
+
+// ============================================================================
+// Suite 459: Landscape Floating Window Size Preservation on Exit (#852)
+// ============================================================================
+describe('Suite 459: Landscape Floating Window Size Preservation on Exit (#852)', () => {
+  it('defers landscape multi-window disable while floating/split/freeform and flushes only after returning to fullscreen (#852)', async () => {
+    const fullState: LandscapeMultiWindowWindowState = {
+      isFloatingWindow: false,
+      isSplitScreenWindow: false,
+      isMaximizedWindow: false,
+      isFreeWindowMode: false,
+      isLargeScreen: true
+    };
+    const floatingState: LandscapeMultiWindowWindowState = {
+      ...fullState,
+      isFloatingWindow: true
+    };
+    const splitState: LandscapeMultiWindowWindowState = {
+      ...fullState,
+      isSplitScreenWindow: true
+    };
+    const maximizedState: LandscapeMultiWindowWindowState = {
+      ...fullState,
+      isMaximizedWindow: true
+    };
+    const freeFormState: LandscapeMultiWindowWindowState = {
+      ...fullState,
+      isFloatingWindow: true,
+      isFreeWindowMode: true,
+      isLargeScreen: false
+    };
+    const phoneFloatingState: LandscapeMultiWindowWindowState = {
+      ...fullState,
+      isFloatingWindow: true,
+      isLargeScreen: false
+    };
+
+    assert.equal(shouldDeferLandscapeMultiWindowDisable(fullState), false);
+    assert.equal(shouldDeferLandscapeMultiWindowDisable(floatingState), true);
+    assert.equal(shouldDeferLandscapeMultiWindowDisable(splitState), true);
+    assert.equal(shouldDeferLandscapeMultiWindowDisable(maximizedState), true);
+    assert.equal(shouldDeferLandscapeMultiWindowDisable(freeFormState), true);
+    assert.equal(
+      shouldDeferLandscapeMultiWindowDisable(phoneFloatingState),
+      false,
+      'Phone/folded-outer floating window keeps #546 auto-switch back to portrait mini-window'
+    );
+
+    const coord = new LandscapeMultiWindowCoordinator();
+    const ipcCalls: boolean[] = [];
+    let deferred: boolean = false;
+    const syncWithDefer = async (
+      wantEnable: boolean,
+      force: boolean,
+      state: LandscapeMultiWindowWindowState
+    ): Promise<void> => {
+      if (!wantEnable && coord.isEnabledOrDrainingEnable() && shouldDeferLandscapeMultiWindowDisable(state)) {
+        deferred = true;
+        return;
+      }
+      deferred = false;
+      coord.setDesired(wantEnable);
+      await coord.sync(async (want: boolean) => {
+        ipcCalls.push(want);
+        return true;
+      }, force);
+    };
+
+    await syncWithDefer(true, false, fullState);
+    assert.deepEqual(ipcCalls, [true]);
+    assert.equal(coord.isApplied(), true);
+
+    const stayEnabledInFloating = resolveLandscapeMultiWindowTarget({
+      fullscreen: true,
+      portraitFullscreen: false,
+      isFloatingWindow: true,
+      isSplitScreenWindow: false,
+      isMaximizedWindow: false,
+      isFreeWindowMode: false,
+      isLargeScreen: true,
+      currentlyEnabledOrPending: coord.isEnabledOrDrainingEnable()
+    });
+    assert.equal(stayEnabledInFloating, true);
+    const exitFullscreenTarget = resolveLandscapeMultiWindowTarget({
+      fullscreen: false,
+      portraitFullscreen: false,
+      isFloatingWindow: true,
+      isSplitScreenWindow: false,
+      isMaximizedWindow: false,
+      isFreeWindowMode: false,
+      isLargeScreen: true,
+      currentlyEnabledOrPending: coord.isEnabledOrDrainingEnable()
+    });
+    assert.equal(exitFullscreenTarget, false);
+
+    await syncWithDefer(exitFullscreenTarget, false, floatingState);
+    assert.equal(deferred, true);
+    assert.deepEqual(ipcCalls, [true], 'Exiting fullscreen while floating must not call disableLandscapeMultiWindow');
+    assert.equal(coord.isApplied(), true);
+
+    await syncWithDefer(false, true, floatingState);
+    await syncWithDefer(false, true, splitState);
+    assert.equal(deferred, true);
+    assert.deepEqual(ipcCalls, [true]);
+
+    await syncWithDefer(false, false, fullState);
+    assert.equal(deferred, false);
+    assert.deepEqual(ipcCalls, [true, false]);
+    assert.equal(coord.isApplied(), false);
+  });
+
+  it('wires deferred disable flush into SafeArea granular windowStatus/freeWindowMode listeners', () => {
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    assert.equal(safeSrc.includes('shouldDeferLandscapeMultiWindowDisable('), true);
+    assert.equal(safeSrc.includes('landscapeMultiWinDeferredDisable'), true);
+    assert.equal(safeSrc.includes('flushDeferredLandscapeMultiWindowDisableIfReady();'), true);
+    assert.equal(safeSrc.includes("win.on('freeWindowModeChange', SafeArea.onFreeWindowModeChange)"), true);
+    assert.equal(safeSrc.includes("SafeArea.mainWin.off('freeWindowModeChange', SafeArea.onFreeWindowModeChange)"), true);
+  });
+});
+
+// ============================================================================
+// Suite 460: Official Zone Feed Ignores Homepage Recommendation Filters (#861)
+// ============================================================================
+describe('Suite 460: Official zone feed ignores homepage recommendation filters (#861)', () => {
+  it('keeps explicit zone feeds alive while rcmd still applies homepage filters and blocked UP stays global', () => {
+    const origSettings = PrefsStore.settings;
+    const origDisliked = PrefsStore.dislikedVideoCount;
+    const origBlockedMids = PrefsStore.loadBlockedMids;
+    const origLegacyKws = PrefsStore.loadBlockedKeywords;
+    const origFollowed = PrefsStore.loadFollowedMids;
+    try {
+      const cfg = defaultAppSettings();
+      cfg.homeFilter = HomeFilterEngine.applyTierPreset(defaultAppSettings().homeFilter, 'strict');
+      cfg.homeFilter.enabled = true;
+      cfg.homeFilter.blockedZones = ['资讯'];
+      cfg.homeFilter.onlyZones = ['知识'];
+      cfg.homeFilter.blockedKeywords = ['新闻'];
+      cfg.homeFilter.onlyKeywords = ['不存在的关键词'];
+      cfg.homeFilter.minViews = 100000;
+      cfg.homeFilter.blockedUps = [{ mid: 9001, name: '屏蔽测试号', addedAt: 1 }];
+      PrefsStore.settings = () => cfg;
+      PrefsStore.dislikedVideoCount = () => 0;
+      PrefsStore.loadBlockedMids = () => [];
+      PrefsStore.loadBlockedKeywords = () => [];
+      PrefsStore.loadFollowedMids = () => [];
+      const zoneNews = makeVideoCard({
+        bvid: 'BV1infoNews01',
+        tname: '资讯',
+        title: '今日新闻资讯测试',
+        viewCount: 120,
+        likeCount: 1,
+        ownerMid: 2001,
+        ownerName: '资讯UP'
+      });
+      const blockedUpNews = makeVideoCard({
+        bvid: 'BV1infoBad01',
+        tname: '资讯',
+        title: '同分区被屏蔽UP',
+        viewCount: 50,
+        likeCount: 1,
+        ownerMid: 9001,
+        ownerName: '屏蔽测试号'
+      });
+      assert.deepEqual(
+        HomeFilterEngine.filterVideosForScope([zoneNews, blockedUpNews], 'zone').map((v: any) => v.bvid),
+        ['BV1infoNews01'],
+        'zone scope must keep explicit zone cards while still honoring global UP blacklist'
+      );
+      assert.deepEqual(
+        HomeFilterEngine.filterVideosForScope([zoneNews], 'rcmd'),
+        [],
+        'homepage rcmd scope must still honor blockedZones/onlyZones/keywords/thresholds'
+      );
+    } finally {
+      PrefsStore.settings = origSettings;
+      PrefsStore.dislikedVideoCount = origDisliked;
+      PrefsStore.loadBlockedMids = origBlockedMids;
+      PrefsStore.loadBlockedKeywords = origLegacyKws;
+      PrefsStore.loadFollowedMids = origFollowed;
+    }
+  });
+
+  it('wires fetchRegionFeed to zone scope and separates non-error empty state from load failure', () => {
+    const feedSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'),
+      'utf8'
+    );
+    const zoneStart = feedSrc.indexOf('static async fetchRegionFeed(');
+    const zoneEnd = feedSrc.indexOf('static async fetchLiveList(', zoneStart);
+    assert.ok(zoneStart > 0 && zoneEnd > zoneStart, 'fetchRegionFeed block must exist');
+    const zoneChunk = feedSrc.slice(zoneStart, zoneEnd);
+    assert.equal(zoneChunk.includes("filterVideosForScope(out, 'zone')"), true);
+    assert.equal(zoneChunk.includes("filterVideosForScope(out, 'rcmd')"), false);
+
+    const filterSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/core/filter/HomeFilterEngine.ets'),
+      'utf8'
+    );
+    assert.equal(
+      filterSrc.includes("export type VideoFilterScope = 'rcmd' | 'hot' | 'rank' | 'related' | 'search' | 'zone';"),
+      true
+    );
+
+    const canvasSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'),
+      'utf8'
+    );
+    assert.equal(canvasSrc.includes("@State private emptyNotice: string = '';"), true);
+    assert.equal(canvasSrc.includes("this.emptyNotice = '当前筛选规则隐藏了全部内容';"), true);
+    assert.equal(canvasSrc.includes("this.emptyNotice = '该分区暂时没有新内容';"), true);
+    assert.equal(canvasSrc.includes("this.isZoneFeed() && reason === 'zone'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 461: Cross-Issue Synthesis & Shared Surface Reconciliation (#848 / #852 / #861)
+// ============================================================================
+describe('Suite 461: Cross-Issue Synthesis & Shared Surface Reconciliation (#848 / #852 / #861)', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+  it('keeps dynamic decode aspect locks, deferred multi-window disable and zone feed scope coherent', () => {
+    const rules = read('entry/src/main/ets/common/ScrollPerfRules.ets');
+    assert.equal(rules.includes('function aspectLockedDecodeSize('), true);
+    assert.equal(rules.includes("'single_card'") || rules.includes("'single_large'"), false);
+    const dyn = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
+    assert.equal(dyn.includes(".sourceSize(resolveDynamicMediaSourceSize('single_card'))"), false);
+    assert.equal(dyn.includes(".sourceSize(resolveDynamicMediaSourceSize('single_large'))"), false);
+
+    const safe = read('entry/src/main/ets/common/SafeArea.ets');
+    const guard = read('entry/src/main/ets/common/LandscapeMultiWindowGuard.ets');
+    assert.equal(safe.includes('shouldDeferLandscapeMultiWindowDisable(state)'), true);
+    assert.equal(safe.includes('landscapeMultiWinDeferredDisable'), true);
+    assert.equal(guard.includes('export function shouldDeferLandscapeMultiWindowDisable('), true);
+
+    const feed = read('entry/src/main/ets/core/api/BiliFeedApi.ets');
+    const zoneStart = feed.indexOf('static async fetchRegionFeed(');
+    const zoneEnd = feed.indexOf('static async fetchLiveList(', zoneStart);
+    assert.ok(zoneStart > 0 && zoneEnd > zoneStart);
+    assert.equal(feed.slice(zoneStart, zoneEnd).includes("filterVideosForScope(out, 'zone')"), true);
+    const canvas = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    assert.equal(canvas.includes('this.emptyNotice'), true);
+  });
+
+  it('keeps all #848/#852/#861 touched sources free of literal Emoji and local paths', () => {
+    const files = [
+      'entry/src/main/ets/common/ScrollPerfRules.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicCardView.ets',
+      'entry/src/main/ets/common/LandscapeMultiWindowGuard.ets',
+      'entry/src/main/ets/common/SafeArea.ets',
+      'entry/src/main/ets/core/api/BiliFeedApi.ets',
+      'entry/src/main/ets/core/filter/HomeFilterEngine.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'
     ];
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {
