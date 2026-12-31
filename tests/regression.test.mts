@@ -84430,3 +84430,55 @@ describe('Suite 448: Cross-Issue Synthesis & Sibling Reconciliation (#835 / #850
     }
   });
 });
+
+// ============================================================================
+// Suite 449: Residual Selectable-Text Scroll Isolation Siblings & Baseline Audit (#850 / #853 / #856)
+// ============================================================================
+describe('Suite 449: Residual Selectable-Text Scroll Isolation Siblings & Baseline Audit (#850 / #853 / #856)', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+  it('closes selectable-text mouse drag vs scroll isolation in VideoDetailPreviewHost and XiaoXingAssistantPage', () => {
+    const preview = read('entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets');
+    assert.equal(preview.includes('markIntroDescMousePress(this.descCopyGuard, true)'), true);
+    assert.equal(preview.includes('markIntroDescMousePress(this.descCopyGuard, false)'), true);
+    assert.equal(preview.includes('shouldBlockIntroListScrollForDescMouseSelection(this.descCopyGuard, isUserScrollSource)'), true);
+    assert.equal(preview.includes('ev.source === SourceType.Mouse'), true);
+    assert.equal(preview.includes('ev.action === MouseAction.Release || ev.action === MouseAction.CANCEL'), true);
+
+    const assistant = read('entry/src/main/ets/feature/settings/XiaoXingAssistantPage.ets');
+    assert.equal(assistant.includes('shouldBlockSelectableTextMouseScroll(scrollSource)'), true);
+    assert.equal(assistant.includes('allocateAppMouseTextSelectionOwnerId()'), true);
+    assert.equal(assistant.includes('markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, true)'), true);
+    assert.equal(assistant.includes('.onTouch((ev: TouchEvent) =>'), true);
+    assert.equal(assistant.includes('.onMouse((ev: MouseEvent) =>'), true);
+    assert.equal(assistant.includes('this.releaseMouseSelectionPress();'), true);
+  });
+
+  it('keeps the #850/#853/#856 blueprint cores intact while residual siblings consume shared guards', () => {
+    const dock = read('entry/src/main/ets/common/DockConfig.ets');
+    const intro = read('entry/src/main/ets/feature/player/PlayerIntroTab.ets');
+    const api = read('entry/src/main/ets/core/api/BiliVideoApi.ets');
+    const http = read('entry/src/main/ets/core/net/BiliHttp.ets');
+    assert.equal(dock.includes('export function resolveDockBaseOrbSizeVp('), true);
+    assert.equal(dock.includes('DOCK_SYSTEM_DEFAULT_HEIGHT_VP'), true);
+    assert.equal(intro.includes('shouldBlockIntroListScrollForDescMouseSelection('), true);
+    assert.equal(intro.includes('private descMouseGuardHeld: boolean = false;'), true);
+    assert.equal(api.includes('static async fetchPlayUrlAfterMiss('), true);
+    assert.equal(api.includes('guestHtml5Params'), true);
+    assert.equal(api.includes('guestStdParams'), true);
+    assert.equal(http.includes('if (BiliHttp.wbiPending !== null) {'), true);
+    assert.equal(http.includes('if (!forceRefresh && BiliHttp.wbiPending !== null) {'), false);
+  });
+
+  it('keeps residual sibling files free of literal Emoji and unrelated side effects', () => {
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of [
+      'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets',
+      'entry/src/main/ets/feature/settings/XiaoXingAssistantPage.ets'
+    ]) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');
+    }
+  });
+});

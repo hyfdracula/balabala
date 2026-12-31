@@ -50,6 +50,7 @@ import {
   INTRO_TITLE_LONG_PRESS_DURATION_MS,
   IntroDescCopyGuardState,
   markIntroDescCopied,
+  markIntroDescMousePress,
   markIntroDescSelectionChange,
   markIntroDescTouchDown,
   resetIntroDescCopyGuard,
@@ -59,6 +60,7 @@ import {
   resolveIntroTitleCopyText,
   resolveIntroTitleCopyToast,
   shouldAllowIntroDescBodyTapExpand,
+  shouldBlockIntroListScrollForDescMouseSelection,
   shouldEnableIntroTitleCopy,
   shouldShowPreviewDescToggle
 } from '../player/PlayerIntroDescCopyRules';
@@ -246,6 +248,7 @@ export struct VideoDetailPreviewModal {
 
   aboutToDisappear(): void {
     this.fetchSeq += 1;
+    markIntroDescMousePress(this.descCopyGuard, false);
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -1170,6 +1173,22 @@ export struct VideoDetailPreviewModal {
                 .onTouch((ev: TouchEvent) => {
                   if (ev.type === TouchType.Down) {
                     markIntroDescTouchDown(this.descCopyGuard);
+                    if (ev.source === SourceType.Mouse) {
+                      markIntroDescMousePress(this.descCopyGuard, true);
+                    }
+                  } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                    if (ev.source === SourceType.Mouse) {
+                      markIntroDescMousePress(this.descCopyGuard, false);
+                    }
+                  }
+                })
+                .onMouse((ev: MouseEvent) => {
+                  if (ev.action === MouseAction.Press) {
+                    if (ev.button === MouseButton.Left) {
+                      markIntroDescMousePress(this.descCopyGuard, true);
+                    }
+                  } else if (ev.action === MouseAction.Release || ev.action === MouseAction.CANCEL) {
+                    markIntroDescMousePress(this.descCopyGuard, false);
                   }
                 })
                 .parallelGesture(
@@ -1361,6 +1380,18 @@ export struct VideoDetailPreviewModal {
         .width('100%')
         .constraintSize({ maxHeight: Math.max(220, this.cardMaxHeightVp() - Math.round(this.cardWidthVp() / 1.77)) })
         .scrollBar(BarState.Off)
+        .onWillScroll((_xOffset: number, _yOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): OffsetResult | void => {
+          const isUserScrollSource: boolean = scrollSource === ScrollSource.DRAG ||
+            scrollSource === ScrollSource.FLING ||
+            scrollSource === ScrollSource.EDGE_EFFECT ||
+            scrollSource === ScrollSource.OTHER_USER_INPUT ||
+            scrollSource === ScrollSource.SCROLL_BAR ||
+            scrollSource === ScrollSource.SCROLL_BAR_FLING;
+          if (shouldBlockIntroListScrollForDescMouseSelection(this.descCopyGuard, isUserScrollSource)) {
+            return { xOffset: 0, yOffset: 0 };
+          }
+          return undefined;
+        })
         }
         .id('video_detail_preview_card')
         .width('100%')

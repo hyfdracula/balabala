@@ -11,6 +11,7 @@ import { DiagLog } from '../../common/DiagLog';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { MarkdownTextView } from '../../common/MarkdownText';
+import { shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
@@ -19,6 +20,10 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { Toast } from '../../common/Toast';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  allocateAppMouseTextSelectionOwnerId,
+  markAppMouseTextSelectionPress
+} from '../../core/comment/CommentCopyPolicy';
 import { XiaoXingAskResult, XiaoXingClient } from '../../core/api/XiaoXingClient';
 import {
   DEFAULT_XIAOXING_QUICK_PROMPTS,
@@ -88,6 +93,42 @@ export struct XiaoXingAssistantPage {
   private autoSendTimer: number = -1;
   private disposed: boolean = false;
   private readonly inputFocusToken: string = KeyboardShortcuts.allocId('xiaoxing_input');
+  private readonly mouseSelectionOwnerId: number = allocateAppMouseTextSelectionOwnerId();
+  private mouseSelectionPressed: boolean = false;
+
+  private pressMouseSelection(): void {
+    this.mouseSelectionPressed = true;
+    markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, true);
+  }
+
+  private releaseMouseSelectionPress(): void {
+    if (!this.mouseSelectionPressed) {
+      return;
+    }
+    this.mouseSelectionPressed = false;
+    markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, false);
+  }
+
+  private handleSelectableMouseTouch(ev: TouchEvent): void {
+    if (ev.source !== SourceType.Mouse) {
+      return;
+    }
+    if (ev.type === TouchType.Down) {
+      this.pressMouseSelection();
+    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+      this.releaseMouseSelectionPress();
+    }
+  }
+
+  private handleSelectableMouseEvent(ev: MouseEvent): void {
+    if (ev.action === MouseAction.Press) {
+      if (ev.button === MouseButton.Left) {
+        this.pressMouseSelection();
+      }
+    } else if (ev.action === MouseAction.Release || ev.action === MouseAction.CANCEL) {
+      this.releaseMouseSelectionPress();
+    }
+  }
 
   aboutToAppear(): void {
     this.messages = XiaoXingClient.loadHistory();
@@ -117,6 +158,7 @@ export struct XiaoXingAssistantPage {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    this.releaseMouseSelectionPress();
     this.wave.cancelEnter();
     this.pageTrans.unbind();
     KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
@@ -533,6 +575,12 @@ export struct XiaoXingAssistantPage {
           .fontColor(this.pal.accentInk)
           .lineHeight(22)
           .copyOption(CopyOptions.LocalDevice)
+          .onTouch((ev: TouchEvent) => {
+            this.handleSelectableMouseTouch(ev);
+          })
+          .onMouse((ev: MouseEvent) => {
+            this.handleSelectableMouseEvent(ev);
+          })
           .padding({ left: 14, right: 14, top: 10, bottom: 10 })
           .borderRadius({ topLeft: 16, topRight: 16, bottomLeft: 16, bottomRight: 5 })
           .backgroundColor(this.pal.accent)
@@ -771,6 +819,12 @@ export struct XiaoXingAssistantPage {
           .width('100%')
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .onWillScroll((_xOffset: number, _yOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): OffsetResult | void => {
+            if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+              return { xOffset: 0, yOffset: 0 };
+            }
+            return undefined;
+          })
           .align(Alignment.Top)
 
           this.composerBar()
