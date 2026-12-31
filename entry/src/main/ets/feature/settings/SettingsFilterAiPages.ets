@@ -133,6 +133,8 @@ export struct SettingsHomeFilterPage {
   @State private onlyUpRows: UnifiedUpRowItem[] = [];
   @State private blockedKwRows: UnifiedRuleRowItem[] = [];
   @State private onlyKwRows: UnifiedRuleRowItem[] = [];
+  @State private blockedTagRows: UnifiedRuleRowItem[] = [];
+  @State private onlyTagRows: UnifiedRuleRowItem[] = [];
   @State private blockedZoneRows: UnifiedRuleRowItem[] = [];
   @State private onlyZoneRows: UnifiedRuleRowItem[] = [];
   @State private dislikedCount: number = PrefsStore.dislikedVideoCount();
@@ -211,6 +213,8 @@ export struct SettingsHomeFilterPage {
     this.onlyUpRows = buildUnifiedOnlyUpRows(this.filter.onlyUps);
     this.blockedKwRows = buildUnifiedRuleRows(this.filter.blockedKeywords, 'blocked_kw');
     this.onlyKwRows = buildUnifiedRuleRows(this.filter.onlyKeywords, 'only_kw');
+    this.blockedTagRows = buildUnifiedRuleRows(this.filter.blockedTags, 'blocked_tag');
+    this.onlyTagRows = buildUnifiedRuleRows(this.filter.onlyTags, 'only_tag');
     this.blockedZoneRows = buildUnifiedRuleRows(this.filter.blockedZones, 'blocked_zone');
     this.onlyZoneRows = buildUnifiedRuleRows(this.filter.onlyZones, 'only_zone');
   }
@@ -325,6 +329,16 @@ export struct SettingsHomeFilterPage {
       if (res.status === 'updated') {
         next.onlyKeywords = res.next;
       }
+    } else if (this.sheetKind === 'blockedTags') {
+      res = replaceRuleItemInProfileList(next.blockedTags, this.editingSheetRule, this.tagDraft, true);
+      if (res.status === 'updated') {
+        next.blockedTags = res.next;
+      }
+    } else if (this.sheetKind === 'onlyTags') {
+      res = replaceRuleItemInProfileList(next.onlyTags, this.editingSheetRule, this.tagDraft, true);
+      if (res.status === 'updated') {
+        next.onlyTags = res.next;
+      }
     } else if (this.sheetKind === 'blockedZones') {
       res = replaceRuleItemInProfileList(next.blockedZones, this.editingSheetRule, this.tagDraft, false);
       if (res.status === 'updated') {
@@ -389,6 +403,12 @@ export struct SettingsHomeFilterPage {
     if (this.sheetKind === 'onlyKws') {
       return this.onlyKwRows;
     }
+    if (this.sheetKind === 'blockedTags') {
+      return this.blockedTagRows;
+    }
+    if (this.sheetKind === 'onlyTags') {
+      return this.onlyTagRows;
+    }
     if (this.sheetKind === 'blockedZones') {
       return this.blockedZoneRows;
     }
@@ -425,6 +445,9 @@ export struct SettingsHomeFilterPage {
     if (this.sheetKind === 'blockedKws' || this.sheetKind === 'onlyKws') {
       return '输入关键词或 /正则表达式/...';
     }
+    if (this.sheetKind === 'blockedTags' || this.sheetKind === 'onlyTags') {
+      return '输入视频标签名称或 /正则表达式/...';
+    }
     return '输入分区名称，或点击下方常用分区...';
   }
 
@@ -440,6 +463,9 @@ export struct SettingsHomeFilterPage {
     }
     if (this.sheetKind === 'onlyKws') {
       return $r('sys.symbol.doc_text_badge_checkmark');
+    }
+    if (this.sheetKind === 'blockedTags' || this.sheetKind === 'onlyTags') {
+      return $r('sys.symbol.bookmark');
     }
     if (this.sheetKind === 'blockedZones') {
       return $r('sys.symbol.nosign');
@@ -459,6 +485,12 @@ export struct SettingsHomeFilterPage {
     }
     if (this.sheetKind === 'onlyKws') {
       return '已添加仅看关键词';
+    }
+    if (this.sheetKind === 'blockedTags') {
+      return '已屏蔽视频标签';
+    }
+    if (this.sheetKind === 'onlyTags') {
+      return '已添加仅看视频标签';
     }
     if (this.sheetKind === 'blockedZones') {
       return '已屏蔽分区';
@@ -510,6 +542,18 @@ export struct SettingsHomeFilterPage {
       next.blockedKeywords.push(val);
     } else if (this.sheetKind === 'onlyKws' && next.onlyKeywords.indexOf(val) < 0) {
       next.onlyKeywords.push(val);
+    } else if (this.sheetKind === 'blockedTags') {
+      const low: string = val.toLowerCase();
+      const dup: boolean = next.blockedTags.some((t: string) => t.trim().toLowerCase() === low);
+      if (!dup) {
+        next.blockedTags.push(val);
+      }
+    } else if (this.sheetKind === 'onlyTags') {
+      const low: string = val.toLowerCase();
+      const dup: boolean = next.onlyTags.some((t: string) => t.trim().toLowerCase() === low);
+      if (!dup) {
+        next.onlyTags.push(val);
+      }
     } else if (this.sheetKind === 'blockedZones' && next.blockedZones.indexOf(val) < 0) {
       next.blockedZones.push(val);
     } else if (this.sheetKind === 'onlyZones' && next.onlyZones.indexOf(val) < 0) {
@@ -560,6 +604,12 @@ export struct SettingsHomeFilterPage {
       next.blockedKeywords = next.blockedKeywords.filter((k: string) => k.trim() !== text);
     } else if (this.sheetKind === 'onlyKws') {
       next.onlyKeywords = next.onlyKeywords.filter((k: string) => k.trim() !== text);
+    } else if (this.sheetKind === 'blockedTags') {
+      const low: string = text.trim().toLowerCase();
+      next.blockedTags = next.blockedTags.filter((k: string) => k.trim().toLowerCase() !== low);
+    } else if (this.sheetKind === 'onlyTags') {
+      const low: string = text.trim().toLowerCase();
+      next.onlyTags = next.onlyTags.filter((k: string) => k.trim().toLowerCase() !== low);
     } else if (this.sheetKind === 'blockedZones') {
       next.blockedZones = next.blockedZones.filter((k: string) => k.trim() !== text);
     } else if (this.sheetKind === 'onlyZones') {
@@ -593,6 +643,12 @@ export struct SettingsHomeFilterPage {
     }
     if (this.sheetKind === 'onlyKws') {
       return '仅看标题词（支持 /正则/）';
+    }
+    if (this.sheetKind === 'blockedTags') {
+      return '屏蔽视频标签（仅首页推荐）';
+    }
+    if (this.sheetKind === 'onlyTags') {
+      return '仅看视频标签（仅首页推荐）';
     }
     if (this.sheetKind === 'blockedZones') {
       return '屏蔽分区';
@@ -927,7 +983,7 @@ export struct SettingsHomeFilterPage {
             Text(formatListCountLabel(
               this.isUpListSheet() ? this.activeUpRowsFiltered().length : this.activeRuleRowsFiltered().length,
               this.isUpListSheet() ? this.activeUpRowsAll().length : this.activeRuleRowsAll().length,
-              this.isUpListSheet() ? '人' : '条',
+              this.isUpListSheet() ? '人' : ((this.sheetKind === 'blockedTags' || this.sheetKind === 'onlyTags') ? '个' : '条'),
               this.sheetSearchQuery
             ))
               .fontSize(Tokens.fsCaption)
@@ -1012,7 +1068,9 @@ export struct SettingsHomeFilterPage {
               this.sheetCardDivider()
               Text(this.sheetKind === 'blockedZones' || this.sheetKind === 'onlyZones'
                 ? '暂未添加分区规则，可在上方输入或直接点选常用分区'
-                : '暂无关键词规则，支持普通子串与 /广告|推广/i 格式正则表达式')
+                : (this.sheetKind === 'blockedTags' || this.sheetKind === 'onlyTags'
+                  ? '暂未添加视频标签规则，支持普通词与 /正则/；标签补全后对首页推荐生效'
+                  : '暂无关键词规则，支持普通子串与 /广告|推广/i 格式正则表达式'))
                 .fontSize(Tokens.fsCaption)
                 .fontColor(this.pal.dim2)
                 .lineHeight(18)
@@ -1432,7 +1490,7 @@ export struct SettingsHomeFilterPage {
             .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_ups', n); })
 
             SettingsGroupTitle({
-              label: '标题与分区',
+              label: '标题、分区与标签',
               entered: this.entered,
               distanceVp: this.cardDist('g_kw_zone', 720)
             })
@@ -1459,6 +1517,29 @@ export struct SettingsHomeFilterPage {
                 onTap: () => { this.openSheet('onlyKws'); }
               })
               .id('home_filter_only_kws_row')
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.bookmark'),
+                title: '屏蔽视频标签',
+                subtitle: '按视频标签过滤，仅作用于首页推荐流',
+                valueText: this.blockedTagRows.length > 0 ? (this.blockedTagRows.length + ' 个') : '',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_kw_zone', 760),
+                onTap: () => { this.openSheet('blockedTags'); }
+              })
+              .id('home_filter_blocked_tags_row')
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.bookmark'),
+                title: '仅看视频标签',
+                subtitle: this.filter.enabled ? '按视频标签仅保留匹配内容，仅作用于首页推荐流' : '需先开启上方「启用首页质量筛选」',
+                valueText: this.onlyTagRows.length > 0 ? (this.onlyTagRows.length + ' 个') : '',
+                disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_kw_zone', 760),
+                onTap: () => { this.openSheet('onlyTags'); }
+              })
+              .id('home_filter_only_tags_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.nosign'),

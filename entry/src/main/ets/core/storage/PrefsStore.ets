@@ -742,6 +742,8 @@ export interface HomeFilterConfig extends HomeFilterActiveSnapshotLike {
   onlyUps: string[];
   blockedKeywords: string[];
   onlyKeywords: string[];
+  blockedTags: string[];
+  onlyTags: string[];
   blockedZones: string[];
   onlyZones: string[];
   applyToHot: boolean;
@@ -769,6 +771,8 @@ export function defaultHomeFilterConfig(): HomeFilterConfig {
     onlyUps: [],
     blockedKeywords: [],
     onlyKeywords: [],
+    blockedTags: [],
+    onlyTags: [],
     blockedZones: [],
     onlyZones: [],
     applyToHot: true,
@@ -1144,6 +1148,7 @@ export interface AppSettings extends DockCustomSnapshot {
   webDavFileName: string;
   webDavLastSyncAt: number;
   webDavBackupApiKeys: boolean; // 全量备份与 WebDAV 上传时加密包含 AI / 语音转写 API Key（默认关闭）
+  webDavAutoSync: boolean; // 设置改动后自动上传 WebDAV 云端备份（默认关闭）
 
   // 我的页自定义
   mineShowWatchLaterPreview: boolean;
@@ -1620,6 +1625,7 @@ export function defaultAppSettings(): AppSettings {
     webDavFileName: 'balabala_backup.json',
     webDavLastSyncAt: 0,
     webDavBackupApiKeys: false,
+    webDavAutoSync: false,
 
     mineShowWatchLaterPreview: true,
     mineCardOrder: ['bento', 'history', 'watch_later', 'favorites'],
@@ -1757,6 +1763,7 @@ export class PrefsStore {
   private static cachedSettings: AppSettings = defaultAppSettings();
   private static lastSyncedSettingsSnap: AppSettings | null = null;
   private static settingsMutatedHook: (() => void) | null = null;
+  private static auxPrefsMutatedHook: (() => void) | null = null;
   private static lastSettingsRev: number = 0;
   private static cachedDislikedKeys: string[] | null = null;
   private static cachedDislikedSet: Set<string> | null = null;
@@ -1844,6 +1851,19 @@ export class PrefsStore {
 
   static setSettingsMutatedHook(hook: (() => void) | null): void {
     PrefsStore.settingsMutatedHook = hook;
+  }
+
+  static setAuxPrefsMutatedHook(hook: (() => void) | null): void {
+    PrefsStore.auxPrefsMutatedHook = hook;
+  }
+
+  private static notifyAuxPrefsMutated(): void {
+    if (PrefsStore.auxPrefsMutatedHook !== null) {
+      try {
+        PrefsStore.auxPrefsMutatedHook();
+      } catch (_e) {
+      }
+    }
   }
 
   static getTouchedSettingKeys(): string[] {
@@ -3007,6 +3027,8 @@ export class PrefsStore {
             onlyUps: Array.isArray(fObj.onlyUps) ? fObj.onlyUps : [],
             blockedKeywords: Array.isArray(fObj.blockedKeywords) ? fObj.blockedKeywords : [],
             onlyKeywords: Array.isArray(fObj.onlyKeywords) ? fObj.onlyKeywords : [],
+            blockedTags: Array.isArray(fObj.blockedTags) ? fObj.blockedTags : [],
+            onlyTags: Array.isArray(fObj.onlyTags) ? fObj.onlyTags : [],
             blockedZones: Array.isArray(fObj.blockedZones) ? fObj.blockedZones : [],
             onlyZones: Array.isArray(fObj.onlyZones) ? fObj.onlyZones : [],
             applyToHot: typeof fObj.applyToHot === 'boolean' ? fObj.applyToHot : fd.applyToHot,
@@ -3178,6 +3200,7 @@ export class PrefsStore {
         out.webDavFileName = mergeStr('webDavFileName', def.webDavFileName);
         out.webDavLastSyncAt = mergeNum('webDavLastSyncAt', def.webDavLastSyncAt);
         out.webDavBackupApiKeys = mergeBool('webDavBackupApiKeys', def.webDavBackupApiKeys);
+        out.webDavAutoSync = mergeBool('webDavAutoSync', def.webDavAutoSync);
 
         out.mineShowWatchLaterPreview = mergeBool('mineShowWatchLaterPreview', def.mineShowWatchLaterPreview);
         const rawMineOrder = parsed['mineCardOrder'];
@@ -3538,6 +3561,7 @@ export class PrefsStore {
 
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
+    next.webDavAutoSync = next.webDavAutoSync === true;
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
     next.glassDockOn = normalizeGlassRegionFlag(next.glassDockOn, GLASS_DOCK_ON_DEFAULT);
     next.glassTopBarOn = normalizeGlassRegionFlag(next.glassTopBarOn, GLASS_TOP_BAR_ON_DEFAULT);
@@ -5020,6 +5044,7 @@ export class PrefsStore {
       PrefsStore.cachedBlockedMids = list.slice();
       PrefsStore.putStr('blocked_mids', JSON.stringify(list));
       PrefsStore.flushPrefSync();
+      PrefsStore.notifyAuxPrefsMutated();
     }
   }
 
@@ -5037,6 +5062,7 @@ export class PrefsStore {
     PrefsStore.cachedBlockedMids = cleanList.slice();
     PrefsStore.putStr('blocked_mids', JSON.stringify(cleanList));
     PrefsStore.flushPrefSync();
+    PrefsStore.notifyAuxPrefsMutated();
   }
 
   static removeBlockedMid(mid: number): void {
@@ -5073,6 +5099,7 @@ export class PrefsStore {
     PrefsStore.cachedBlockedKeywords = clean.slice();
     PrefsStore.putStr('blocked_keywords', JSON.stringify(clean));
     PrefsStore.flushPrefSync();
+    PrefsStore.notifyAuxPrefsMutated();
   }
 
   static videoFeedbackKey(item: VideoCardItem): string {
@@ -6735,6 +6762,8 @@ export class PrefsStore {
     if (restored.webDavFileName === '' && savedFile !== '') {
       restored.webDavFileName = savedFile;
     }
+    // 自动上传属于设备侧网络行为开关，跨端恢复备份时保留本机显式选择，避免远端备份静默开启本机自动上传
+    restored.webDavAutoSync = prev.webDavAutoSync;
     if (decryptedAiKey !== '') {
       restored.aiApiKey = decryptedAiKey;
     } else if (restored.aiApiKey === '' && savedAiKey !== '') {
@@ -7433,6 +7462,7 @@ export class PrefsStore {
   static saveListenUpSources(list: ListenUpSourceItem[]): void {
     PrefsStore.putStr('listen_up_sources_v1', serializeListenUpSources(list));
     PrefsStore.bumpListenUpSourcesRev();
+    PrefsStore.notifyAuxPrefsMutated();
   }
 
   static isListenUpSource(mid: number): boolean {

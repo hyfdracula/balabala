@@ -103,19 +103,23 @@ export struct HomeFilterProfileSheet {
   @State private draftOnlyKeywords: string[] = [];
   @State private draftBlockedKeywords: string[] = [];
   @State private draftOnlyUps: string[] = [];
+  @State private draftBlockedTags: string[] = [];
+  @State private draftOnlyTags: string[] = [];
   @State private draftBlockedZones: string[] = [];
   @State private draftOnlyZones: string[] = [];
 
   @State private onlyKwRows: UnifiedRuleRowItem[] = [];
   @State private blockedKwRows: UnifiedRuleRowItem[] = [];
   @State private onlyUpRows: UnifiedUpRowItem[] = [];
+  @State private blockedTagRows: UnifiedRuleRowItem[] = [];
+  @State private onlyTagRows: UnifiedRuleRowItem[] = [];
   @State private blockedZoneRows: UnifiedRuleRowItem[] = [];
   @State private onlyZoneRows: UnifiedRuleRowItem[] = [];
 
   @State private editRuleDraft: string = '';
   @State private editInputFocused: boolean = false;
   @State private batchInputOpen: boolean = false;
-  @State private editingRuleTarget: string = ''; // '' | 'only_kw' | 'blocked_kw' | 'only_up' | 'blocked_zone' | 'only_zone'
+  @State private editingRuleTarget: string = ''; // '' | 'only_kw' | 'blocked_kw' | 'only_tag' | 'blocked_tag' | 'only_up' | 'blocked_zone' | 'only_zone'
   @State private editingRuleOriginal: string = '';
   @State private editSearchOpen: boolean = false;
   @State private editSearchQuery: string = '';
@@ -395,6 +399,8 @@ export struct HomeFilterProfileSheet {
     this.draftOnlyKeywords = clean.onlyKeywords.slice();
     this.draftBlockedKeywords = clean.blockedKeywords.slice();
     this.draftOnlyUps = clean.onlyUps.slice();
+    this.draftBlockedTags = clean.blockedTags.slice();
+    this.draftOnlyTags = clean.onlyTags.slice();
     this.draftBlockedZones = clean.blockedZones.slice();
     this.draftOnlyZones = clean.onlyZones.slice();
     this.editRuleDraft = '';
@@ -418,6 +424,8 @@ export struct HomeFilterProfileSheet {
     this.onlyKwRows = buildUnifiedRuleRows(this.draftOnlyKeywords, 'only_kw');
     this.blockedKwRows = buildUnifiedRuleRows(this.draftBlockedKeywords, 'blocked_kw');
     this.onlyUpRows = buildUnifiedOnlyUpRows(this.draftOnlyUps);
+    this.blockedTagRows = buildUnifiedRuleRows(this.draftBlockedTags, 'blocked_tag');
+    this.onlyTagRows = buildUnifiedRuleRows(this.draftOnlyTags, 'only_tag');
     this.blockedZoneRows = buildUnifiedRuleRows(this.draftBlockedZones, 'blocked_zone');
     this.onlyZoneRows = buildUnifiedRuleRows(this.draftOnlyZones, 'only_zone');
   }
@@ -436,6 +444,8 @@ export struct HomeFilterProfileSheet {
       onlyUps: this.draftOnlyUps.slice(),
       blockedKeywords: this.draftBlockedKeywords.slice(),
       onlyKeywords: this.draftOnlyKeywords.slice(),
+      blockedTags: this.draftBlockedTags.slice(),
+      onlyTags: this.draftOnlyTags.slice(),
       blockedZones: this.draftBlockedZones.slice(),
       onlyZones: this.draftOnlyZones.slice()
     };
@@ -445,6 +455,8 @@ export struct HomeFilterProfileSheet {
     return this.onlyKwRows.length +
       this.blockedKwRows.length +
       this.onlyUpRows.length +
+      this.blockedTagRows.length +
+      this.onlyTagRows.length +
       this.blockedZoneRows.length +
       this.onlyZoneRows.length;
   }
@@ -459,6 +471,14 @@ export struct HomeFilterProfileSheet {
 
   private filteredOnlyUpRows(): UnifiedUpRowItem[] {
     return filterUnifiedUpRows(this.onlyUpRows, this.editSearchQuery);
+  }
+
+  private filteredBlockedTagRows(): UnifiedRuleRowItem[] {
+    return filterUnifiedRuleRows(this.blockedTagRows, this.editSearchQuery);
+  }
+
+  private filteredOnlyTagRows(): UnifiedRuleRowItem[] {
+    return filterUnifiedRuleRows(this.onlyTagRows, this.editSearchQuery);
   }
 
   private filteredBlockedZoneRows(): UnifiedRuleRowItem[] {
@@ -524,6 +544,12 @@ export struct HomeFilterProfileSheet {
     if (this.editingRuleTarget === 'only_up') {
       return '仅看 UP';
     }
+    if (this.editingRuleTarget === 'blocked_tag') {
+      return '屏蔽标签';
+    }
+    if (this.editingRuleTarget === 'only_tag') {
+      return '仅看标签';
+    }
     if (this.editingRuleTarget === 'blocked_zone') {
       return '屏蔽分区';
     }
@@ -574,6 +600,16 @@ export struct HomeFilterProfileSheet {
       if (res.status === 'updated') {
         this.draftOnlyUps = res.next;
       }
+    } else if (this.editingRuleTarget === 'blocked_tag') {
+      res = replaceRuleItemInProfileList(this.draftBlockedTags, this.editingRuleOriginal, this.editRuleDraft, true);
+      if (res.status === 'updated') {
+        this.draftBlockedTags = res.next;
+      }
+    } else if (this.editingRuleTarget === 'only_tag') {
+      res = replaceRuleItemInProfileList(this.draftOnlyTags, this.editingRuleOriginal, this.editRuleDraft, true);
+      if (res.status === 'updated') {
+        this.draftOnlyTags = res.next;
+      }
     } else if (this.editingRuleTarget === 'blocked_zone') {
       res = replaceRuleItemInProfileList(this.draftBlockedZones, this.editingRuleOriginal, this.editRuleDraft, false);
       if (res.status === 'updated') {
@@ -611,7 +647,7 @@ export struct HomeFilterProfileSheet {
       : parseProfileQuickRuleInputs(this.editRuleDraft);
     if (inputs.length === 0) {
       Haptics.error();
-      Toast.info('请先输入要添加的关键词或 UP');
+      Toast.info('请先输入要添加的关键词、标签或 UP');
       return;
     }
     let res: ProfileRuleMutationResult;
@@ -621,9 +657,15 @@ export struct HomeFilterProfileSheet {
     } else if (target === 'blocked_kw') {
       res = addRuleItemsToProfileList(this.draftBlockedKeywords, inputs, false);
       this.draftBlockedKeywords = res.next;
-    } else {
+    } else if (target === 'only_up') {
       res = addRuleItemsToProfileList(this.draftOnlyUps, inputs, true);
       this.draftOnlyUps = res.next;
+    } else if (target === 'blocked_tag') {
+      res = addRuleItemsToProfileList(this.draftBlockedTags, inputs, true);
+      this.draftBlockedTags = res.next;
+    } else {
+      res = addRuleItemsToProfileList(this.draftOnlyTags, inputs, true);
+      this.draftOnlyTags = res.next;
     }
     this.editRuleDraft = '';
     this.rebuildDraftRows();
@@ -688,6 +730,18 @@ export struct HomeFilterProfileSheet {
   private removeDraftOnlyUp(row: UnifiedUpRowItem): void {
     this.clearEditingIfMatches('only_up', row.rawValue);
     this.draftOnlyUps = removeRuleItemFromProfileList(this.draftOnlyUps, row.rawValue, true);
+    this.rebuildDraftRows();
+    Haptics.soft();
+  }
+
+  private removeDraftTag(kind: string, text: string): void {
+    if (kind === 'blocked') {
+      this.clearEditingIfMatches('blocked_tag', text);
+      this.draftBlockedTags = removeRuleItemFromProfileList(this.draftBlockedTags, text, true);
+    } else {
+      this.clearEditingIfMatches('only_tag', text);
+      this.draftOnlyTags = removeRuleItemFromProfileList(this.draftOnlyTags, text, true);
+    }
     this.rebuildDraftRows();
     Haptics.soft();
   }
@@ -847,7 +901,7 @@ export struct HomeFilterProfileSheet {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
           } else {
-            Text('当前尚未添加关键词、仅看 UP 或分区，输入名称后点右上角「保存并编辑」即可配置')
+            Text('当前尚未添加关键词、标签、仅看 UP 或分区，输入名称后点右上角「保存并编辑」即可配置')
               .fontSize(11.5)
               .fontColor(this.pal.dim2)
               .lineHeight(16)
@@ -991,7 +1045,7 @@ export struct HomeFilterProfileSheet {
         if (this.editSearchOpen) {
           UnifiedListSearchBar({
             query: this.editSearchQuery,
-            placeholder: '搜索方案内的关键词、UP 或分区...',
+            placeholder: '搜索方案内的关键词、标签、UP 或分区...',
             inputId: 'home_filter_profile_edit_search_input',
             onQueryChange: (v: string) => {
               this.editSearchQuery = v;
@@ -1101,7 +1155,7 @@ export struct HomeFilterProfileSheet {
                     this.editRuleDraft = v;
                   })
               } else {
-                TextInput({ text: this.editRuleDraft, placeholder: '输入关键词、/正则/ 或 UP 昵称/UID，再点下方列表添加' })
+                TextInput({ text: this.editRuleDraft, placeholder: '输入关键词、/正则/、视频标签或 UP 昵称/UID，再点下方列表添加' })
                   .id('home_filter_profile_edit_rule_input')
                   .layoutWeight(1)
                   .height(38)
@@ -1192,6 +1246,41 @@ export struct HomeFilterProfileSheet {
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                 .onClick(() => {
                   this.addDraftRuleTo('only_up');
+                })
+            }
+            .width('100%')
+
+            Row({ space: 8 }) {
+              Text(this.onlyTagRows.length > 0 ? ('+ 仅看标签 (' + String(this.onlyTagRows.length) + ')') : '+ 仅看标签')
+                .id('home_filter_profile_add_only_tag_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .layoutWeight(1)
+                .padding({ top: 7.5, bottom: 7.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  this.addDraftRuleTo('only_tag');
+                })
+
+              Text(this.blockedTagRows.length > 0 ? ('+ 屏蔽标签 (' + String(this.blockedTagRows.length) + ')') : '+ 屏蔽标签')
+                .id('home_filter_profile_add_blocked_tag_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .layoutWeight(1)
+                .padding({ top: 7.5, bottom: 7.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  this.addDraftRuleTo('blocked_tag');
                 })
             }
             .width('100%')
@@ -1437,6 +1526,100 @@ export struct HomeFilterProfileSheet {
               }
             }
             .id('home_filter_profile_blk_kw_card')
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(this.pal.surface2)
+            .border({ width: 0.5, color: this.pal.line })
+            .clip(true)
+
+            // 3.5 视频标签规则（屏蔽标签 + 仅看标签，仅作用于首页推荐流）
+            Column() {
+              Row({ space: 8 }) {
+                SymbolGlyph($r('sys.symbol.bookmark'))
+                  .fontSize(16)
+                  .fontColor([this.pal.accent])
+                  .flexShrink(0)
+                Column({ space: 1 }) {
+                  Text('视频标签规则（' + String(this.blockedTagRows.length + this.onlyTagRows.length) + ' 个）')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.fg)
+                  Text('按视频标签（非标题）筛选，支持 /正则/，仅作用于首页推荐流')
+                    .fontSize(10.5)
+                    .fontColor(this.pal.dim2)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              .alignItems(VerticalAlign.Center)
+
+              if (this.blockedTagRows.length === 0 && this.onlyTagRows.length === 0) {
+                this.cardDivider()
+                Text('暂无标签规则，可在上方输入视频标签名后点「+ 仅看标签」或「+ 屏蔽标签」添加')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(this.pal.dim2)
+                  .padding({ left: 14, right: 14, top: 10, bottom: 12 })
+                  .width('100%')
+              } else if (this.filteredBlockedTagRows().length === 0 && this.filteredOnlyTagRows().length === 0) {
+                this.cardDivider()
+                Text('未找到匹配的标签规则')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(this.pal.dim2)
+                  .padding({ left: 14, right: 14, top: 10, bottom: 12 })
+                  .width('100%')
+              } else {
+                ForEach(this.filteredBlockedTagRows(), (row: UnifiedRuleRowItem) => {
+                  Column() {
+                    this.cardDivider()
+                    UnifiedRuleRowView({
+                      text: row.text,
+                      isRegex: row.isRegex,
+                      badgeLabel: '屏蔽标签',
+                      inSheet: true,
+                      showEdit: true,
+                      isEditing: this.isEditingRuleRow('blocked_tag', row.text),
+                      editBtnId: 'home_filter_profile_edit_blk_tag_' + row.text,
+                      actionLabel: '移除',
+                      removeBtnId: 'home_filter_profile_rm_blk_tag_' + row.text,
+                      onEdit: () => {
+                        this.beginEditRule('blocked_tag', row.text);
+                      },
+                      onRemove: () => {
+                        this.removeDraftTag('blocked', row.text);
+                      }
+                    })
+                  }
+                  .width('100%')
+                }, (row: UnifiedRuleRowItem) => row.stableKey)
+
+                ForEach(this.filteredOnlyTagRows(), (row: UnifiedRuleRowItem) => {
+                  Column() {
+                    this.cardDivider()
+                    UnifiedRuleRowView({
+                      text: row.text,
+                      isRegex: row.isRegex,
+                      badgeLabel: '仅看标签',
+                      inSheet: true,
+                      showEdit: true,
+                      isEditing: this.isEditingRuleRow('only_tag', row.text),
+                      editBtnId: 'home_filter_profile_edit_only_tag_' + row.text,
+                      actionLabel: '移除',
+                      removeBtnId: 'home_filter_profile_rm_only_tag_' + row.text,
+                      onEdit: () => {
+                        this.beginEditRule('only_tag', row.text);
+                      },
+                      onRemove: () => {
+                        this.removeDraftTag('only', row.text);
+                      }
+                    })
+                  }
+                  .width('100%')
+                }, (row: UnifiedRuleRowItem) => row.stableKey)
+              }
+            }
+            .id('home_filter_profile_tag_card')
             .width('100%')
             .borderRadius(Tokens.rLg)
             .backgroundColor(this.pal.surface2)
@@ -2130,7 +2313,7 @@ export struct HomeFilterProfileSheet {
 
         if (this.profiles.length === 0) {
           Column({ space: 10 }) {
-            Text('暂未保存筛选方案，可先配置规则或直接新建方案后再编辑关键词、UP 与分区。')
+            Text('暂未保存筛选方案，可先配置规则或直接新建方案后再编辑关键词、标签、UP 与分区。')
               .fontSize(Tokens.fsFoot)
               .fontColor(this.pal.dim2)
               .lineHeight(20)
@@ -2153,7 +2336,7 @@ export struct HomeFilterProfileSheet {
           .width('100%')
           .padding({ top: 8, bottom: 8 })
         } else {
-          Text('点击方案卡片可一键启用；点右侧「编辑」可修改方案名称、关键词、UP 与分区。')
+          Text('点击方案卡片可一键启用；点右侧「编辑」可修改方案名称、关键词、标签、UP 与分区。')
             .fontSize(11.5)
             .fontColor(this.pal.dim2)
             .width('100%')

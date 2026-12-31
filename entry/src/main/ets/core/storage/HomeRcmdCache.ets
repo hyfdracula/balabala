@@ -67,6 +67,7 @@ function cloneVideoCard(src: VideoCardItem, newId: string): VideoCardItem {
     duration: src.duration,
     pubdate: VideoPubdateCache.resolve(src.pubdate, src.aid),
     tname: src.tname,
+    tags: Array.isArray(src.tags) ? src.tags.slice() : undefined,
     badgeText: src.badgeText,
     isLive: src.isLive,
     roomId: src.roomId,
@@ -565,6 +566,8 @@ export class HomeRcmdCache {
         String(hf.maxPubAgeDays),
         hf.onlyUps.join(','),
         hf.onlyKeywords.join(','),
+        hf.onlyTags.join(','),
+        hf.blockedTags.join(','),
         hf.onlyZones.join(','),
         hf.blockedZones.join(',')
       ].join('|');

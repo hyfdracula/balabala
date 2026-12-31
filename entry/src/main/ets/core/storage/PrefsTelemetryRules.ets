@@ -319,6 +319,7 @@ export const PREFS_TELEMETRY_PRIMITIVE_KEYS: string[] = [
   'localBlacklistSort',
   'remarkReplaceName',
   'webDavBackupApiKeys',
+  'webDavAutoSync',
   'mineShowWatchLaterPreview',
   'hideSearchDiscover',
   'hideSearchHot',

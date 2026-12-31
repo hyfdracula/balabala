@@ -51,6 +51,7 @@ import { Tokens } from '../common/Tokens';
 import { ActiveContinuePayload } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
 import { bvToAv } from '../core/net/Md5';
+import { WebDavAutoSyncService } from '../core/net/WebDavAutoSyncService';
 import { CastManager } from '../core/cast/CastManager';
 import { AudioPlayerManager } from '../core/player/AudioPlayerManager';
 import { AvPlayerController } from '../core/player/AvPlayerController';
@@ -196,10 +197,15 @@ export default class EntryAbility extends UIAbility {
       SleepTimerManager.shared().registerStopHandler('core_cast_manager', () => {
         void CastManager.shared().pauseIfPlaying();
       });
+      WebDavAutoSyncService.install();
       PrefsStore.setSettingsMutatedHook(() => {
         if (PrefsStore.isPrivacyAccepted() && PrefsStore.isPrefsTelemetryEnabled()) {
           PrefsTelemetryClient.scheduleAfterSettingsMutated();
         }
+        WebDavAutoSyncService.onSettingsMutated();
+      });
+      PrefsStore.setAuxPrefsMutatedHook(() => {
+        WebDavAutoSyncService.onBackupContentMutated();
       });
       if (PrefsStore.isPrivacyAccepted() && PrefsStore.isPrefsTelemetryEnabled()) {
         PrefsTelemetryClient.scheduleBootCheck();

@@ -26,6 +26,7 @@ import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpBytesResult, HttpJsonResul
 import { avToBv, bvToAv, md5Hex } from '../net/Md5';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import { WatchProgressSync } from '../storage/WatchProgressSync';
+import { VideoTagHydrator } from './VideoTagHydrator';
 import {
   BILI_GRPC_BASE,
   buildAppGrpcHeaders,
@@ -1292,13 +1293,15 @@ export class BiliFeedApi {
     let degradedRounds: number = 0;
     let emptyFreshStreak: number = 0;
 
-    const ingestPassItems = (passRes: FeedResult): RcmdPartitionResult<VideoCardItem> => {
+    const ingestPassItems = async (passRes: FeedResult): Promise<RcmdPartitionResult<VideoCardItem>> => {
       if (passRes.degradedToGuest === true) {
         sawDegradedRound = true;
         degradedRounds += 1;
       } else {
         hasPersonalizedRound = true;
       }
+      // 仅在首页筛选配置了「仅看/屏蔽视频标签」时按需补全标签（有界等待 + 内存缓存，失败放行不误杀）
+      await VideoTagHydrator.hydrateForFilter(passRes.items, 'rcmd', 1800);
       const filteredPass: VideoCardItem[] = HomeFilterEngine.filterVideosForScope(passRes.items, 'rcmd');
       const parted: RcmdPartitionResult<VideoCardItem> = partitionRcmdCandidates<VideoCardItem>(
         filteredPass,
@@ -1337,7 +1340,7 @@ export class BiliFeedApi {
         }
         break;
       }
-      const parted: RcmdPartitionResult<VideoCardItem> = ingestPassItems(passRes);
+      const parted: RcmdPartitionResult<VideoCardItem> = await ingestPassItems(passRes);
       if (parted.fresh.length === 0) {
         emptyFreshStreak += 1;
       } else {
@@ -1369,7 +1372,7 @@ export class BiliFeedApi {
         false
       );
       if (altRes.items.length > 0) {
-        ingestPassItems(altRes);
+        await ingestPassItems(altRes);
       } else if (altRes.error !== '' && lastErr === '') {
         lastErr = altRes.error;
       }

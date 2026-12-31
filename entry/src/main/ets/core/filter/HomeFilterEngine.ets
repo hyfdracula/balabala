@@ -85,6 +85,19 @@ export function matchAnyPattern(text: string, patterns: string[]): boolean {
   return false;
 }
 
+/** 判断视频标签列表中是否存在任一命中规则的标签（支持普通子串与 /正则/） */
+export function matchAnyVideoTag(tags: string[], patterns: string[]): boolean {
+  if (!Array.isArray(tags) || tags.length === 0 || patterns.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < tags.length; i++) {
+    if (matchAnyPattern(tags[i], patterns)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * 判断动态条目是否属于「直播通知 / 直播卡片」：
  * - 命中 B 站自动推送的开播通知（DYNAMIC_TYPE_LIVE_RCMD）、直播间动态（DYNAMIC_TYPE_LIVE）或直接携带 liveRoomId 的动态卡片；
@@ -253,6 +266,8 @@ export class HomeFilterEngine {
       onlyUps: src.onlyUps.slice(),
       blockedKeywords: src.blockedKeywords.slice(),
       onlyKeywords: src.onlyKeywords.slice(),
+      blockedTags: Array.isArray(src.blockedTags) ? src.blockedTags.slice() : [],
+      onlyTags: Array.isArray(src.onlyTags) ? src.onlyTags.slice() : [],
       blockedZones: src.blockedZones.slice(),
       onlyZones: src.onlyZones.slice(),
       applyToHot: src.applyToHot,
@@ -284,6 +299,8 @@ export class HomeFilterEngine {
     next.onlyUps = clean.onlyUps.slice();
     next.blockedKeywords = clean.blockedKeywords.slice();
     next.onlyKeywords = clean.onlyKeywords.slice();
+    next.blockedTags = clean.blockedTags.slice();
+    next.onlyTags = clean.onlyTags.slice();
     next.blockedZones = clean.blockedZones.slice();
     next.onlyZones = clean.onlyZones.slice();
     return next;
@@ -306,6 +323,8 @@ export class HomeFilterEngine {
       onlyUps: normalizeProfileStringList(cfg.onlyUps as Object, true),
       blockedKeywords: normalizeProfileStringList(cfg.blockedKeywords as Object, false),
       onlyKeywords: normalizeProfileStringList(cfg.onlyKeywords as Object, false),
+      blockedTags: normalizeProfileStringList(cfg.blockedTags as Object, true),
+      onlyTags: normalizeProfileStringList(cfg.onlyTags as Object, true),
       blockedZones: normalizeProfileStringList(cfg.blockedZones as Object, false),
       onlyZones: normalizeProfileStringList(cfg.onlyZones as Object, false)
     });
@@ -360,6 +379,8 @@ export class HomeFilterEngine {
       next.onlyUps = clean.onlyUps.slice();
       next.blockedKeywords = clean.blockedKeywords.slice();
       next.onlyKeywords = clean.onlyKeywords.slice();
+      next.blockedTags = clean.blockedTags.slice();
+      next.onlyTags = clean.onlyTags.slice();
       next.blockedZones = clean.blockedZones.slice();
       next.onlyZones = clean.onlyZones.slice();
     }
@@ -698,6 +719,8 @@ export class HomeFilterEngine {
         blockedKws.push(k);
       }
     }
+    const blockedTags: string[] = Array.isArray(cfg.blockedTags) ? cfg.blockedTags : [];
+    const onlyTags: string[] = Array.isArray(cfg.onlyTags) ? cfg.onlyTags : [];
 
     const hasDisliked: boolean = scope !== 'search' && PrefsStore.dislikedVideoCount() > 0;
     const out: VideoCardItem[] = [];
@@ -745,6 +768,12 @@ export class HomeFilterEngine {
 
       // 3. 屏蔽标题关键词 / 正则表达式
       if (matchAnyPattern(item.title, blockedKws)) {
+        continue;
+      }
+
+      // 3.4 屏蔽视频标签（仅作用于首页推荐；标签缺失/未补全时放行，避免风控或接口异常导致整页误杀）
+      if (scope === 'rcmd' && blockedTags.length > 0 && Array.isArray(item.tags) &&
+        matchAnyVideoTag(item.tags, blockedTags)) {
         continue;
       }
 
@@ -826,6 +855,13 @@ export class HomeFilterEngine {
       // 9. 仅看标题关键词（支持正则，仅作用于首页推荐）
       if (scope === 'rcmd' && cfg.onlyKeywords.length > 0) {
         if (!matchAnyPattern(item.title, cfg.onlyKeywords)) {
+          continue;
+        }
+      }
+
+      // 9.5 仅看视频标签（支持正则，仅作用于首页推荐；尚未补全标签的卡片放行，避免首屏误杀）
+      if (scope === 'rcmd' && onlyTags.length > 0 && Array.isArray(item.tags)) {
+        if (!matchAnyVideoTag(item.tags, onlyTags)) {
           continue;
         }
       }

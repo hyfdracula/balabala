@@ -1818,7 +1818,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_home_filter',
     title: '全站屏蔽与首页筛选（质量档位 / 播放量赞率 / 充电专属 / 分区与方案）',
     subtitle: '过滤与屏蔽 → 全站屏蔽与首页筛选',
-    keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 质量档位 播放数 赞率 时长 严格模式 正则 充电专属 分区 关键词 白名单 方案 启用方案 编辑方案 包含词 仅看词 排除词 不感兴趣 热门 排行榜 相关推荐',
+    keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 质量档位 播放数 赞率 时长 严格模式 正则 充电专属 分区 标签 视频标签 仅看标签 屏蔽标签 关键词 白名单 方案 启用方案 编辑方案 包含词 仅看词 排除词 不感兴趣 热门 排行榜 相关推荐',
     group: '过滤与屏蔽',
     route: 'settings_home_filter',
     anchorId: 'filter_master',
@@ -1903,6 +1903,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '同步与通用',
     route: 'settings_webdav',
     anchorId: 'webdav_apikey',
+    basic: false,
+    simpleId: 'webdav'
+  },
+  {
+    id: 'sr_webdav_autosync',
+    title: 'WebDAV 改动设置自动上传备份（多端自动同步）',
+    subtitle: '同步与通用 → 设置导入导出与多设备同步 → 密钥安全与云端同步',
+    keywords: 'WebDAV 自动同步 自动上传 自动备份 改动设置 修改设置 设置变更 多端 多设备 云同步 同步 自动',
+    group: '同步与通用',
+    route: 'settings_webdav',
+    anchorId: 'webdav_autosync',
     basic: false,
     simpleId: 'webdav'
   },

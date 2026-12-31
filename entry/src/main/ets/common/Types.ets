@@ -155,6 +155,7 @@ export interface VideoCardItem {
   duration: number;
   pubdate: number;
   tname: string;
+  tags?: string[];
   badgeText: string;
   isLive: boolean;
   roomId: number;

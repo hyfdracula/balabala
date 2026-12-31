@@ -270,7 +270,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'homeBgMode', 'homeBgLocalPath', 'homeBgRandomPath', 'homeBgColor', 'homeBgOpacity', 'homeBgDim', 'homeBgPosX', 'homeBgPosY',
   'longPressSpeed', 'longPressHideControls', 'longPressHudScalePct', 'longPressHudShowSpeeds', 'longPressHudShowHint', 'longPressHudAutoHideMode', 'longPressHudAutoHideMs', 'sponsorBlockOn', 'sponsorShowBarSegments', 'sponsorSkipFadeOn', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'dynDetailTopBarAutoHide', 'blockDynLive', 'dynLotteryFilterMode',
   'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'mainCommentInputMode', 'commentWordSearch', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
-  'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuFontScale', 'danmakuAvoidTopControls', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
+  'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuFontScale', 'danmakuAvoidTopControls', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir', 'webDavAutoSync',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar', 'playerPanelLayoutMode',
   'mineModules', 'searchLandingOrder', 'listenPlaylistOrder', 'homeTabs', 'homeZonePinned', 'liveAreaOrder', 'audioOnlyMode', 'autoBgListenOnLeave', 'liveBgPlay', 'liveAutoPlayOnEnter', 'liveAutoBgListenOnLeave', 'playerSubRoutePlayMode', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
   'playerSeasonShowPreview', 'playerInfoBoxStyle', 'playerPanelTopRounded', 'homeCoverAspectRatio', 'homeCoverMarginEnabled', 'homeCoverMarginVp', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'playerIntroCollapseChapters', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerCommentSwipeFreeDock', 'playerHideStatusBar', 'lockNonPlayerPortrait', 'playerNonFsFillAdaptive', 'playerLandscapeFsFillKeepFit', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'playerShowCover', 'storyCompleteMode', 'autoPlayNext', 'portraitFsNoAutoNextRelated', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'bgOfflineDownload', 'autoSaveCacheToGallery', 'imageSaveLocation', 'offlinePlayExpandList', 'carAutoLargeScreen', 'openBiliLinks', 'clipboardLinkPrompt', 'clipboardLinkPromptScope',
@@ -858,6 +858,10 @@ function mergeHomeFilterPayload(
       merged['blockedKeywords'] = mergeBackupStringLists(current.blockedKeywords, val as Object[], 'merge') as Object;
     } else if (k === 'onlyKeywords' && Array.isArray(val)) {
       merged['onlyKeywords'] = mergeBackupStringLists(current.onlyKeywords, val as Object[], 'merge') as Object;
+    } else if (k === 'blockedTags' && Array.isArray(val)) {
+      merged['blockedTags'] = mergeBackupStringLists(current.blockedTags, val as Object[], 'merge') as Object;
+    } else if (k === 'onlyTags' && Array.isArray(val)) {
+      merged['onlyTags'] = mergeBackupStringLists(current.onlyTags, val as Object[], 'merge') as Object;
     } else if (k === 'blockedZones' && Array.isArray(val)) {
       merged['blockedZones'] = mergeBackupStringLists(current.blockedZones, val as Object[], 'merge') as Object;
     } else if (k === 'onlyZones' && Array.isArray(val)) {
@@ -1003,6 +1007,14 @@ export function applyImportedFilterRulesToSettings(
       }
       if (Array.isArray(hf['onlyKeywords'])) {
         cfg.homeFilter.onlyKeywords = mergeBackupStringLists(cfg.homeFilter.onlyKeywords, hf['onlyKeywords'] as Object[], strategy);
+        touchedAny = true;
+      }
+      if (Array.isArray(hf['blockedTags'])) {
+        cfg.homeFilter.blockedTags = mergeBackupStringLists(cfg.homeFilter.blockedTags, hf['blockedTags'] as Object[], strategy);
+        touchedAny = true;
+      }
+      if (Array.isArray(hf['onlyTags'])) {
+        cfg.homeFilter.onlyTags = mergeBackupStringLists(cfg.homeFilter.onlyTags, hf['onlyTags'] as Object[], strategy);
         touchedAny = true;
       }
       if (Array.isArray(hf['blockedUps'])) {

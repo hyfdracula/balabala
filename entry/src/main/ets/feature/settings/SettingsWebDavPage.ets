@@ -10,6 +10,11 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { LanSettingsSyncService } from '../../core/net/LanSettingsSyncService';
+import { WebDavAutoSyncService } from '../../core/net/WebDavAutoSyncService';
+import {
+  webDavAutoSyncEnableToast,
+  webDavAutoSyncSubtitle
+} from '../../core/net/WebDavAutoSyncRules';
 import { WebDavClient, WebDavResult } from '../../core/net/WebDavClient';
 import {
   DEFAULT_WEBDAV_REMOTE_DIR,
@@ -76,6 +81,7 @@ export struct SettingsWebDavPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+  @StorageLink('webDavAutoSyncStatus') autoSyncStatus: string = '';
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private showPass: boolean = false;
@@ -410,6 +416,8 @@ export struct SettingsWebDavPage {
     if (this.busy) {
       return;
     }
+    WebDavAutoSyncService.cancelScheduled();
+    WebDavAutoSyncService.setExternalStatus('');
     this.busy = true;
     this.statusMsg = withEncryptedKeys ? '正在上传加密备份到云端...' : '正在打包并上传云端备份...';
     const res: WebDavResult = await WebDavClient.uploadBackup(
@@ -419,6 +427,7 @@ export struct SettingsWebDavPage {
     this.statusMsg = res.message;
     if (res.ok) {
       this.save((c: AppSettings) => { c.webDavLastSyncAt = Date.now(); });
+      WebDavAutoSyncService.setExternalStatus('');
       Haptics.success();
       Toast.ok(withEncryptedKeys
         ? '已加密上传全部配置与 API Key 到 WebDAV'
@@ -433,6 +442,7 @@ export struct SettingsWebDavPage {
     if (this.busy) {
       return;
     }
+    WebDavAutoSyncService.cancelScheduled();
     const resolved: WebDavPathResolution = this.currentPathResolution();
     if (!resolved.ok) {
       Haptics.warn();
@@ -490,6 +500,7 @@ export struct SettingsWebDavPage {
     if (this.busy) {
       return;
     }
+    WebDavAutoSyncService.cancelScheduled();
     const resolved: WebDavPathResolution = this.currentPathResolution();
     if (!resolved.ok) {
       Haptics.warn();
@@ -536,6 +547,8 @@ export struct SettingsWebDavPage {
     const imported: CloudBackupImportResult = await PrefsStore.importCloudBackupJson(res.body, '', true);
     if (imported.ok) {
       this.save((c: AppSettings) => { c.webDavLastSyncAt = Date.now(); });
+      WebDavAutoSyncService.cancelScheduled();
+      WebDavAutoSyncService.setExternalStatus('');
       this.statusMsg = imported.restoredApiKeys
         ? '已从云端恢复全部配置与 API Key'
         : '已从云端恢复全部配置并立即生效';
@@ -578,6 +591,8 @@ export struct SettingsWebDavPage {
     this.secretSheetOpen = false;
     this.resetSecretSheetUi();
     this.save((c: AppSettings) => { c.webDavLastSyncAt = Date.now(); });
+    WebDavAutoSyncService.cancelScheduled();
+    WebDavAutoSyncService.setExternalStatus('');
     this.statusMsg = res.restoredApiKeys
       ? '已从云端解密恢复全部配置与 API Key'
       : '已从云端恢复常规配置（已保留本机 API Key）';
@@ -1469,6 +1484,33 @@ export struct SettingsWebDavPage {
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wd_sync', n); })
               Column() {
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.cloud'),
+                  title: '改动设置后自动上传备份',
+                  subtitle: webDavAutoSyncSubtitle(this.cfg),
+                  isOn: this.cfg.webDavAutoSync,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_wd_sync', 360),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.webDavAutoSync = v; });
+                    if (v) {
+                      Toast.info(webDavAutoSyncEnableToast(PrefsStore.settings()));
+                    } else {
+                      Toast.ok('已关闭自动上传，仍可手动上传备份');
+                    }
+                  }
+                })
+                  .id('webdav_auto_sync_toggle')
+                if (this.autoSyncStatus !== '') {
+                  Text(this.autoSyncStatus)
+                    .id('webdav_auto_sync_status')
+                    .fontSize(11.5)
+                    .fontColor(this.pal.dim)
+                    .lineHeight(16)
+                    .width('100%')
+                    .padding({ left: 14, right: 14, bottom: 10 })
+                }
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.lock_fill'),
                   title: '备份时加密包含 API Key',
                   subtitle: this.apiKeyToggleSubtitle(),
@@ -1525,7 +1567,13 @@ export struct SettingsWebDavPage {
               .width('100%')
               .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
               .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'webdav_apikey', this.winWidthVp, this.pal))
+              .border(settingsGroupBorder(
+                this.playerInfoBoxStyle,
+                this.hdsOn,
+                this.highlightAnchor === 'webdav_apikey' || this.highlightAnchor === 'webdav_autosync',
+                this.winWidthVp,
+                this.pal
+              ))
               .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -1543,6 +1591,7 @@ export struct SettingsWebDavPage {
               .onAreaChange((_o: Area, n: Area) => {
                 this.wave.record('c_wd_sync', n);
                 this.recordAnchor('webdav_apikey', n);
+                this.recordAnchor('webdav_autosync', n);
               })
 
               SettingsGroupTitle({

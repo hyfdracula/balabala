@@ -20,6 +20,8 @@ export interface HomeFilterProfile {
   onlyUps: string[];
   blockedKeywords: string[];
   onlyKeywords: string[];
+  blockedTags: string[];
+  onlyTags: string[];
   blockedZones: string[];
   onlyZones: string[];
 }
@@ -37,6 +39,8 @@ export interface HomeFilterActiveSnapshotLike {
   onlyUps: string[];
   blockedKeywords: string[];
   onlyKeywords: string[];
+  blockedTags: string[];
+  onlyTags: string[];
   blockedZones: string[];
   onlyZones: string[];
 }
@@ -58,6 +62,9 @@ export interface HomeFilterProfileStats {
   onlyKwCount: number;
   blockedKwCount: number;
   totalKwCount: number;
+  onlyTagCount: number;
+  blockedTagCount: number;
+  totalTagCount: number;
   onlyUpCount: number;
   blockedZoneCount: number;
   onlyZoneCount: number;
@@ -243,6 +250,8 @@ export function normalizeHomeFilterProfile(
     onlyUps: normalizeProfileStringList(rec['onlyUps'], true),
     blockedKeywords: normalizeProfileStringList(rec['blockedKeywords'], false),
     onlyKeywords: normalizeProfileStringList(rec['onlyKeywords'], false),
+    blockedTags: normalizeProfileStringList(rec['blockedTags'], true),
+    onlyTags: normalizeProfileStringList(rec['onlyTags'], true),
     blockedZones: normalizeProfileStringList(rec['blockedZones'], false),
     onlyZones: normalizeProfileStringList(rec['onlyZones'], false)
   };
@@ -315,6 +324,8 @@ export function cloneHomeFilterProfile(src: HomeFilterProfile): HomeFilterProfil
     onlyUps: [],
     blockedKeywords: [],
     onlyKeywords: [],
+    blockedTags: [],
+    onlyTags: [],
     blockedZones: [],
     onlyZones: []
   };
@@ -367,6 +378,8 @@ export function syncActiveHomeFilterProfileInList(
         onlyUps: normalizeProfileStringList(snap.onlyUps as Object, true),
         blockedKeywords: normalizeProfileStringList(snap.blockedKeywords as Object, false),
         onlyKeywords: normalizeProfileStringList(snap.onlyKeywords as Object, false),
+        blockedTags: normalizeProfileStringList(snap.blockedTags as Object, true),
+        onlyTags: normalizeProfileStringList(snap.onlyTags as Object, true),
         blockedZones: normalizeProfileStringList(snap.blockedZones as Object, false),
         onlyZones: normalizeProfileStringList(snap.onlyZones as Object, false)
       });
@@ -679,6 +692,8 @@ export function summarizeHomeFilterProfile(prof: HomeFilterProfile): HomeFilterP
   const norm: HomeFilterProfile = cloneHomeFilterProfile(prof);
   const onlyKwCount: number = norm.onlyKeywords.length;
   const blockedKwCount: number = norm.blockedKeywords.length;
+  const onlyTagCount: number = norm.onlyTags.length;
+  const blockedTagCount: number = norm.blockedTags.length;
   const onlyUpCount: number = norm.onlyUps.length;
   const blockedZoneCount: number = norm.blockedZones.length;
   const onlyZoneCount: number = norm.onlyZones.length;
@@ -689,11 +704,14 @@ export function summarizeHomeFilterProfile(prof: HomeFilterProfile): HomeFilterP
     onlyKwCount: onlyKwCount,
     blockedKwCount: blockedKwCount,
     totalKwCount: onlyKwCount + blockedKwCount,
+    onlyTagCount: onlyTagCount,
+    blockedTagCount: blockedTagCount,
+    totalTagCount: onlyTagCount + blockedTagCount,
     onlyUpCount: onlyUpCount,
     blockedZoneCount: blockedZoneCount,
     onlyZoneCount: onlyZoneCount,
     totalZoneCount: totalZoneCount,
-    totalRuleCount: onlyKwCount + blockedKwCount + onlyUpCount + totalZoneCount
+    totalRuleCount: onlyKwCount + blockedKwCount + onlyTagCount + blockedTagCount + onlyUpCount + totalZoneCount
   };
 }
 
@@ -713,6 +731,14 @@ export function formatHomeFilterProfileStatsLine(prof: HomeFilterProfile): strin
     parts.push('屏蔽词 ' + String(st.blockedKwCount) + ' 条');
   } else {
     parts.push('关键词 0 条');
+  }
+  if (st.onlyTagCount > 0 && st.blockedTagCount > 0) {
+    parts.push('仅看标签 ' + String(st.onlyTagCount) + ' 个');
+    parts.push('屏蔽标签 ' + String(st.blockedTagCount) + ' 个');
+  } else if (st.onlyTagCount > 0) {
+    parts.push('仅看标签 ' + String(st.onlyTagCount) + ' 个');
+  } else if (st.blockedTagCount > 0) {
+    parts.push('屏蔽标签 ' + String(st.blockedTagCount) + ' 个');
   }
   if (st.onlyUpCount > 0) {
     parts.push('仅看UP ' + String(st.onlyUpCount) + ' 人');
@@ -749,6 +775,14 @@ export function formatHomeFilterProfilePreview(
   const blkKwSeg: string = formatGroupPreviewSegment('屏蔽词', norm.blockedKeywords, '条', maxPerGroup);
   if (blkKwSeg !== '') {
     segs.push(blkKwSeg);
+  }
+  const onlyTagSeg: string = formatGroupPreviewSegment('仅看标签', norm.onlyTags, '个', maxPerGroup);
+  if (onlyTagSeg !== '') {
+    segs.push(onlyTagSeg);
+  }
+  const blkTagSeg: string = formatGroupPreviewSegment('屏蔽标签', norm.blockedTags, '个', maxPerGroup);
+  if (blkTagSeg !== '') {
+    segs.push(blkTagSeg);
   }
   const onlyUpSeg: string = formatGroupPreviewSegment('仅看UP', norm.onlyUps, '人', maxPerGroup);
   if (onlyUpSeg !== '') {

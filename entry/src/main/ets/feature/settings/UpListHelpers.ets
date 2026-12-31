@@ -13,6 +13,8 @@ export type UnifiedUpKind = 'blocked' | 'whitelist' | 'only' | 'remark';
 export type UnifiedRuleKind =
   | 'blocked_kw'
   | 'only_kw'
+  | 'blocked_tag'
+  | 'only_tag'
   | 'blocked_zone'
   | 'only_zone'
   | 'dyn_kw'
@@ -321,9 +323,12 @@ export function buildUnifiedRuleRows(
   const seen: Set<string> = new Set<string>();
   const isZone: boolean = kind === 'blocked_zone' || kind === 'only_zone';
   const isName: boolean = kind === 'dafeiyu_name';
+  const isTag: boolean = kind === 'blocked_tag' || kind === 'only_tag';
   const supportsRegex: boolean =
     kind === 'blocked_kw' ||
     kind === 'only_kw' ||
+    kind === 'blocked_tag' ||
+    kind === 'only_tag' ||
     kind === 'dyn_kw' ||
     kind === 'reply_kw' ||
     kind === 'danmaku_kw';
@@ -331,12 +336,13 @@ export function buildUnifiedRuleRows(
   const appendList = (src: string[]): void => {
     for (let i = 0; i < src.length; i++) {
       const text: string = (src[i] ?? '').trim();
-      if (text === '' || seen.has(text)) {
+      const seenKey: string = isTag ? text.toLowerCase() : text;
+      if (text === '' || seen.has(seenKey)) {
         continue;
       }
-      seen.add(text);
+      seen.add(seenKey);
       const regex: boolean = supportsRegex && isRegexFilterRule(text);
-      const label: string = isZone ? '分区' : (isName ? '用户名' : (regex ? '正则' : '关键词'));
+      const label: string = isTag ? '标签' : (isZone ? '分区' : (isName ? '用户名' : (regex ? '正则' : '关键词')));
       rows.push({
         stableKey: kind + ':' + text,
         text: text,

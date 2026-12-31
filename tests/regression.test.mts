@@ -24,6 +24,24 @@ import {
   resolveDockAutoHideFromAlwaysShow
 } from '../entry/src/main/ets/common/DockConfig.ets';
 import {
+  filterNeedsVideoTagHydration,
+  normalizeVideoTagStrings,
+  parseVideoTagNamesFromApi,
+  videoTagCacheKey
+} from '../entry/src/main/ets/core/filter/HomeFilterTagRules.ets';
+import {
+  WEBDAV_AUTO_SYNC_DEBOUNCE_MS,
+  collectChangedSettingKeys,
+  decideWebDavAutoSync,
+  decideWebDavAutoSyncForContentChange,
+  isWebDavAutoSyncConfigReady,
+  requiresManualEncryptedBackup,
+  resolveWebDavAutoSyncBlocker,
+  webDavAutoSyncEnableToast,
+  webDavAutoSyncSkipStatus,
+  webDavAutoSyncSubtitle
+} from '../entry/src/main/ets/core/net/WebDavAutoSyncRules.ets';
+import {
   HOME_COVER_MARGIN_CUSTOM_DEFAULT,
   HOME_COVER_MARGIN_DEFAULT_VP,
   HOME_COVER_MARGIN_MAX_VP,
@@ -2563,6 +2581,7 @@ import {
   isLiveNotificationDynamic,
   isSoftAdText,
   matchAnyPattern,
+  matchAnyVideoTag,
   matchFilterPattern,
   parseBlockedUpInput
 } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
@@ -85684,6 +85703,585 @@ describe('Suite 461: Cross-Issue Synthesis & Shared Surface Reconciliation (#848
       'entry/src/main/ets/core/api/BiliFeedApi.ets',
       'entry/src/main/ets/core/filter/HomeFilterEngine.ets',
       'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 462: Home Filter Video Tag Rules (#859)
+// ============================================================================
+describe('Suite 462: Home Filter Video Tag Rules (#859)', () => {
+  it('matches video tags with substring/regex and filters rcmd items while failing open on unknown tags', () => {
+    PrefsStore.dislikedVideoCount = () => 0;
+    PrefsStore.loadFollowedMids = () => [];
+    assert.equal(matchAnyVideoTag(['电影解说', '悬疑'], ['悬疑']), true);
+    assert.equal(matchAnyVideoTag(['Vlog 日常'], ['/vlog|日常/i']), true);
+    assert.equal(matchAnyVideoTag([], ['悬疑']), false);
+    assert.equal(matchAnyVideoTag(['电影解说'], []), false);
+
+    const cfg = defaultHomeFilterConfig();
+    cfg.enabled = true;
+    cfg.onlyTags = ['电影解说', '科技'];
+    cfg.blockedTags = ['悬疑', '/vlog|日常/i'];
+    const items = [
+      makeVideoCard({ bvid: 'BV1_tag_blocked', tags: ['电影解说', '悬疑'] }),
+      makeVideoCard({ bvid: 'BV1_tag_ok', tags: ['电影解说', '影视'] }),
+      makeVideoCard({ bvid: 'BV1_tag_nomatch', tags: ['美食'] }),
+      makeVideoCard({ bvid: 'BV1_tag_empty', tags: [] }),
+      makeVideoCard({ bvid: 'BV1_tag_unknown' }),
+      makeVideoCard({ bvid: 'BV1_tag_regex_blocked', tags: ['Vlog 日常'] }),
+      makeVideoCard({ bvid: 'BV1_tag_tech', tags: ['科技', '数码'] })
+    ];
+    const out = HomeFilterEngine.filterVideos(items, cfg, [], [], 'rcmd');
+    assert.deepEqual(
+      out.map((v: any) => v.bvid),
+      ['BV1_tag_ok', 'BV1_tag_unknown', 'BV1_tag_tech'],
+      'blocked tags win, only-tags keeps matches/unknown, and empty tags are filtered by only-tags'
+    );
+
+    // Blocked tags apply even when master filter is disabled (matching blocked keywords behavior)
+    cfg.enabled = false;
+    const blockedOnly = HomeFilterEngine.filterVideos(items, cfg, [], [], 'rcmd');
+    assert.deepEqual(
+      blockedOnly.map((v: any) => v.bvid),
+      ['BV1_tag_ok', 'BV1_tag_nomatch', 'BV1_tag_empty', 'BV1_tag_unknown', 'BV1_tag_tech']
+    );
+
+    // Tag rules are scoped to rcmd; hot/rank/related/search never get partially hydrated tag filtering
+    cfg.enabled = true;
+    const hotOut = HomeFilterEngine.filterVideos(items, cfg, [], [], 'hot');
+    assert.equal(hotOut.length, items.length);
+  });
+
+  it('normalizes, clones, syncs and summarizes tag rules across profiles while preserving legacy defaults', () => {
+    const legacy = normalizeHomeFilterProfile({ id: 'fp_legacy_tags', name: '旧方案' } as Object)!;
+    assert.deepEqual(legacy.onlyTags, []);
+    assert.deepEqual(legacy.blockedTags, []);
+    assert.equal(summarizeHomeFilterProfile(legacy).totalTagCount, 0);
+    assert.equal(formatHomeFilterProfileStatsLine(legacy), '档位：不限 · 关键词 0 条');
+
+    const prof = normalizeHomeFilterProfile({
+      id: 'fp_tag_1',
+      name: '标签方案',
+      presetTier: 'custom',
+      onlyTags: [' 电影解说 ', '电影解说', 'Vlog', 'vlog', '', 123],
+      blockedTags: [' 广告 ', '广告', '/剧透/i'],
+      onlyKeywords: ['拉片'],
+      onlyUps: ['影视飓风'],
+      blockedZones: ['鬼畜']
+    } as Object)!;
+    assert.deepEqual(prof.onlyTags, ['电影解说', 'Vlog']);
+    assert.deepEqual(prof.blockedTags, ['广告', '/剧透/i']);
+    const stats = summarizeHomeFilterProfile(prof);
+    assert.equal(stats.onlyTagCount, 2);
+    assert.equal(stats.blockedTagCount, 2);
+    assert.equal(stats.totalTagCount, 4);
+    assert.equal(stats.totalRuleCount, 1 + 2 + 2 + 1 + 1);
+    assert.equal(
+      formatHomeFilterProfileStatsLine(prof),
+      '档位：自定义 · 仅看词 1 条 · 仅看标签 2 个 · 屏蔽标签 2 个 · 仅看UP 1 人 · 分区 1 项'
+    );
+    const preview = formatHomeFilterProfilePreview(prof, 2);
+    assert.equal(preview.includes('仅看标签：电影解说、Vlog'), true);
+    assert.equal(preview.includes('屏蔽标签：广告、/剧透/i'), true);
+
+    const cfg = defaultHomeFilterConfig();
+    cfg.enabled = true;
+    cfg.onlyTags = ['电影解说'];
+    cfg.blockedTags = ['悬疑'];
+    const p = HomeFilterEngine.createProfileFromConfig(cfg, 'fp_tag_live', '标签方案');
+    assert.deepEqual(p.onlyTags, ['电影解说']);
+    assert.deepEqual(p.blockedTags, ['悬疑']);
+    cfg.savedProfiles = [p];
+    cfg.activeProfileId = 'fp_tag_live';
+    cfg.onlyTags.push('科技');
+    cfg.blockedTags.push('日常');
+    const synced = HomeFilterEngine.syncActiveProfile(cfg);
+    assert.deepEqual(synced.savedProfiles[0].onlyTags, ['电影解说', '科技']);
+    assert.deepEqual(synced.savedProfiles[0].blockedTags, ['悬疑', '日常']);
+
+    const applied = HomeFilterEngine.applyProfile(defaultHomeFilterConfig(), synced.savedProfiles[0]);
+    assert.deepEqual(applied.onlyTags, ['电影解说', '科技']);
+    assert.deepEqual(applied.blockedTags, ['悬疑', '日常']);
+
+    const edited = cloneHomeFilterProfile(synced.savedProfiles[0]);
+    edited.onlyTags = ['Vlog'];
+    const upserted = HomeFilterEngine.upsertProfile(synced, edited, false);
+    assert.deepEqual(upserted.onlyTags, ['Vlog']);
+    assert.deepEqual(upserted.savedProfiles[0].onlyTags, ['Vlog']);
+    // Mutating clone must not leak back into original snapshot
+    edited.onlyTags.push('脏数据');
+    assert.deepEqual(upserted.savedProfiles[0].onlyTags, ['Vlog']);
+  });
+
+  it('parses API tags, caches keys and merges/imports tag rules through backup helpers', () => {
+    assert.deepEqual(normalizeVideoTagStrings([' A ', 'a', '', 1, 'B']), ['A', 'B']);
+    assert.deepEqual(
+      parseVideoTagNamesFromApi([
+        { tag_name: ' 电影解说 ' },
+        { tag_name: '电影解说' },
+        { tag_name: '悬疑' },
+        null
+      ] as Object),
+      ['电影解说', '悬疑']
+    );
+    assert.equal(videoTagCacheKey(' BV1abc ', 0), 'bv1abc');
+    assert.equal(videoTagCacheKey('', 12345), 'av_12345');
+    assert.equal(videoTagCacheKey('', 0), '');
+    assert.equal(filterNeedsVideoTagHydration(true, ['电影解说'], [], 'rcmd'), true);
+    assert.equal(filterNeedsVideoTagHydration(false, ['电影解说'], [], 'rcmd'), false);
+    assert.equal(filterNeedsVideoTagHydration(false, [], ['悬疑'], 'rcmd'), true);
+    assert.equal(filterNeedsVideoTagHydration(true, ['电影解说'], [], 'hot'), false);
+
+    const current = defaultAppSettings();
+    current.homeFilter.onlyTags = ['电影解说'];
+    current.homeFilter.blockedTags = ['广告'];
+    const merged = mergeBackupSettingsJsonPayload(current, {
+      homeFilter: {
+        onlyTags: ['Vlog', '电影解说'],
+        blockedTags: ['剧透', '广告'],
+        savedProfiles: [
+          { id: 'fp_tag_imp', name: '导入标签方案', onlyTags: ['电影解说'], blockedTags: ['悬疑'] }
+        ]
+      }
+    }, 'merge');
+    const mergedHf = merged['homeFilter'] as Record<string, Object>;
+    assert.deepEqual(mergedHf['onlyTags'], ['电影解说', 'Vlog']);
+    assert.deepEqual(mergedHf['blockedTags'], ['广告', '剧透']);
+    const mergedProfiles = mergedHf['savedProfiles'] as Array<Record<string, Object>>;
+    assert.deepEqual(mergedProfiles[0]['onlyTags'], ['电影解说']);
+    assert.deepEqual(mergedProfiles[0]['blockedTags'], ['悬疑']);
+
+    const importedTarget = defaultAppSettings();
+    const importRes = applyImportedFilterRulesToSettings(JSON.stringify({
+      schema: 'balabala_filter_rules_v1',
+      homeFilter: { onlyTags: ['电影解说'], blockedTags: ['广告'] }
+    }), importedTarget, 'merge');
+    assert.equal(importRes.ok, true);
+    assert.deepEqual(importedTarget.homeFilter.onlyTags, ['电影解说']);
+    assert.deepEqual(importedTarget.homeFilter.blockedTags, ['广告']);
+  });
+
+  it('guards #859 tag UI anchors, hydration wiring and zero literal Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const profileSheet = read('entry/src/main/ets/feature/settings/HomeFilterProfileSheet.ets');
+    const filterPage = read('entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets');
+    const engine = read('entry/src/main/ets/core/filter/HomeFilterEngine.ets');
+    const feedApi = read('entry/src/main/ets/core/api/BiliFeedApi.ets');
+    const hydrator = read('entry/src/main/ets/core/api/VideoTagHydrator.ets');
+    const tagRules = read('entry/src/main/ets/core/filter/HomeFilterTagRules.ets');
+    const prefs = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backup = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const cache = read('entry/src/main/ets/core/storage/HomeRcmdCache.ets');
+
+    for (const anchor of [
+      'home_filter_profile_add_only_tag_btn',
+      'home_filter_profile_add_blocked_tag_btn',
+      'home_filter_profile_tag_card',
+      'home_filter_profile_edit_blk_tag_',
+      'home_filter_profile_rm_blk_tag_',
+      'home_filter_profile_edit_only_tag_',
+      'home_filter_profile_rm_only_tag_'
+    ]) {
+      assert.equal(profileSheet.includes(anchor), true, 'HomeFilterProfileSheet missing tag anchor: ' + anchor);
+    }
+    for (const anchor of [
+      'home_filter_blocked_tags_row',
+      'home_filter_only_tags_row'
+    ]) {
+      assert.equal(filterPage.includes(anchor), true, 'SettingsFilterAiPages missing tag anchor: ' + anchor);
+    }
+    assert.equal(engine.includes('export function matchAnyVideoTag('), true);
+    assert.equal(engine.includes('blockedTags'), true);
+    assert.equal(engine.includes('onlyTags'), true);
+    assert.equal(feedApi.includes("VideoTagHydrator.hydrateForFilter(passRes.items, 'rcmd', 1800)"), true);
+    assert.equal(hydrator.includes('/x/tag/archive/tags'), true);
+    assert.equal(hydrator.includes('VIDEO_TAG_HYDRATE_CONCURRENCY'), true);
+    assert.equal(hydrator.includes('backoffUntilMs'), true);
+    assert.equal(tagRules.includes('filterNeedsVideoTagHydration('), true);
+    assert.equal(prefs.includes('blockedTags: string[];'), true);
+    assert.equal(prefs.includes('onlyTags: string[];'), true);
+    assert.equal(backup.includes("k === 'blockedTags'"), true);
+    assert.equal(backup.includes("k === 'onlyTags'"), true);
+    assert.equal(cache.includes('tags: Array.isArray(src.tags) ? src.tags.slice() : undefined'), true);
+    assert.equal(cache.includes("hf.onlyTags.join(',')"), true);
+    assert.equal(cache.includes("hf.blockedTags.join(',')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of [
+      ['HomeFilterTagRules.ets', tagRules],
+      ['VideoTagHydrator.ets', hydrator],
+      ['HomeFilterProfileSheet.ets', profileSheet],
+      ['SettingsFilterAiPages.ets', filterPage],
+      ['HomeFilterEngine.ets', engine],
+      ['HomeFilterProfileRules.ets', read('entry/src/main/ets/core/filter/HomeFilterProfileRules.ets')]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, label + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 463: WebDAV Auto Upload On Settings Mutation (#863)
+// ============================================================================
+describe('Suite 463: WebDAV Auto Upload On Settings Mutation (#863)', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+  const readyConfig = () => {
+    const cfg = defaultAppSettings();
+    cfg.webDavUrl = 'https://dav.jianguoyun.com/dav/';
+    cfg.webDavRemoteDir = 'BalaBala';
+    cfg.webDavUser = 'auto-sync@example.com';
+    cfg.webDavPass = 'app-password';
+    return cfg;
+  };
+
+  it('defaults auto sync off, persists merges and routes through general domain', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.webDavAutoSync, false);
+    assert.equal(classifyPrefsFieldDomain('webDavAutoSync'), 'general');
+
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    assert.equal(prefsSrc.includes('webDavAutoSync: boolean;'), true);
+    assert.equal(prefsSrc.includes("mergeBool('webDavAutoSync', def.webDavAutoSync)"), true);
+    assert.equal(prefsSrc.includes('next.webDavAutoSync = next.webDavAutoSync === true;'), true);
+
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    assert.equal(backupSrc.includes("'webDavAutoSync'"), true, 'fallback known keys must include webDavAutoSync');
+    const telemetrySrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    assert.equal(telemetrySrc.includes("'webDavAutoSync'"), true);
+
+    const enabled = readyConfig();
+    enabled.webDavAutoSync = true;
+    const bundleRaw = buildCloudBackupBundleJson(enabled, false, [], []);
+    const parsed = JSON.parse(bundleRaw) as Record<string, Record<string, unknown>>;
+    assert.equal(parsed['settings']['webDavAutoSync'], true);
+    assert.equal(inspectCloudBackupJson(bundleRaw, PrefsStore.knownSettingKeys()).unknownSettingCount, 0);
+  });
+
+  it('gates auto sync on explicit enable, complete config and plain backup path', () => {
+    const off = readyConfig();
+    assert.equal(resolveWebDavAutoSyncBlocker(off), 'disabled');
+    assert.equal(decideWebDavAutoSync(off, { ...off, themeMode: 'dark' }).trigger, false);
+    assert.equal(decideWebDavAutoSync(off, { ...off, themeMode: 'dark' }).reason, 'disabled');
+
+    const enabledNoCreds = readyConfig();
+    enabledNoCreds.webDavAutoSync = true;
+    enabledNoCreds.webDavPass = '';
+    assert.equal(isWebDavAutoSyncConfigReady(enabledNoCreds), false);
+    const incomplete = decideWebDavAutoSync(off, enabledNoCreds);
+    assert.equal(incomplete.trigger, false);
+    assert.equal(incomplete.reason, 'config_incomplete');
+    assert.equal(webDavAutoSyncSkipStatus('config_incomplete').includes('配置未完整'), true);
+
+    const enabled = readyConfig();
+    enabled.webDavAutoSync = true;
+    assert.equal(isWebDavAutoSyncConfigReady(enabled), true);
+    assert.equal(resolveWebDavAutoSyncBlocker(enabled), '');
+    const first = decideWebDavAutoSync(off, enabled);
+    assert.equal(first.trigger, true);
+    assert.equal(first.reason, 'enabled');
+    assert.equal(first.delayMs, WEBDAV_AUTO_SYNC_DEBOUNCE_MS);
+    assert.equal(WEBDAV_AUTO_SYNC_DEBOUNCE_MS, 4000);
+
+    const encrypted = readyConfig();
+    encrypted.webDavAutoSync = true;
+    encrypted.webDavBackupApiKeys = true;
+    encrypted.aiApiKey = 'sk-test-key';
+    assert.equal(requiresManualEncryptedBackup(encrypted), true);
+    const blocked = decideWebDavAutoSync(off, encrypted);
+    assert.equal(blocked.trigger, false);
+    assert.equal(blocked.reason, 'encrypted_keys_manual');
+    assert.equal(webDavAutoSyncSkipStatus('encrypted_keys_manual').includes('手动上传'), true);
+
+    const finishedWithoutKeys = readyConfig();
+    finishedWithoutKeys.webDavAutoSync = true;
+    finishedWithoutKeys.webDavBackupApiKeys = true;
+    assert.equal(requiresManualEncryptedBackup(finishedWithoutKeys), false);
+    assert.equal(resolveWebDavAutoSyncBlocker(finishedWithoutKeys), '');
+
+    const jgyRoot = readyConfig();
+    jgyRoot.webDavAutoSync = true;
+    jgyRoot.webDavRemoteDir = '';
+    assert.equal(isWebDavAutoSyncConfigReady(jgyRoot), false, 'Jianguoyun /dav/ root risk must block auto upload');
+    const plainHttp = readyConfig();
+    plainHttp.webDavAutoSync = true;
+    plainHttp.webDavUrl = 'http://dav.example.com/dav/';
+    assert.equal(isWebDavAutoSyncConfigReady(plainHttp), false, 'Public plaintext WebDAV must be rejected');
+    const lanHttp = readyConfig();
+    lanHttp.webDavAutoSync = true;
+    lanHttp.webDavUrl = 'http://192.168.1.50:5244/dav/';
+    assert.equal(isWebDavAutoSyncConfigReady(lanHttp), true);
+  });
+
+  it('triggers on settings changes, skips infrastructure-only edits, and resumes on config completion', () => {
+    const base = readyConfig();
+    base.webDavAutoSync = true;
+
+    const changed = { ...base, themeMode: 'dark', danmakuOn: false };
+    const decision = decideWebDavAutoSync(base, changed);
+    assert.equal(decision.trigger, true);
+    assert.equal(decision.reason, 'settings_changed');
+    assert.deepEqual(decision.changedKeys, ['themeMode', 'danmakuOn']);
+
+    const infraChanges = {
+      ...base,
+      webDavUrl: 'https://dav.jianguoyun.com/dav/Apps/',
+      webDavRemoteDir: 'Sync/BalaBala',
+      webDavUser: 'other@example.com',
+      webDavPass: 'next-pass',
+      webDavFileName: 'other.json',
+      webDavLastSyncAt: 123456,
+      webDavBackupApiKeys: true
+    };
+    const infraDecision = decideWebDavAutoSync(base, infraChanges);
+    assert.equal(infraDecision.trigger, false);
+    assert.equal(infraDecision.reason, 'infra_only');
+    assert.equal(infraDecision.changedKeys.length, 7);
+    assert.deepEqual(collectChangedSettingKeys(base, { ...base }), []);
+
+    const incomplete = readyConfig();
+    incomplete.webDavAutoSync = true;
+    incomplete.webDavUser = '';
+    const resumed = decideWebDavAutoSync(incomplete, base);
+    assert.equal(resumed.trigger, true);
+    assert.equal(resumed.reason, 'resumed');
+
+    const encrypted = readyConfig();
+    encrypted.webDavAutoSync = true;
+    encrypted.webDavBackupApiKeys = true;
+    encrypted.asrApiKey = 'asr-key';
+    const resumedPlain = decideWebDavAutoSync(encrypted, base);
+    assert.equal(resumedPlain.trigger, true);
+    assert.equal(resumedPlain.reason, 'resumed');
+
+    assert.equal(decideWebDavAutoSync(null, base).trigger, false);
+  });
+
+  it('evaluates backup content changes through the same safety gates and formats UI copy', () => {
+    const base = readyConfig();
+    base.webDavAutoSync = true;
+    const ok = decideWebDavAutoSyncForContentChange(base);
+    assert.equal(ok.trigger, true);
+    assert.equal(ok.reason, 'content_changed');
+
+    const disabled = { ...base, webDavAutoSync: false };
+    assert.equal(decideWebDavAutoSyncForContentChange(disabled).reason, 'disabled');
+    const incomplete = { ...base, webDavPass: '' };
+    assert.equal(decideWebDavAutoSyncForContentChange(incomplete).reason, 'config_incomplete');
+    const encrypted = { ...base, webDavBackupApiKeys: true, aiApiKey: 'ai-key' };
+    assert.equal(decideWebDavAutoSyncForContentChange(encrypted).reason, 'encrypted_keys_manual');
+
+    const subtitleReady = webDavAutoSyncSubtitle(base);
+    assert.equal(subtitleReady.includes('4 秒'), true);
+    assert.equal(subtitleReady.includes('Cookie'), true);
+    assert.equal(subtitleReady.includes('API Key'), true);
+    const subtitleIncomplete = webDavAutoSyncSubtitle(incomplete);
+    assert.equal(subtitleIncomplete.includes('服务地址、用户名与应用密码'), true);
+    const subtitleEncrypted = webDavAutoSyncSubtitle(encrypted);
+    assert.equal(subtitleEncrypted.includes('手动上传'), true);
+
+    const toastReady = webDavAutoSyncEnableToast(base);
+    assert.equal(toastReady.includes('已开启自动同步'), true);
+    assert.equal(webDavAutoSyncEnableToast(incomplete).includes('服务地址、用户名与应用密码'), true);
+    assert.equal(webDavAutoSyncEnableToast(encrypted).includes('手动上传'), true);
+  });
+
+  it('preserves device-local auto sync on backup restore and credential-preserving reset', () => {
+    const restoredLocal = { ...readyConfig(), webDavAutoSync: true };
+    const defaults = defaultAppSettings();
+    const keep = buildResetAppSettings(restoredLocal, defaults, { keepPersonalRules: true, keepCredentials: true });
+    assert.equal(keep.webDavAutoSync, true, 'keepCredentials reset must preserve auto sync preference');
+    const wipe = buildResetAppSettings(restoredLocal, defaults, { keepPersonalRules: true, keepCredentials: false });
+    assert.equal(wipe.webDavAutoSync, false, 'full reset must restore auto sync off');
+    assert.equal(buildResetAppSettings(restoredLocal, defaults).webDavAutoSync, true, 'default reset keeps credentials');
+
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    assert.equal(prefsSrc.includes('restored.webDavAutoSync = prev.webDavAutoSync;'), true);
+    const resetSrc = read('entry/src/main/ets/core/storage/PrefsResetHelper.ets');
+    assert.equal(resetSrc.includes('next.webDavAutoSync = current.webDavAutoSync;'), true);
+  });
+
+  it('wires settings/content hooks, debounced upload service, UI anchors and registry entry', () => {
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    assert.equal(prefsSrc.includes('static setAuxPrefsMutatedHook('), true);
+    assert.equal(prefsSrc.includes('PrefsStore.notifyAuxPrefsMutated();'), true);
+    const entrySrc = read('entry/src/main/ets/entryability/EntryAbility.ets');
+    assert.equal(entrySrc.includes('WebDavAutoSyncService.install();'), true);
+    assert.equal(entrySrc.includes('WebDavAutoSyncService.onSettingsMutated();'), true);
+    assert.equal(entrySrc.includes('WebDavAutoSyncService.onBackupContentMutated();'), true);
+
+    const serviceSrc = read('entry/src/main/ets/core/net/WebDavAutoSyncService.ets');
+    assert.equal(serviceSrc.includes('PrefsStore.exportCloudBackupJson(false)'), true);
+    assert.equal(serviceSrc.includes('WebDavClient.uploadBackup('), true);
+    assert.equal(serviceSrc.includes('latest.webDavLastSyncAt = Date.now();'), true);
+    assert.equal(serviceSrc.includes('pendingAfterUpload'), true);
+    assert.equal(serviceSrc.includes('cancelScheduled'), true);
+    assert.equal(serviceSrc.includes('if (!next.webDavAutoSync) {'), true, 'disabled auto sync must take zero-copy early return');
+
+    const pageSrc = read('entry/src/main/ets/feature/settings/SettingsWebDavPage.ets');
+    for (const anchor of ['webdav_auto_sync_toggle', 'webdav_auto_sync_status']) {
+      assert.equal(pageSrc.includes(`'${anchor}'`), true, `SettingsWebDavPage missing QA anchor: ${anchor}`);
+    }
+    assert.equal(pageSrc.includes('webDavAutoSyncSubtitle(this.cfg)'), true);
+    assert.equal(pageSrc.includes('WebDavAutoSyncService.cancelScheduled();'), true);
+    assert.equal(pageSrc.includes("this.recordAnchor('webdav_autosync', n);"), true);
+
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_webdav_autosync');
+    assert.ok(item !== undefined, 'sr_webdav_autosync must exist in SettingsRegistry');
+    assert.equal(item!.route, 'settings_webdav');
+    assert.equal(item!.anchorId, 'webdav_autosync');
+    assert.ok(matchSettingsSearchRank(item!, '自动同步', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '自动上传', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, 'WebDAV', false, false) > 0);
+  });
+
+  it('keeps all #863 touched files free of literal Emoji', () => {
+    const files = [
+      'entry/src/main/ets/core/net/WebDavAutoSyncRules.ets',
+      'entry/src/main/ets/core/net/WebDavAutoSyncService.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsResetHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/entryability/EntryAbility.ets',
+      'entry/src/main/ets/feature/settings/SettingsWebDavPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 464: Cross-Issue Synthesis & Shared Preferences Reconciliation (#859 / #863)
+// ============================================================================
+describe('Suite 464: Cross-Issue Synthesis & Shared Preferences Reconciliation (#859 / #863)', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+  it('keeps tag rules and WebDAV auto sync fields coexisting in defaults, backup bundle and merge', () => {
+    const current = defaultAppSettings();
+    current.webDavAutoSync = true;
+    current.homeFilter.enabled = true;
+    current.homeFilter.onlyTags = ['电影解说'];
+    current.homeFilter.blockedTags = ['广告'];
+    const bundleRaw = buildCloudBackupBundleJson(current, false, [], []);
+    const parsed = JSON.parse(bundleRaw) as Record<string, Record<string, unknown>>;
+    assert.equal(parsed['settings']['webDavAutoSync'], true);
+    const bundleFilter = parsed['settings']['homeFilter'] as Record<string, unknown>;
+    assert.deepEqual(bundleFilter['onlyTags'], ['电影解说']);
+    assert.deepEqual(bundleFilter['blockedTags'], ['广告']);
+    assert.equal(inspectCloudBackupJson(bundleRaw, PrefsStore.knownSettingKeys()).unknownSettingCount, 0);
+
+    const merged = mergeBackupSettingsJsonPayload(current, {
+      homeFilter: {
+        onlyTags: ['科技'],
+        blockedTags: ['剧透'],
+        savedProfiles: [
+          { id: 'fp_coexist', name: '共存方案', onlyTags: ['电影解说'], blockedTags: ['广告'] }
+        ]
+      },
+      webDavAutoSync: false
+    }, 'merge');
+    const mergedFilter = merged['homeFilter'] as Record<string, Object>;
+    assert.deepEqual(mergedFilter['onlyTags'], ['电影解说', '科技']);
+    assert.deepEqual(mergedFilter['blockedTags'], ['广告', '剧透']);
+    const mergedProfiles = mergedFilter['savedProfiles'] as Array<Record<string, Object>>;
+    assert.deepEqual(mergedProfiles[0]['onlyTags'], ['电影解说']);
+    assert.deepEqual(mergedProfiles[0]['blockedTags'], ['广告']);
+
+    const def = defaultAppSettings();
+    assert.equal(def.webDavAutoSync, false);
+    assert.deepEqual(def.homeFilter.onlyTags, []);
+    assert.deepEqual(def.homeFilter.blockedTags, []);
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('webDavAutoSync'), true);
+
+    const autoBase = defaultAppSettings();
+    autoBase.webDavUrl = 'https://dav.jianguoyun.com/dav/';
+    autoBase.webDavRemoteDir = 'BalaBala';
+    autoBase.webDavUser = 'auto-sync@example.com';
+    autoBase.webDavPass = 'app-password';
+    autoBase.webDavAutoSync = true;
+    const autoNext = defaultAppSettings();
+    autoNext.webDavUrl = autoBase.webDavUrl;
+    autoNext.webDavRemoteDir = autoBase.webDavRemoteDir;
+    autoNext.webDavUser = autoBase.webDavUser;
+    autoNext.webDavPass = autoBase.webDavPass;
+    autoNext.webDavAutoSync = true;
+    autoNext.homeFilter.onlyTags = ['电影解说'];
+    const tagChangeDecision = decideWebDavAutoSync(autoBase, autoNext);
+    assert.equal(tagChangeDecision.trigger, true, 'changing tag rules must trigger WebDAV auto upload');
+    assert.equal(tagChangeDecision.reason, 'settings_changed');
+    assert.deepEqual(tagChangeDecision.changedKeys, ['homeFilter']);
+  });
+
+  it('shares SettingsRegistry search and keeps tag filtering scoped to rcmd without touching zone feeds', () => {
+    const filterItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_home_filter');
+    const autoItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_webdav_autosync');
+    assert.ok(filterItem !== undefined && autoItem !== undefined);
+    assert.ok(matchSettingsSearchRank(filterItem!, '视频标签', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(filterItem!, '屏蔽标签', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(autoItem!, '自动同步', false, false) > 0);
+    assert.equal(autoItem!.route, 'settings_webdav');
+    assert.equal(filterItem!.route, 'settings_home_filter');
+
+    const origDisliked = PrefsStore.dislikedVideoCount;
+    const origFollowed = PrefsStore.loadFollowedMids;
+    try {
+      PrefsStore.dislikedVideoCount = () => 0;
+      PrefsStore.loadFollowedMids = () => [];
+      const cfg = defaultHomeFilterConfig();
+      cfg.enabled = true;
+      cfg.onlyTags = ['电影解说'];
+      cfg.blockedTags = ['悬疑'];
+      const items = [
+        makeVideoCard({ bvid: 'BV1_co_tag_ok', tname: '知识', tags: ['电影解说'] }),
+        makeVideoCard({ bvid: 'BV1_co_tag_block', tname: '知识', tags: ['电影解说', '悬疑'] }),
+        makeVideoCard({ bvid: 'BV1_co_tag_no_match', tname: '知识', tags: ['美食'] })
+      ];
+      assert.deepEqual(
+        HomeFilterEngine.filterVideos(items, cfg, [], [], 'rcmd').map((v: any) => v.bvid),
+        ['BV1_co_tag_ok']
+      );
+      assert.deepEqual(
+        HomeFilterEngine.filterVideos(items, cfg, [], [], 'zone').map((v: any) => v.bvid),
+        ['BV1_co_tag_ok', 'BV1_co_tag_block', 'BV1_co_tag_no_match'],
+        'explicit zone feeds must ignore homepage-only tag rules'
+      );
+    } finally {
+      PrefsStore.dislikedVideoCount = origDisliked;
+      PrefsStore.loadFollowedMids = origFollowed;
+    }
+  });
+
+  it('keeps every #859/#863 touched source free of literal Emoji and local paths', () => {
+    const files = [
+      'entry/src/main/ets/common/Types.ets',
+      'entry/src/main/ets/core/api/BiliFeedApi.ets',
+      'entry/src/main/ets/core/api/VideoTagHydrator.ets',
+      'entry/src/main/ets/core/filter/HomeFilterEngine.ets',
+      'entry/src/main/ets/core/filter/HomeFilterProfileRules.ets',
+      'entry/src/main/ets/core/filter/HomeFilterTagRules.ets',
+      'entry/src/main/ets/core/net/WebDavAutoSyncRules.ets',
+      'entry/src/main/ets/core/net/WebDavAutoSyncService.ets',
+      'entry/src/main/ets/core/storage/HomeRcmdCache.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsResetHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/entryability/EntryAbility.ets',
+      'entry/src/main/ets/feature/settings/HomeFilterProfileSheet.ets',
+      'entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/settings/SettingsWebDavPage.ets',
+      'entry/src/main/ets/feature/settings/UpListHelpers.ets'
     ];
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {
