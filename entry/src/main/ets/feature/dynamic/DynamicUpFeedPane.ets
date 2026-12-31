@@ -14,6 +14,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
+import { shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import {
   PULL_REFRESH_HOME_COLUMN_SPACE_VP,
   PULL_REFRESH_TRIGGER_OFFSET_VP,
@@ -1589,6 +1590,12 @@ export struct DynamicUpFeedPane {
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+      .onWillScroll((_xOffset: number, _yOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): OffsetResult | void => {
+        if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+          return { xOffset: 0, yOffset: 0 };
+        }
+        return undefined;
+      })
       .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
         const h: number = Number(n.height);
         if (Number.isFinite(h) && h > 160) {

@@ -14,6 +14,7 @@ import {
   DOCK_ALIGN_DEFAULT,
   DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
+  DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
   DOCK_MAX_CAPSULE_ITEMS,
@@ -273,6 +274,7 @@ export struct ShellPage {
   @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
+  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
   @StorageLink(StorageKeys.EFFECTIVE_UI_SCALE) effectiveUiScale: number = 1.0;
   @StorageLink('displayScaleRev') @Watch('onDisplayScaleRevChanged') displayScaleRev: number = 0;
   @StorageLink(StorageKeys.DOCK_DYNAMIC_BADGE_MODE) @Watch('onDockDynamicBadgeModeChanged')
@@ -828,6 +830,7 @@ export struct ShellPage {
       dockBottomOffsetVp: this.dockBottomOffsetVp,
       effectiveUiScale: this.effectiveUiScale,
       dockFollowSystemScale: this.dockFollowSystemScale,
+      dockFollowSystemHeight: this.dockFollowSystemHeight,
       customCapsuleCount: customCaps.length,
       customOrbCount: this.dockCustomOn ? countDockBottomOrbs(customSlots) : 0,
       customHasCapsule: this.dockCustomOn && customSlots.indexOf('capsule') >= 0 && customCaps.length > 0,

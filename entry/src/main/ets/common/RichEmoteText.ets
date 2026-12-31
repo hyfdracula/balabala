@@ -29,6 +29,11 @@ import {
   commentOverflowCache,
   shouldRetryOverflowBeforeParagraphMeasure
 } from '../core/comment/CommentFoldPolicy';
+import {
+  allocateAppMouseTextSelectionOwnerId,
+  markAppMouseTextSelectionPress,
+  shouldBlockScrollForAppMouseTextSelection
+} from '../core/comment/CommentCopyPolicy';
 import { EmoteImageCache } from '../core/storage/EmoteImageCache';
 import { PrefsStore } from '../core/storage/PrefsStore';
 
@@ -36,6 +41,21 @@ const NOOP_EDIT_MENU_OPTIONS: EditMenuOptions = {
   onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => menuItems,
   onMenuItemClick: (_menuItem: TextMenuItem, _range: TextRange): boolean => false
 };
+
+/**
+ * 统一判断可选字富文本上的鼠标左键拖选是否应阻断所属 List/Scroll 的用户滚动：
+ * - 仅用户输入源（拖动/惯性/边缘/滚轮/滚动条）拦截，程序化滚动照常放行；
+ * - 松手/取消/组件卸载即解除，避免选区仍高亮时滚动被永久锁死。
+ */
+export function shouldBlockSelectableTextMouseScroll(scrollSource: ScrollSource): boolean {
+  const isUserScrollSource: boolean = scrollSource === ScrollSource.DRAG ||
+    scrollSource === ScrollSource.FLING ||
+    scrollSource === ScrollSource.EDGE_EFFECT ||
+    scrollSource === ScrollSource.OTHER_USER_INPUT ||
+    scrollSource === ScrollSource.SCROLL_BAR ||
+    scrollSource === ScrollSource.SCROLL_BAR_FLING;
+  return shouldBlockScrollForAppMouseTextSelection(isUserScrollSource);
+}
 
 /**
  * B 站表情与站内链接富文本组件（支持全量官方、装扮、UP 专属内联表情及 B 站站内链接高亮直达）：
@@ -90,6 +110,8 @@ export struct RichEmoteText {
   private lastMeasuredHeightVp: number = 0;
   private lastEmittedOverflow: number = -1;
   private overflowCheckTimer: number = -1;
+  private readonly mouseSelectionOwnerId: number = allocateAppMouseTextSelectionOwnerId();
+  private mouseSelectionPressed: boolean = false;
   private overflowZeroLineRetried: boolean = false;
   private customEditMenuOptions: EditMenuOptions | null = null;
   private cachedSegContent: string = '';
@@ -163,6 +185,47 @@ export struct RichEmoteText {
 
   aboutToDisappear(): void {
     this.clearOverflowCheckTimer();
+    this.releaseMouseSelectionPress();
+  }
+
+  private pressMouseSelection(): void {
+    if (!this.copyable) {
+      return;
+    }
+    this.mouseSelectionPressed = true;
+    markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, true);
+  }
+
+  private releaseMouseSelectionPress(): void {
+    if (!this.mouseSelectionPressed) {
+      return;
+    }
+    this.mouseSelectionPressed = false;
+    markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, false);
+  }
+
+  private handleSelectableMouseTouch(ev: TouchEvent): void {
+    if (!this.copyable || ev.source !== SourceType.Mouse) {
+      return;
+    }
+    if (ev.type === TouchType.Down) {
+      this.pressMouseSelection();
+    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+      this.releaseMouseSelectionPress();
+    }
+  }
+
+  private handleSelectableMouseEvent(ev: MouseEvent): void {
+    if (!this.copyable) {
+      return;
+    }
+    if (ev.action === MouseAction.Press) {
+      if (ev.button === MouseButton.Left) {
+        this.pressMouseSelection();
+      }
+    } else if (ev.action === MouseAction.Release || ev.action === MouseAction.CANCEL) {
+      this.releaseMouseSelectionPress();
+    }
   }
 
   private clearOverflowCheckTimer(): void {
@@ -553,6 +616,12 @@ export struct RichEmoteText {
     .onCopy((copied: string) => {
       this.handleTextCopy(copied);
     })
+    .onTouch((ev: TouchEvent) => {
+      this.handleSelectableMouseTouch(ev);
+    })
+    .onMouse((ev: MouseEvent) => {
+      this.handleSelectableMouseEvent(ev);
+    })
   }
 
   @Builder
@@ -661,6 +730,12 @@ export struct RichEmoteText {
     })
     .onCopy((copied: string) => {
       this.handleTextCopy(copied);
+    })
+    .onTouch((ev: TouchEvent) => {
+      this.handleSelectableMouseTouch(ev);
+    })
+    .onMouse((ev: MouseEvent) => {
+      this.handleSelectableMouseEvent(ev);
     })
   }
 

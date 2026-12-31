@@ -1,5 +1,5 @@
 import { resolvePagePad } from './Adaptive';
-import { DOCK_BOTTOM_OFFSET_DEFAULT } from './DockConfig';
+import { DOCK_BOTTOM_OFFSET_DEFAULT, DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT } from './DockConfig';
 import { Haptics } from './Haptics';
 import {
   FLOATING_GLASS_INVERT_DEFAULT,
@@ -757,6 +757,7 @@ export struct ShellBottomSpacer {
 
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
   @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
   @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
@@ -777,7 +778,9 @@ export struct ShellBottomSpacer {
       this.baseExtraVp,
       this.dockBottomOffsetVp,
       isShellSideRailActive(this.tabletNavMode, this.winWidthVp),
-      audioOcc
+      audioOcc,
+      false,
+      this.dockFollowSystemHeight
     );
     return this.baseReserveVp > 0 ? Math.max(this.baseReserveVp, target) : target;
   }

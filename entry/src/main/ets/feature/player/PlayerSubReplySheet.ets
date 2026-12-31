@@ -25,7 +25,7 @@ import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { CommentTimestampBar, EmotePickerBar } from '../../common/RichEmoteText';
+import { CommentTimestampBar, EmotePickerBar, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
@@ -1293,6 +1293,12 @@ export struct PlayerSubReplySheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
+        .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { offsetRemain: 0 };
+          }
+          return undefined;
+        })
         .onScrollIndex((start: number, _end: number) => {
           this.scrollState.liveMainStart = start;
         })
@@ -1776,6 +1782,12 @@ export struct PlayerSubReplySheetView {
               .nestedScroll({
                 scrollForward: NestedScrollMode.SELF_FIRST,
                 scrollBackward: NestedScrollMode.SELF_FIRST
+              })
+              .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+                if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+                  return { offsetRemain: 0 };
+                }
+                return undefined;
               })
               .onScrollIndex((start: number, _end: number) => {
                 this.scrollState.liveDialogStart = start;

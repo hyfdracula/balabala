@@ -234,7 +234,10 @@ import {
   DanmakuThumbupResult
 } from '../../core/danmaku/DanmakuProto';
 import { shouldResetDanmakuOnCidChange } from '../../core/danmaku/DanmakuResilienceRules';
-import { shouldAutoRecoverPlayErrorOnDetailCid } from '../../core/api/PlayUrlResilienceRules';
+import {
+  shouldAutoRecoverPlayErrorOnDetailCid,
+  shouldRetryPrimaryPlayUrlAfterMiss
+} from '../../core/api/PlayUrlResilienceRules';
 import { shouldEnablePipDanmaku, shouldSyncDanmakuClockInBackground } from '../../core/danmaku/PipDanmakuRules';
 import { SystemPipDanmakuController } from '../../core/danmaku/SystemPipDanmakuController';
 import { DanmakuQuickPanel, danmakuColorHexOf } from '../../core/danmaku/DanmakuSettingsPanel';
@@ -16475,6 +16478,7 @@ export struct PlayerPage {
     let streamTask: Promise<PlayStreamBundle | null> | null = null;
     let mp4Task: Promise<string> | null = null;
     let attemptedStreamCid: number = 0;
+    let primaryPlayUrlRetryCount: number = 0;
     const cfgPre: AppSettings = PrefsStore.settings();
     const preferFastDirect: boolean = cfgPre.playerEngine === 'direct_mp4' && !this.audioOnlyMode;
     if (detail !== null) {
@@ -16750,6 +16754,7 @@ export struct PlayerPage {
 
     // 推荐流 / 历史 / 收藏等快照卡片携带的 cid 可能因 UP 主换源（常见于合集修订）失效返回 -404：
     // 在发兜底单流 MP4 或报「未能解析到可播放地址」前，先以权威 /x/web-interface/view 详情核验并自愈 cid。
+    let didAuthoritativeCidRetry: boolean = false;
     if (stream === null && directMp4 === '') {
       let authDetail: VideoDetailModel | null = reuseHistoryDetail ? null : resolveStoryHandoffDetail(
         this.detail,
@@ -16786,6 +16791,7 @@ export struct PlayerPage {
           return;
         }
         if (shouldRetryStreamWithAuthoritativeCid(staleAttemptCid, authCidRes)) {
+          didAuthoritativeCidRetry = true;
           const freshCid: number = authCidRes.cid;
           if (staleAttemptCid > 0) {
             PlayPreloadCache.recordStaleCidRedirect(bvid, staleAttemptCid, freshCid);
@@ -16865,6 +16871,31 @@ export struct PlayerPage {
         }
       }
       const fallbackCid: number = this.currentCid > 0 ? this.currentCid : activeCid;
+      // 预热/预取任务在首页点击瞬间即启动，若恰逢瞬时风控/连接抖动可能已以 null 结算；
+      // 主通道仅凭空流任务会直接落入弱 MP4 兜底并误报「未能解析到可播放地址」，此处对齐 StoryPage 补发一次主 playurl 重试。
+      if (shouldRetryPrimaryPlayUrlAfterMiss(
+        stream !== null,
+        directMp4,
+        didAuthoritativeCidRetry,
+        primaryPlayUrlRetryCount,
+        NetUtil.getCompactNetworkStatus().connected
+      ) && fallbackCid > 0) {
+        primaryPlayUrlRetryCount += 1;
+        DiagLog.record('PLAYER', 'prefetch_miss_playurl_retry bv=' + bvid + ' cid=' + String(fallbackCid));
+        stream = await BiliVideoApi.fetchPlayUrlAfterMiss(bvid, fallbackCid, this.currentQuality);
+        if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+          return;
+        }
+        if (stream !== null) {
+          PlayPreloadCache.prewarmBundle(stream, this.currentQuality, shouldAllowZeroOffsetPrewarm(resumeMs));
+          this.streamBundle = stream;
+          if (stream.durationMs > 0 && !this.hasPlayerDuration) {
+            this.durationMs = stream.durationMs;
+            this.onDurationUpdated();
+          }
+          directMp4 = stream.durlFallbackUrl;
+        }
+      }
       if (stream === null && directMp4 === '' && fallbackCid > 0) {
         directMp4 = await BiliVideoApi.fetchDirectMp4Url(bvid, fallbackCid, 64);
         if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {

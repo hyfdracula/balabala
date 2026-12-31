@@ -52,7 +52,7 @@ import { Motion } from '../../common/Motion';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { extractOfficialVerifyFromUserRaw } from '../../common/OfficialVerifyRules';
-import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { EmotePickerBar, RichEmoteText, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { SmartGrip } from '../../common/SmartGrip';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
@@ -3070,6 +3070,12 @@ export struct ArticleDetailPage {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
+        .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { offsetRemain: 0 };
+          }
+          return undefined;
+        })
         .onReachEnd(() => {
           void this.loadMoreSubReplies();
         })
@@ -3784,6 +3790,12 @@ export struct ArticleDetailPage {
             .cachedCount(8)
             .scrollBar(BarState.Off)
             .edgeEffect(EdgeEffect.Spring)
+            .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+              if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+                return { offsetRemain: 0 };
+              }
+              return undefined;
+            })
             .onScrollIndex((_start: number, end: number) => {
               if (shouldTriggerArticleListPreload(
                 end,

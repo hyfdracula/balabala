@@ -41,6 +41,11 @@ export const DOCK_ALIGN_DEFAULT: string = 'center';
 export const DOCK_WIDTH_DEFAULT: string = 'auto';
 export const DOCK_ACTIVE_BG_DEFAULT: boolean = true;
 export const DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT: boolean = false;
+export const DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT: boolean = false;
+/** HarmonyOS 6.1+ 官方悬浮式底部页签标准高度（vp），「跟随系统高度」开启后底栏高度与之对齐 */
+export const DOCK_SYSTEM_DEFAULT_HEIGHT_VP: number = 56;
+export const DOCK_BASE_HEIGHT_NORMAL_VP: number = 58;
+export const DOCK_BASE_HEIGHT_COMPACT_VP: number = 50;
 export const DOCK_BOTTOM_OFFSET_DEFAULT: number = 0;
 export const DOCK_BOTTOM_OFFSET_MIN: number = -28;
 export const DOCK_BOTTOM_OFFSET_MAX: number = 24;
@@ -282,6 +287,7 @@ export interface DockGeometryInput {
   dockBottomOffsetVp: number;
   effectiveUiScale: number;
   dockFollowSystemScale: boolean;
+  dockFollowSystemHeight?: boolean;
   customCapsuleCount: number;
   customOrbCount: number;
   customHasCapsule: boolean;
@@ -307,6 +313,22 @@ export interface DockGeometryMetrics {
 const DOCK_SM_BREAKPOINT_VP: number = 600;
 
 /**
+ * 解析底栏基础高度/圆钮直径（vp）：
+ * - 默认关闭「跟随系统高度」时严格保持原版 58vp（常规）与 50vp（紧凑/迷你档）零回归；
+ * - 开启后统一对齐 HarmonyOS 悬浮式底部页签标准高度 56vp，不再随紧凑档或迷你档降为 50vp。
+ */
+export function resolveDockBaseOrbSizeVp(
+  dockWidth: string,
+  compactViewport: boolean,
+  followSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT
+): number {
+  if (followSystemHeight === true) {
+    return DOCK_SYSTEM_DEFAULT_HEIGHT_VP;
+  }
+  return (dockWidth === 'mini' || compactViewport) ? DOCK_BASE_HEIGHT_COMPACT_VP : DOCK_BASE_HEIGHT_NORMAL_VP;
+}
+
+/**
  * 统一底栏几何尺寸纯逻辑计算引擎（ShellPage 主底栏、AudioMiniBar 与单测单一真相源）：
  * - `dockFollowSystemScale = false`：与原版 ShellPage 每一项尺寸、断点与边距保持逐像素等价（零回归）；
  * - `dockFollowSystemScale = true`：所有档位阈值（<360 / <370 / <400 / >=600）均按基准密度等效尺寸评估，
@@ -317,6 +339,7 @@ export function resolveDockGeometry(input: DockGeometryInput): DockGeometryMetri
   const winW: number = Number.isFinite(input.winWidthVp) && input.winWidthVp > 100 ? input.winWidthVp : 390;
   const winH: number = Number.isFinite(input.winHeightVp) && input.winHeightVp > 100 ? input.winHeightVp : 844;
   const followSys: boolean = input.dockFollowSystemScale === true;
+  const followSysHeight: boolean = input.dockFollowSystemHeight === true;
   const effScale: number = normalizeDockEffectiveScale(input.effectiveUiScale);
   const refW: number = resolveDockScaleRefWidthVp(winW, effScale, followSys);
   const compactViewport: boolean = resolveDockCompactViewport(winW, winH, effScale, followSys);
@@ -337,10 +360,10 @@ export function resolveDockGeometry(input: DockGeometryInput): DockGeometryMetri
   }
 
   // 2. 底栏高度 / 圆钮直径
-  const baseOrb: number = (dockWidth === 'mini' || compactViewport) ? 50 : 58;
+  const baseOrb: number = resolveDockBaseOrbSizeVp(dockWidth, compactViewport, followSysHeight);
   let orbSizeVp: number = baseOrb;
   if (!input.dockCustomOn) {
-    if (followSys) {
+    if (followSys || followSysHeight) {
       const sidePadDef: number = input.dockLayout === 'split' ? pagePad : 12;
       const orbCountDef: number = input.storyEntryOn ? 2 : 1;
       const minSafeCapDef: number = input.listenEntryOn ? 128 : 104;
@@ -590,7 +613,8 @@ export function isDockStyleTweaksDefault(
   dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT,
   dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT,
   dockDynamicBadgeMode: string = DOCK_DYNAMIC_BADGE_DEFAULT,
-  dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT
+  dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
+  dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT
 ): boolean {
   return normalizeDockLabelMode(dockLabelMode) === DOCK_LABEL_MODE_DEFAULT &&
     normalizeDockWidth(dockWidth) === DOCK_WIDTH_DEFAULT &&
@@ -600,7 +624,8 @@ export function isDockStyleTweaksDefault(
     dockActiveBg === DOCK_ACTIVE_BG_DEFAULT &&
     normalizeDockBottomOffset(dockBottomOffsetVp) === DOCK_BOTTOM_OFFSET_DEFAULT &&
     normalizeDockDynamicBadgeMode(dockDynamicBadgeMode) === DOCK_DYNAMIC_BADGE_DEFAULT &&
-    dockFollowSystemScale === DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
+    dockFollowSystemScale === DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT &&
+    dockFollowSystemHeight === DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
 }
 
 /**

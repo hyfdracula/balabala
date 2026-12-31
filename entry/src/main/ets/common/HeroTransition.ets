@@ -1,7 +1,7 @@
-import { componentUtils, curves, UIContext } from '@kit.ArkUI';
+import { componentUtils, curves, FrameNode, UIContext } from '@kit.ArkUI';
 import { AppCtx } from './AppCtx';
 import { BigImageSizeCache, BigImageSizeEntry } from './BigImageSizeRules';
-import { nextMonotonicBigImageTick } from './BigImageViewerRules';
+import { nextMonotonicBigImageTick, resolveHeroMeasuredRectVp } from './BigImageViewerRules';
 import { DiagLog } from './DiagLog';
 import { ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion } from './Motion';
 import { HeroSpringPairSpec, resolveHeroSpringSpec } from './PageTransitionPolicy';
@@ -499,51 +499,48 @@ export class HeroTransition {
       if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW <= 2 || rawH <= 2) {
         return null;
       }
-      const sx: number = (!ignoreScale && info.scale !== undefined && Number.isFinite(info.scale.x) && info.scale.x > 0.05)
-        ? info.scale.x
-        : 1.0;
-      const sy: number = (!ignoreScale && info.scale !== undefined && Number.isFinite(info.scale.y) && info.scale.y > 0.05)
-        ? info.scale.y
-        : 1.0;
+      const scaleX: number = info.scale !== undefined && Number.isFinite(info.scale.x) ? info.scale.x : 1.0;
+      const scaleY: number = info.scale !== undefined && Number.isFinite(info.scale.y) ? info.scale.y : 1.0;
       const tx: number = info.translate !== undefined && Number.isFinite(info.translate.x) ? info.translate.x : 0;
       const ty: number = info.translate !== undefined && Number.isFinite(info.translate.y) ? info.translate.y : 0;
       const wx: number = info.windowOffset !== undefined && Number.isFinite(info.windowOffset.x) ? info.windowOffset.x : 0;
       const wy: number = info.windowOffset !== undefined && Number.isFinite(info.windowOffset.y) ? info.windowOffset.y : 0;
 
-      const gapW: number = rawW * (1 - sx) * 0.5;
-      const gapH: number = rawH * (1 - sy) * 0.5;
-      const leftPx: number = wx + tx + gapW;
-      const topPx: number = wy + ty + gapH;
-      const widthPx: number = rawW * sx;
-      const heightPx: number = rawH * sy;
+      let hasTransformPos: boolean = false;
+      let transformLeftVp: number = 0;
+      let transformTopVp: number = 0;
+      if (!ignoreScale) {
+        try {
+          const fn: FrameNode | null = ctx.getFrameNodeById(nodeId);
+          if (fn !== null && fn.getUniqueId() > 0) {
+            const posT = fn.getPositionToWindowWithTransform();
+            if (posT !== undefined && posT !== null && Number.isFinite(posT.x) && Number.isFinite(posT.y)) {
+              hasTransformPos = true;
+              transformLeftVp = posT.x;
+              transformTopVp = posT.y;
+            }
+          }
+        } catch (_fnErr) {
+          hasTransformPos = false;
+        }
+      }
 
-      const leftVp: number = ctx.px2vp(leftPx);
-      const topVp: number = ctx.px2vp(topPx);
-      const widthVp: number = ctx.px2vp(widthPx);
-      const heightVp: number = ctx.px2vp(heightPx);
-
-      if (!Number.isFinite(leftVp) || !Number.isFinite(topVp) ||
-        !Number.isFinite(widthVp) || !Number.isFinite(heightVp)) {
-        return null;
-      }
-      if (widthVp < 18 || heightVp < 18) {
-        return null;
-      }
-      const winW: number = HeroTransition.currentWinW();
-      const winH: number = HeroTransition.currentWinH();
-      // 过滤完全滚出屏幕或超出合理视口范围的节点
-      if (leftVp + widthVp <= 2 || leftVp >= winW - 2 || topVp + heightVp <= 2 || topVp >= winH - 2) {
-        return null;
-      }
-      if (widthVp > winW + 24 || heightVp > winH + 24) {
-        return null;
-      }
-      return {
-        left: leftVp,
-        top: topVp,
-        width: widthVp,
-        height: heightVp
-      };
+      return resolveHeroMeasuredRectVp({
+        rawWidthVp: ctx.px2vp(rawW),
+        rawHeightVp: ctx.px2vp(rawH),
+        layoutLeftVp: ctx.px2vp(wx),
+        layoutTopVp: ctx.px2vp(wy),
+        transformLeftVp: transformLeftVp,
+        transformTopVp: transformTopVp,
+        hasTransformPos: hasTransformPos,
+        scaleX: scaleX,
+        scaleY: scaleY,
+        translateXOffsetVp: ctx.px2vp(tx),
+        translateYOffsetVp: ctx.px2vp(ty),
+        ignoreScale: ignoreScale,
+        winW: HeroTransition.currentWinW(),
+        winH: HeroTransition.currentWinH()
+      });
     } catch (_e) {
       return null;
     }
@@ -744,6 +741,7 @@ export class HeroTransition {
     const customGrip: boolean = AppStorage.get<boolean>('dockCustomSmartGrip') === true;
     const bottomOffset: number = AppStorage.get<number>(StorageKeys.DOCK_BOTTOM_OFFSET_VP) ?? 0;
     const followSysScale: boolean = AppStorage.get<boolean>(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) === true;
+    const followSysHeight: boolean = AppStorage.get<boolean>(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) === true;
     const effUiScale: number = AppStorage.get<number>(StorageKeys.EFFECTIVE_UI_SCALE) ?? 1.0;
     const tabletNavMode: string = AppStorage.get<string>(StorageKeys.TABLET_NAV_MODE) ?? 'bottom';
     const tabletNavCollapsed: boolean = AppStorage.get<boolean>(StorageKeys.TABLET_NAV_COLLAPSED) === true;
@@ -753,7 +751,8 @@ export class HeroTransition {
       (customOn ? '1' : '0') + '|' + searchPos + '|' + storyPos + '|' + barAlign + '|' +
       capKey + '|' + slotKey + '|' + bottomSlotsKey + '|' + topItemsKey + '|' + labelMode + '|' +
       (customGrip ? '1' : '0') + '|' + String(bottomOffset) + '|' +
-      (followSysScale ? '1' : '0') + '|' + String(Math.round(effUiScale * 100)) + '|' +
+      (followSysScale ? '1' : '0') + '|' + (followSysHeight ? '1' : '0') + '|' +
+      String(Math.round(effUiScale * 100)) + '|' +
       tabletNavMode + '|' + (tabletNavCollapsed ? '1' : '0') + '|' + String(shellTab);
   }
 

@@ -64,7 +64,7 @@ import {
   resolveSubPageBottomReserveVp
 } from '../../common/SafeAreaReservePolicy';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
-import { EmotePickerBar } from '../../common/RichEmoteText';
+import { EmotePickerBar, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -2150,6 +2150,12 @@ export struct MessagesPage {
         .nestedScroll({
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { offsetRemain: 0 };
+          }
+          return undefined;
         })
         .onReachEnd(() => {
           void this.loadMoreThreadReplies();

@@ -25,6 +25,100 @@ export type BigImageWillDismissAction = 'force_dismiss' | 'animate_close';
 
 export type BigImageOpenMountAction = 'mount_fresh' | 'reuse_visible' | 'cycle_desynced';
 
+export interface HeroMeasuredRectVp {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface HeroMeasuredRectInput {
+  rawWidthVp: number;
+  rawHeightVp: number;
+  layoutLeftVp: number;
+  layoutTopVp: number;
+  transformLeftVp?: number;
+  transformTopVp?: number;
+  hasTransformPos?: boolean;
+  scaleX: number;
+  scaleY: number;
+  translateXOffsetVp: number;
+  translateYOffsetVp: number;
+  ignoreScale: boolean;
+  winW: number;
+  winH: number;
+}
+
+/**
+ * 统一结算组件相对窗口左上角的实际视觉矩形（单位：vp，零 SDK 依赖）：
+ * - 鸿蒙 ArkUI 原生半模态 bindSheet（SheetPage）通过渲染层 translateY/translateX 定位抽屉，
+ *   其布局坐标 windowOffset 恒从 (0, 0) 起算，导致仅读 getRectangleById().windowOffset 时，
+ *   Story 评论区（及所有半模态/平移容器内的评论图片）展开与归位坐标向上/向左严重错位；
+ * - 当 ignoreScale 为 false 且提供有效 FrameNode.getPositionToWindowWithTransform()（vp）时，
+ *   直接采用含全部祖先与自身绘制变换的真实窗口视觉坐标，与根页 bindContentCover 坐标系精确对齐；
+ * - 当 ignoreScale 为 true（卡片/底栏圆钮按压态 clickEffect 去抖）或运行环境未提供 FrameNode 变换坐标时，
+ *   平滑回退至原有布局坐标 + 自身平移/缩放补偿公式，零回归影响既有卡片/搜索/Story 进退场转场。
+ */
+export function resolveHeroMeasuredRectVp(input: HeroMeasuredRectInput): HeroMeasuredRectVp | null {
+  if (!Number.isFinite(input.rawWidthVp) || !Number.isFinite(input.rawHeightVp) ||
+    input.rawWidthVp <= 0 || input.rawHeightVp <= 0) {
+    return null;
+  }
+  const sx: number = (!input.ignoreScale && Number.isFinite(input.scaleX) && input.scaleX > 0.05)
+    ? input.scaleX
+    : 1.0;
+  const sy: number = (!input.ignoreScale && Number.isFinite(input.scaleY) && input.scaleY > 0.05)
+    ? input.scaleY
+    : 1.0;
+  const widthVp: number = input.rawWidthVp * sx;
+  const heightVp: number = input.rawHeightVp * sy;
+
+  const useTransformPos: boolean = !input.ignoreScale &&
+    input.hasTransformPos === true &&
+    input.transformLeftVp !== undefined &&
+    input.transformTopVp !== undefined &&
+    Number.isFinite(input.transformLeftVp) &&
+    Number.isFinite(input.transformTopVp);
+
+  let leftVp: number;
+  let topVp: number;
+  if (useTransformPos) {
+    leftVp = input.transformLeftVp as number;
+    topVp = input.transformTopVp as number;
+  } else {
+    const baseLeft: number = Number.isFinite(input.layoutLeftVp) ? input.layoutLeftVp : 0;
+    const baseTop: number = Number.isFinite(input.layoutTopVp) ? input.layoutTopVp : 0;
+    const txVp: number = Number.isFinite(input.translateXOffsetVp) ? input.translateXOffsetVp : 0;
+    const tyVp: number = Number.isFinite(input.translateYOffsetVp) ? input.translateYOffsetVp : 0;
+    const gapW: number = input.rawWidthVp * (1 - sx) * 0.5;
+    const gapH: number = input.rawHeightVp * (1 - sy) * 0.5;
+    leftVp = baseLeft + txVp + gapW;
+    topVp = baseTop + tyVp + gapH;
+  }
+
+  if (!Number.isFinite(leftVp) || !Number.isFinite(topVp) ||
+    !Number.isFinite(widthVp) || !Number.isFinite(heightVp)) {
+    return null;
+  }
+  if (widthVp < 18 || heightVp < 18) {
+    return null;
+  }
+  const winW: number = Number.isFinite(input.winW) && input.winW > 100 ? input.winW : 390;
+  const winH: number = Number.isFinite(input.winH) && input.winH > 100 ? input.winH : 844;
+  if (leftVp + widthVp <= 2 || leftVp >= winW - 2 || topVp + heightVp <= 2 || topVp >= winH - 2) {
+    return null;
+  }
+  if (widthVp > winW + 24 || heightVp > winH + 24) {
+    return null;
+  }
+  return {
+    left: leftVp,
+    top: topVp,
+    width: widthVp,
+    height: heightVp
+  };
+}
+
 /**
  * 规范化可能来自 ArkUI 卸载竞态的空值图片链接，始终返回非 undefined 字符串。
  */

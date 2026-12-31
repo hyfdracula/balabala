@@ -734,7 +734,8 @@ export class BiliHttp {
     if (!forceRefresh && freshInMem) {
       return BiliHttp.wbiMixin;
     }
-    if (!forceRefresh && BiliHttp.wbiPending !== null) {
+    if (BiliHttp.wbiPending !== null) {
+      // 并发风控（-352/-412）触发的强制刷新合并到同一在途 /nav 请求，避免多路 playurl 同时打爆密钥刷新接口
       return BiliHttp.wbiPending;
     }
     BiliHttp.wbiPending = (async (): Promise<string> => {

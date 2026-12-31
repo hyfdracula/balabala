@@ -12,6 +12,7 @@ import {
   DOCK_BOTTOM_OFFSET_PRESETS,
   DOCK_CUSTOM_VERSION_CURRENT,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
+  DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
   DOCK_MAX_BOTTOM_ORBS,
@@ -22,6 +23,7 @@ import {
   DOCK_MAX_TOP_ITEMS,
   DOCK_PRIMARY_IDS,
   DOCK_SEARCH_POS_DEFAULT,
+  DOCK_SYSTEM_DEFAULT_HEIGHT_VP,
   DOCK_STORY_POS_DEFAULT,
   DOCK_WIDTH_DEFAULT,
   DockBottomOffsetPreset,
@@ -44,7 +46,9 @@ import {
   makeDockOrbToken,
   needsFallbackTopSettings,
   normalizeDockBottomOffset,
+  resolveDockBaseOrbSizeVp,
   resolveDockBottomMarginVp,
+  resolveDockCompactViewport,
   shouldAccentDockItemIcon,
   shouldInsertDockSplitPreviewSpacer,
   shouldShowDockActiveBg
@@ -537,14 +541,26 @@ export struct SettingsDockCustomPage {
   }
 
   private previewOrbSize(): number {
+    const baseHeight: number = this.currentDockHeightVp();
+    const scaled: number = Math.max(30, Math.round(baseHeight * 41 / 58));
     const d: number = this.previewDockDensity();
     if (d >= 2) {
-      return 33;
+      return Math.min(33, scaled);
     }
     if (d === 1) {
-      return 36;
+      return Math.min(36, scaled);
     }
-    return 41;
+    return scaled;
+  }
+
+  private currentDockHeightVp(): number {
+    const compact: boolean = resolveDockCompactViewport(
+      this.winWidthVp,
+      this.winHeightVp,
+      this.effectiveUiScale,
+      this.cfg.dockFollowSystemScale
+    );
+    return resolveDockBaseOrbSizeVp(this.cfg.dockWidth, compact, this.cfg.dockFollowSystemHeight);
   }
 
   private previewCapItemMinW(): number {
@@ -675,7 +691,8 @@ export struct SettingsDockCustomPage {
       this.cfg.dockActiveBg,
       this.cfg.dockBottomOffsetVp,
       this.cfg.dockDynamicBadgeMode,
-      this.cfg.dockFollowSystemScale
+      this.cfg.dockFollowSystemScale,
+      this.cfg.dockFollowSystemHeight
     ) && normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_DEFAULT;
   }
 
@@ -698,6 +715,7 @@ export struct SettingsDockCustomPage {
       c.dockActiveBg = DOCK_ACTIVE_BG_DEFAULT;
       c.dockBottomOffsetVp = DOCK_BOTTOM_OFFSET_DEFAULT;
       c.dockFollowSystemScale = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
+      c.dockFollowSystemHeight = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
       c.dockDynamicBadgeMode = DOCK_DYNAMIC_BADGE_DEFAULT;
       c.tabletNavMode = TABLET_NAV_MODE_DEFAULT;
     });
@@ -3029,7 +3047,8 @@ export struct SettingsDockCustomPage {
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.fg)
                         Text('当前距屏底 ' + String(resolveDockBottomMarginVp(this.bottomInset, false, this.dockOffsetDraft)) +
-                          ' vp（系统安全区 ' + String(this.bottomInset) + ' vp），负值下移贴底、正值上移抬高')
+                          ' vp（系统安全区 ' + String(this.bottomInset) + ' vp，底栏高 ' + String(this.currentDockHeightVp()) +
+                          ' vp），负值下移贴底、正值上移抬高')
                           .fontSize(11.5)
                           .fontColor(Tokens.dim2)
                           .lineHeight(16)
@@ -3163,6 +3182,25 @@ export struct SettingsDockCustomPage {
                     }
                   })
                     .id('dock_custom_follow_sys_scale_toggle')
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                    title: '跟随系统高度',
+                    subtitle: this.cfg.dockFollowSystemHeight
+                      ? '已开启：底栏对齐系统悬浮式底部页签标准高度 ' + String(DOCK_SYSTEM_DEFAULT_HEIGHT_VP) + ' vp'
+                      : '关闭时保持当前 ' + String(this.currentDockHeightVp()) + ' vp；开启后统一对齐系统默认高度 ' +
+                        String(DOCK_SYSTEM_DEFAULT_HEIGHT_VP) + ' vp',
+                    isOn: this.cfg.dockFollowSystemHeight,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => {
+                        c.dockFollowSystemHeight = v;
+                      });
+                      Toast.ok(v ? '已开启跟随系统高度' : '已恢复自定义底栏高度');
+                    }
+                  })
+                    .id('dock_custom_follow_sys_height_toggle')
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.paintpalette'),

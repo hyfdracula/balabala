@@ -66,6 +66,7 @@ export class StorageKeys {
   static readonly DOCK_ACTIVE_BG: string = 'dockActiveBg';
   static readonly DOCK_BOTTOM_OFFSET_VP: string = 'dockBottomOffsetVp';
   static readonly DOCK_FOLLOW_SYSTEM_SCALE: string = 'dockFollowSystemScale';
+  static readonly DOCK_FOLLOW_SYSTEM_HEIGHT: string = 'dockFollowSystemHeight';
   static readonly DOCK_DYNAMIC_BADGE_MODE: string = 'dockDynamicBadgeMode';
   static readonly TABLET_NAV_MODE: string = 'tabletNavMode';
   static readonly TABLET_NAV_COLLAPSED: string = 'tabletNavCollapsed';

@@ -702,6 +702,14 @@ export class BiliVideoApi {
     return null;
   }
 
+  /**
+   * 预热/预取任务返回空流后，播放页补发的一次主 playurl 解析（带短退避，避开瞬时风控/限频窗口）。
+   */
+  static async fetchPlayUrlAfterMiss(bvid: string, cid: number, qn: number = 80): Promise<PlayStreamBundle | null> {
+    await BiliVideoApi.sleepMs(resolvePlayUrlRetryDelayMs(0, 0));
+    return BiliVideoApi.fetchPlayUrl(bvid, cid, qn);
+  }
+
   /** 拉取纯 MP4 可直播流（作为 AVPlayer 双重兜底与离线缓存源） */
   static async fetchDirectMp4Url(bvid: string, cid: number, qn: number = 64): Promise<string> {
     const urls: string[] = await BiliVideoApi.fetchCastPlayUrls(bvid, cid, qn, 0);
@@ -819,6 +827,7 @@ export class BiliVideoApi {
       }
     }
     const netConnectedCast: boolean = NetUtil.getCompactNetworkStatus().connected;
+    let lastCastRes: HttpJsonResult = html5Res;
     if (shouldFallbackToClassicPlayUrl({
       ok: html5Res.ok,
       statusCode: html5Res.statusCode,
@@ -829,10 +838,39 @@ export class BiliVideoApi {
         BILI_API_BASE + '/x/player/playurl',
         html5Params
       );
+      lastCastRes = classicHtml5Res;
       if (classicHtml5Res.ok && classicHtml5Res.raw !== null) {
         const classicHtml5Meta: CastStreamMeta = parseDurlMeta(asObj(classicHtml5Res.raw['data']));
         if (classicHtml5Meta.urls.length > 0) {
           return classicHtml5Meta;
+        }
+      }
+    }
+    // 登录态账号凭据失效/风控（-101/-401/-403/-352/-412）时剥离 Cookie 以游客态保底解析单流 MP4
+    if (shouldFallbackToGuestClassicPlayUrl(
+      BiliHttp.hasLoginCookie(),
+      lastCastRes.code,
+      lastCastRes.statusCode,
+      netConnectedCast
+    )) {
+      const guestHtml5Params: Record<string, string> = {
+        'bvid': bvid,
+        'cid': String(cid),
+        'qn': String(cappedQn),
+        'fnval': '1',
+        'platform': 'html5',
+        'high_quality': '1',
+        'try_look': '1'
+      };
+      const guestHtml5Res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/player/playurl',
+        guestHtml5Params,
+        { '__guest__': '1' }
+      );
+      if (guestHtml5Res.ok && guestHtml5Res.raw !== null) {
+        const guestHtml5Meta: CastStreamMeta = parseDurlMeta(asObj(guestHtml5Res.raw['data']));
+        if (guestHtml5Meta.urls.length > 0) {
+          return guestHtml5Meta;
         }
       }
     }
@@ -879,6 +917,26 @@ export class BiliVideoApi {
       stdRes = await BiliHttp.getJson(
         BILI_API_BASE + '/x/player/playurl',
         stdParams
+      );
+    }
+    if ((!stdRes.ok || stdRes.raw === null) && shouldFallbackToGuestClassicPlayUrl(
+      BiliHttp.hasLoginCookie(),
+      stdRes.code,
+      stdRes.statusCode,
+      NetUtil.getCompactNetworkStatus().connected
+    )) {
+      const guestStdParams: Record<string, string> = {
+        'bvid': bvid,
+        'cid': String(cid),
+        'qn': String(cappedQn),
+        'fnval': '1',
+        'fnver': '0',
+        'try_look': '1'
+      };
+      stdRes = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/player/playurl',
+        guestStdParams,
+        { '__guest__': '1' }
       );
     }
     if (!stdRes.ok || stdRes.raw === null) {

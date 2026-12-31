@@ -4,7 +4,12 @@ import {
   parseBiliLink,
   unwrapSocialBridgeBiliUrl
 } from './BiliLinkParser';
-import { DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT, resolveDockCompactViewport } from './DockConfig';
+import {
+  DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
+  DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
+  resolveDockBaseOrbSizeVp,
+  resolveDockCompactViewport
+} from './DockConfig';
 
 export const CLIPBOARD_LINK_PROMPT_DEFAULT: boolean = true;
 export const CLIPBOARD_BANNER_AUTO_HIDE_MS: number = 10000;
@@ -76,6 +81,7 @@ export interface ClipboardBannerOffsetInput {
   audioBottomBarActive: boolean;
   effectiveUiScale?: number;
   dockFollowSystemScale?: boolean;
+  dockFollowSystemHeight?: boolean;
 }
 
 function unescapeClipboardShareText(raw: string): string {
@@ -510,7 +516,11 @@ export function resolveClipboardBannerBottomVp(input: ClipboardBannerOffsetInput
   if (input.sideRailActive || (input.dockAutoHide && input.dockHidden)) {
     return Math.max(14, safeBottom + 14) + extraAudioBar;
   }
-  const orbSize: number = (input.dockWidth === 'mini' || compact) ? 50 : 58;
+  const orbSize: number = resolveDockBaseOrbSizeVp(
+    input.dockWidth,
+    compact,
+    input.dockFollowSystemHeight ?? DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT
+  );
   const userOffset: number = Number.isFinite(input.dockBottomOffsetVp)
     ? Math.max(-16, Math.min(24, input.dockBottomOffsetVp))
     : 0;

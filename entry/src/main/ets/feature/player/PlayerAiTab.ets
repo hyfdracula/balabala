@@ -1,6 +1,7 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { extractFirstTimestampSec, MarkdownTextView, stripLeadingTimestamp } from '../../common/MarkdownText';
+import { shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { Mat } from '../../common/Mat';
 import { AiFlowGlow } from '../../common/MotionWidgets';
 import { SlidingSegment } from '../../common/SlidingSegment';
@@ -892,6 +893,9 @@ export struct PlayerAiTabView {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .onWillScroll((_xOffset: number, yOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): OffsetResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { xOffset: 0, yOffset: 0 };
+          }
           if (this.shouldBlockScrollForStageDrag(yOffset, scrollSource)) {
             return { xOffset: 0, yOffset: 0 };
           }

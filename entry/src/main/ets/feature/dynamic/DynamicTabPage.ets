@@ -65,7 +65,7 @@ import {
 } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
-import { EmotePickerBar } from '../../common/RichEmoteText';
+import { EmotePickerBar, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { resolveTabReselectDecision } from '../../common/TabReselectRefreshPolicy';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -4289,6 +4289,12 @@ export struct DynamicTabPage {
         .layoutWeight(1)
         .width('100%')
         .scrollBar(BarState.Off)
+        .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { offsetRemain: 0 };
+          }
+          return undefined;
+        })
       }
 
       Column({ space: 6 }) {

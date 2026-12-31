@@ -2,6 +2,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { MarkdownTextView } from '../../common/MarkdownText';
+import { shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { Mat } from '../../common/Mat';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -678,6 +679,9 @@ export struct AiSubtitleChatView {
       .scrollBar(BarState.Auto)
       .edgeEffect(EdgeEffect.Spring)
       .onWillScroll((_xOffset: number, yOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource) => {
+        if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+          return;
+        }
         if (scrollSource === ScrollSource.DRAG && yOffset < -2) {
           this.autoFollowBottom = false;
         }

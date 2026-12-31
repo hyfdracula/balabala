@@ -1,5 +1,7 @@
 import {
   DOCK_BOTTOM_OFFSET_DEFAULT,
+  DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
+  resolveDockBaseOrbSizeVp,
   resolveDockBottomMarginVp,
   resolveDockContentReserveVp
 } from './DockConfig';
@@ -125,7 +127,8 @@ export function resolveShellTabBottomReserveVp(
   dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT,
   sideRailActive: boolean = false,
   audioBottomBarActive: boolean = false,
-  compactViewport: boolean = false
+  compactViewport: boolean = false,
+  dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT
 ): number {
   const safeInset: number = Number.isFinite(bottomInset) ? Math.max(0, bottomInset) : 20;
   const safeExtra: number = Number.isFinite(baseExtraVp) ? Math.max(0, baseExtraVp) : 18;
@@ -150,7 +153,7 @@ export function resolveShellTabBottomReserveVp(
     return dockReserve;
   }
   const actualDockMargin: number = resolveDockBottomMarginVp(safeInset, compactViewport, dockBottomOffsetVp);
-  const orbSize: number = compactViewport ? 50 : 58;
+  const orbSize: number = resolveDockBaseOrbSizeVp('auto', compactViewport, dockFollowSystemHeight);
   const stackedMiniBarTop: number = actualDockMargin + orbSize + AUDIO_MINI_BAR_GAP_VP + AUDIO_MINI_BAR_HEIGHT_VP;
   return Math.max(dockReserve, stackedMiniBarTop + 16);
 }

@@ -9,6 +9,8 @@ import { resolveSubPageAudioBottomMaskHeightVp } from '../../common/SafeAreaRese
 import {
   DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
+  DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
+  resolveDockBaseOrbSizeVp,
   resolveDockBottomMarginVp,
   resolveDockCompactViewport
 } from '../../common/DockConfig';
@@ -103,6 +105,7 @@ export struct AudioMiniBar {
   @StorageLink('dockHidden') @Watch('onDockLayoutChanged') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) @Watch('onDockLayoutChanged') dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) @Watch('onDockLayoutChanged') dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
+  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) @Watch('onDockLayoutChanged') dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
   @StorageLink(StorageKeys.EFFECTIVE_UI_SCALE) @Watch('onViewportMetricsChanged') effectiveUiScale: number = 1.0;
   @StorageLink(StorageKeys.TABLET_NAV_MODE) @Watch('onDockLayoutChanged') tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
 
@@ -444,7 +447,7 @@ export struct AudioMiniBar {
       isShellSideRailActive(this.tabletNavMode, this.winWidthVp)) {
       return Math.max(10, this.bottomInset + 10);
     }
-    const orbSize: number = (this.dockWidth === 'mini' || compact) ? 50 : 58;
+    const orbSize: number = resolveDockBaseOrbSizeVp(this.dockWidth, compact, this.dockFollowSystemHeight);
     const dockMargin: number = resolveDockBottomMarginVp(this.bottomInset, compact, this.dockBottomOffsetVp);
     return dockMargin + orbSize + AUDIO_MINI_BAR_DOCK_GAP_VP;
   }

@@ -25,6 +25,7 @@ export const PREVIEW_DESC_TOGGLE_MIN_LENGTH: number = 72;
 export interface IntroDescCopyGuardState {
   textSelecting: boolean;
   selectingOnTouchDown: boolean;
+  descMousePressing: boolean;
   lastLinkTapAt: number;
   lastSelectionGuardAt: number;
   titleLongPressActive: boolean;
@@ -35,6 +36,7 @@ export function createIntroDescCopyGuardState(): IntroDescCopyGuardState {
   return {
     textSelecting: false,
     selectingOnTouchDown: false,
+    descMousePressing: false,
     lastLinkTapAt: 0,
     lastSelectionGuardAt: 0,
     titleLongPressActive: false,
@@ -153,6 +155,28 @@ export function markIntroDescTouchDown(state: IntroDescCopyGuardState): void {
   state.selectingOnTouchDown = state.textSelecting;
 }
 
+/**
+ * 记录鼠标在简介正文上的按住/松开状态：
+ * 用于鼠标左键拖选文字期间阻断简介 List 的拖动滚动（滚轮/滚动条不受影响），
+ * 避免桌面/2in1 场景下系统把鼠标左键拖动同时分发给 Text 选字与 List 滚动。
+ */
+export function markIntroDescMousePress(state: IntroDescCopyGuardState, pressing: boolean): void {
+  state.descMousePressing = pressing;
+}
+
+/**
+ * 简介正文处于鼠标左键按住状态时，是否阻断简介 List 的用户滚动：
+ * - 仅阻断鼠标拖选期间由用户输入触发的滚动（拖动/惯性/滚轮/滚动条），
+ *   放行程序化滚动（SCROLLER/SCROLLER_ANIMATION）与松手后的后续正常滚动；
+ * - 松手后（含取消/失焦兜底）立即放行，不依赖选区是否仍然保留。
+ */
+export function shouldBlockIntroListScrollForDescMouseSelection(
+  state: IntroDescCopyGuardState,
+  isUserScrollSource: boolean
+): boolean {
+  return state.descMousePressing && isUserScrollSource;
+}
+
 /** 记录点击简介内可跳转链接，短时阻断外层展开/收起切换 */
 export function markIntroDescLinkTap(state: IntroDescCopyGuardState, nowMs: number): void {
   const ts: number = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : 0;
@@ -197,6 +221,7 @@ export function markIntroDescCopied(state: IntroDescCopyGuardState, nowMs: numbe
 export function resetIntroDescCopyGuard(state: IntroDescCopyGuardState): void {
   state.textSelecting = false;
   state.selectingOnTouchDown = false;
+  state.descMousePressing = false;
   state.lastLinkTapAt = 0;
   state.lastSelectionGuardAt = 0;
   state.titleLongPressActive = false;

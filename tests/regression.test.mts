@@ -1312,6 +1312,7 @@ import {
   resolveBigImageOpenMountAction,
   resolveBigImagePaneTargetUrl,
   resolveBigImageSingleThumbUrl,
+  resolveHeroMeasuredRectVp,
   shouldHandleBigImageOpenTick,
   shouldScheduleBigImageDisappearCleanup
 } from '../entry/src/main/ets/common/BigImageViewerRules.ets';
@@ -1397,6 +1398,7 @@ import {
   DOCK_BOTTOM_OFFSET_MAX,
   DOCK_BOTTOM_OFFSET_MIN,
   DOCK_BOTTOM_OFFSET_PRESETS,
+  DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
   DOCK_ITEM_CATALOG,
   DOCK_LABEL_MODE_DEFAULT,
@@ -1404,6 +1406,7 @@ import {
   DOCK_MAX_CAPSULE_ITEMS,
   DOCK_MAX_SPACERS,
   DOCK_MAX_TOP_ITEMS,
+  DOCK_SYSTEM_DEFAULT_HEIGHT_VP,
   DOCK_WIDTH_DEFAULT,
   detectDockPresetId,
   dockBottomOffsetBadge,
@@ -1415,6 +1418,7 @@ import {
   normalizeDockEffectiveScale,
   normalizeDockLayoutV2,
   normalizeDockWidth,
+  resolveDockBaseOrbSizeVp,
   resolveDockBaseBottomMarginVp,
   resolveDockBottomMarginVp,
   resolveDockCollapseTranslateYVp,
@@ -1736,21 +1740,29 @@ import {
   COMMENT_COPY_WHOLE,
   COMMENT_LONG_PRESS_DURATION_MS,
   COMMENT_TAP_GUARD_COOLDOWN_MS,
+  allocateAppMouseTextSelectionOwnerId,
+  allocateMouseTextSelectionOwnerId,
   commentCopyModeLabel,
   commentCopyModeShortLabel,
   commentCopyModeSubtitle,
   commentCopyModeToastFeedback,
   createCommentTapGuardState,
+  createMouseTextSelectionPressState,
+  isMouseTextSelectionPressing,
+  markAppMouseTextSelectionPress,
   markCommentCardTouchDown,
   markCommentCardTouchFinish,
   markCommentLongPressEnd,
   markCommentLongPressStart,
   markCommentTextCopied,
   markCommentTextSelectionChange,
+  markMouseTextSelectionPress,
   normalizeCommentCopyMode,
   resetCommentTapGuard,
   resolveCommentCopyToastText,
   shouldBlockCommentCardTap,
+  shouldBlockScrollForAppMouseTextSelection,
+  shouldBlockScrollForMouseTextSelection,
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../entry/src/main/ets/core/comment/CommentCopyPolicy.ets';
@@ -2217,6 +2229,7 @@ import {
 import {
   hasPlayableStreamBundleMedia,
   isDefinitivePlayUrlBusinessError,
+  isPlayUrlGuestFallbackableError,
   isPlayUrlRiskControlError,
   isPlayUrlTransientRetryableError,
   isWbiRefreshableError,
@@ -2225,6 +2238,7 @@ import {
   shouldFallbackToClassicPlayUrl,
   shouldFallbackToGuestClassicPlayUrl,
   shouldFallbackToSimplifiedClassicDash,
+  shouldRetryPrimaryPlayUrlAfterMiss,
   shouldRetryPlayUrlOnWbi
 } from '../entry/src/main/ets/core/api/PlayUrlResilienceRules.ets';
 import {
@@ -4179,6 +4193,7 @@ import {
   PREVIEW_DESC_TOGGLE_MIN_LENGTH,
   markIntroDescCopied,
   markIntroDescLinkTap,
+  markIntroDescMousePress,
   markIntroDescSelectionChange,
   markIntroDescTouchDown,
   markIntroTitleLongPressCancel,
@@ -4195,6 +4210,7 @@ import {
   resolveIntroTitleCopyToast,
   shouldAllowIntroDescBodyTapExpand,
   shouldAllowIntroHeaderTapToggle,
+  shouldBlockIntroListScrollForDescMouseSelection,
   shouldEnableIntroDescCopy,
   shouldEnableIntroTitleCopy,
   shouldShowPreviewDescToggle
@@ -83677,6 +83693,739 @@ describe('Suite 443: Cross-Issue Synthesis & Sibling Reconciliation (#810 / #823
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {
       const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+describe('Suite 444: Story & bindSheet Comment Image Hero Transform-Aware Coordinate Measurement (#835)', () => {
+  it('resolves bindSheet SheetPage translateY/translateX offsets via FrameNode transform coordinates while preserving ignoreScale resting layout', () => {
+    // 1. Story comment bindSheet half-open (74%): SheetPage render translateY = +242.7vp
+    const storyHalf = resolveHeroMeasuredRectVp({
+      rawWidthVp: 72,
+      rawHeightVp: 72,
+      layoutLeftVp: 58.0,
+      layoutTopVp: 272.3,
+      transformLeftVp: 58.0,
+      transformTopVp: 515.0,
+      hasTransformPos: true,
+      scaleX: 1.0,
+      scaleY: 1.0,
+      translateXOffsetVp: 0,
+      translateYOffsetVp: 0,
+      ignoreScale: false,
+      winW: 374,
+      winH: 823
+    });
+    assert.deepEqual(storyHalf, { left: 58.0, top: 515.0, width: 72, height: 72 });
+
+    // 2. Story comment bindSheet expanded (SheetSize.LARGE): SheetPage render translateY = +46.9vp
+    const storyExpanded = resolveHeroMeasuredRectVp({
+      rawWidthVp: 72,
+      rawHeightVp: 72,
+      layoutLeftVp: 58.0,
+      layoutTopVp: 272.3,
+      transformLeftVp: 58.0,
+      transformTopVp: 319.1,
+      hasTransformPos: true,
+      scaleX: 1.0,
+      scaleY: 1.0,
+      translateXOffsetVp: 0,
+      translateYOffsetVp: 0,
+      ignoreScale: false,
+      winW: 374,
+      winH: 823
+    });
+    assert.deepEqual(storyExpanded, { left: 58.0, top: 319.1, width: 72, height: 72 });
+
+    // 3. Tablet / foldable SheetType.SIDE or wide centered SheetType.BOTTOM: both X and Y shifted by SheetPage transform
+    const sideSheet = resolveHeroMeasuredRectVp({
+      rawWidthVp: 76,
+      rawHeightVp: 76,
+      layoutLeftVp: 54.0,
+      layoutTopVp: 210.0,
+      transformLeftVp: 520.0,
+      transformTopVp: 256.0,
+      hasTransformPos: true,
+      scaleX: 1.0,
+      scaleY: 1.0,
+      translateXOffsetVp: 0,
+      translateYOffsetVp: 0,
+      ignoreScale: false,
+      winW: 960,
+      winH: 640
+    });
+    assert.deepEqual(sideSheet, { left: 520.0, top: 256.0, width: 76, height: 76 });
+
+    // 4. Card / dock orb capture with ignoreScale=true keeps resting layout coordinates (immune to clickEffect 0.96 scale shift)
+    const cardResting = resolveHeroMeasuredRectVp({
+      rawWidthVp: 180,
+      rawHeightVp: 100,
+      layoutLeftVp: 12,
+      layoutTopVp: 240,
+      transformLeftVp: 15.6,
+      transformTopVp: 242.0,
+      hasTransformPos: true,
+      scaleX: 0.96,
+      scaleY: 0.96,
+      translateXOffsetVp: 0,
+      translateYOffsetVp: 0,
+      ignoreScale: true,
+      winW: 390,
+      winH: 844
+    });
+    assert.deepEqual(cardResting, { left: 12, top: 240, width: 180, height: 100 });
+
+    // 5. Fallback when FrameNode transform position is unavailable or NaN
+    const fallbackRect = resolveHeroMeasuredRectVp({
+      rawWidthVp: 84,
+      rawHeightVp: 84,
+      layoutLeftVp: 70.9,
+      layoutTopVp: 671.4,
+      transformLeftVp: Number.NaN,
+      transformTopVp: Number.NaN,
+      hasTransformPos: true,
+      scaleX: 1.0,
+      scaleY: 1.0,
+      translateXOffsetVp: 0,
+      translateYOffsetVp: 0,
+      ignoreScale: false,
+      winW: 374,
+      winH: 823
+    });
+    assert.deepEqual(fallbackRect, { left: 70.9, top: 671.4, width: 84, height: 84 });
+
+    // 6. Node whose layout Y is inside viewport but transformed Y is scrolled past bottom edge must be rejected
+    const scrolledOut = resolveHeroMeasuredRectVp({
+      rawWidthVp: 72,
+      rawHeightVp: 72,
+      layoutLeftVp: 58,
+      layoutTopVp: 600,
+      transformLeftVp: 58,
+      transformTopVp: 842.7,
+      hasTransformPos: true,
+      scaleX: 1.0,
+      scaleY: 1.0,
+      translateXOffsetVp: 0,
+      translateYOffsetVp: 0,
+      ignoreScale: false,
+      winW: 374,
+      winH: 823
+    });
+    assert.equal(scrolledOut, null);
+  });
+
+  it('measures Story bindSheet comment thumbnails via FrameNode.getPositionToWindowWithTransform in HeroTransition and guards disposed/legacy nodes', () => {
+    const prevCfg = { ...PrefsStore.settings() };
+    try {
+      PrefsStore.saveSettings({ ...prevCfg, longTakeTransitionOn: true });
+      AppStorage.setOrCreate('playerWinWidthVp', 374);
+      AppStorage.setOrCreate('playerWinHeightVp', 823);
+
+      const storySheetUiCtx = {
+        getComponentUtils: () => ({
+          getRectangleById: (_id: string) => ({
+            size: { width: 252, height: 252 },
+            scale: { x: 1, y: 1 },
+            translate: { x: 0, y: 0 },
+            windowOffset: { x: 203, y: 953.05 } // layout (58.0, 272.3) vp without SheetPage translateY
+          })
+        }),
+        getFrameNodeById: (_id: string) => ({
+          getUniqueId: () => 42,
+          getPositionToWindowWithTransform: () => ({ x: 58.0, y: 515.0 })
+        }),
+        px2vp: (v: number) => v / 3.5
+      };
+
+      // Open gallery in Story half-open comment sheet captures true transformed top=515.0 (not 272.3)
+      HeroTransition.openBigImageGallery(
+        storySheetUiCtx as never,
+        ['https://i0.hdslb.com/bfs/new_dyn/test835.jpg'],
+        0,
+        ['hl_cimg_39_0'],
+        8,
+        'hl_cimg_39_strip'
+      );
+      const snap = HeroTransition.consumePendingBigImage('https://i0.hdslb.com/bfs/new_dyn/test835.jpg');
+      assert.ok(snap !== null && snap.rect !== null);
+      assert.equal(snap!.rect!.left, 58.0);
+      assert.equal(snap!.rect!.top, 515.0);
+      assert.equal(snap!.rect!.width, 72);
+      assert.equal(snap!.rect!.height, 72);
+
+      // ignoreScale=true keeps resting layout coordinates (272.3)
+      const resting = HeroTransition.measureRectById(storySheetUiCtx as never, 'hl_cimg_39_0', true);
+      assert.ok(resting !== null);
+      assert.ok(Math.abs(resting!.top - 272.3) < 0.05);
+
+      // Disposed FrameNode (uniqueId <= 0) must NEVER call getPositionToWindowWithTransform and falls back safely
+      let calledTransformOnDisposed = false;
+      const disposedNodeUiCtx = {
+        getComponentUtils: () => ({
+          getRectangleById: (_id: string) => ({
+            size: { width: 252, height: 252 },
+            scale: { x: 1, y: 1 },
+            translate: { x: 0, y: 0 },
+            windowOffset: { x: 203, y: 953.05 }
+          })
+        }),
+        getFrameNodeById: (_id: string) => ({
+          getUniqueId: () => 0,
+          getPositionToWindowWithTransform: () => {
+            calledTransformOnDisposed = true;
+            return { x: 0, y: 0 };
+          }
+        }),
+        px2vp: (v: number) => v / 3.5
+      };
+      const disposedFallback = HeroTransition.measureRectById(disposedNodeUiCtx as never, 'hl_cimg_39_0', false);
+      assert.equal(calledTransformOnDisposed, false);
+      assert.ok(disposedFallback !== null);
+      assert.ok(Math.abs(disposedFallback!.top - 272.3) < 0.05);
+
+      // Legacy UIContext without getFrameNodeById falls back cleanly without throwing
+      const legacyUiCtx = {
+        getComponentUtils: () => ({
+          getRectangleById: (_id: string) => ({
+            size: { width: 294, height: 294 },
+            scale: { x: 1, y: 1 },
+            translate: { x: 0, y: 0 },
+            windowOffset: { x: 248.15, y: 2349.9 }
+          })
+        }),
+        px2vp: (v: number) => v / 3.5
+      };
+      const legacyRect = HeroTransition.measureRectById(legacyUiCtx as never, 'hl_cimg_33_0', false);
+      assert.ok(legacyRect !== null);
+      assert.ok(Math.abs(legacyRect!.left - 70.9) < 0.05);
+      assert.ok(Math.abs(legacyRect!.top - 671.4) < 0.05);
+    } finally {
+      PrefsStore.saveSettings(prevCfg);
+    }
+  });
+
+  it('wires HeroTransition.measureRectById to FrameNode transform query and resolveHeroMeasuredRectVp with zero literal Emoji (#835)', () => {
+    const heroSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/HeroTransition.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BigImageViewerRules.ets'), 'utf8');
+    assert.equal(heroSrc.includes('ctx.getFrameNodeById(nodeId)'), true);
+    assert.equal(heroSrc.includes('fn.getUniqueId() > 0'), true);
+    assert.equal(heroSrc.includes('fn.getPositionToWindowWithTransform()'), true);
+    assert.equal(heroSrc.includes('resolveHeroMeasuredRectVp('), true);
+    assert.equal(rulesSrc.includes('export function resolveHeroMeasuredRectVp('), true);
+
+    const emojiRe = /[\u2600-\u27BF\uD83C-\uDBFF]/;
+    assert.equal(emojiRe.test(heroSrc), false, 'HeroTransition.ets must not contain literal Emoji');
+    assert.equal(emojiRe.test(rulesSrc), false, 'BigImageViewerRules.ets must not contain literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 445: Bottom Dock Follow-System Height Alignment (#850)
+// ============================================================================
+describe('Suite 445: Bottom Dock Follow-System Height Alignment (#850)', () => {
+  const baseGeometryInput = (overrides: Record<string, unknown> = {}) => ({
+    winWidthVp: 388,
+    winHeightVp: 844,
+    bottomInset: 28,
+    pagePadVp: 14,
+    dockWidth: 'auto',
+    dockLayout: 'center',
+    dockCustomOn: false,
+    listenEntryOn: true,
+    storyEntryOn: false,
+    dockBottomOffsetVp: 0,
+    effectiveUiScale: 1.0,
+    dockFollowSystemScale: false,
+    dockFollowSystemHeight: false,
+    customCapsuleCount: 4,
+    customOrbCount: 1,
+    customHasCapsule: true,
+    customSpacerCount: 0,
+    customAlign: 'center',
+    hideCapsuleLabel: false,
+    ...overrides
+  });
+
+  it('resolves system default height 56vp while keeping legacy 58/50vp untouched when disabled', () => {
+    assert.equal(DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT, false);
+    assert.equal(DOCK_SYSTEM_DEFAULT_HEIGHT_VP, 56);
+    assert.equal(resolveDockBaseOrbSizeVp('auto', false, false), 58);
+    assert.equal(resolveDockBaseOrbSizeVp('standard', false, false), 58);
+    assert.equal(resolveDockBaseOrbSizeVp('mini', false, false), 50);
+    assert.equal(resolveDockBaseOrbSizeVp('auto', true, false), 50);
+
+    assert.equal(resolveDockBaseOrbSizeVp('auto', false, true), 56);
+    assert.equal(resolveDockBaseOrbSizeVp('mini', false, true), 56);
+    assert.equal(resolveDockBaseOrbSizeVp('auto', true, true), 56);
+    assert.equal(resolveDockBaseOrbSizeVp('standard', true, true), 56);
+  });
+
+  it('applies 56vp to ShellPage geometry across phone, compact and narrow custom layouts without overflow', () => {
+    const legacy = resolveDockGeometry(baseGeometryInput({ dockFollowSystemHeight: false }));
+    assert.equal(legacy.orbSizeVp, 58);
+    assert.equal(legacy.bottomMarginVp, 38);
+
+    const followed = resolveDockGeometry(baseGeometryInput({ dockFollowSystemHeight: true }));
+    assert.equal(followed.compactViewport, false);
+    assert.equal(followed.orbSizeVp, 56);
+    assert.equal(followed.bottomMarginVp, 38);
+    assert.equal(followed.gapVp, 10);
+    assert.equal(followed.tabIconFontSize, 21);
+    assert.equal(followed.tabLabelFontSize, 10.5);
+
+    const compactFollowed = resolveDockGeometry(baseGeometryInput({
+      winWidthVp: 337,
+      winHeightVp: 734,
+      bottomInset: 25,
+      dockFollowSystemHeight: true
+    }));
+    assert.equal(compactFollowed.compactViewport, true);
+    assert.equal(compactFollowed.orbSizeVp, 56);
+    assert.equal(compactFollowed.bottomMarginVp, 29);
+    assert.ok(compactFollowed.capsuleWidthVp + compactFollowed.orbSizeVp + compactFollowed.gapVp + 24 <= 337);
+
+    const miniFollowed = resolveDockGeometry(baseGeometryInput({
+      dockWidth: 'mini',
+      hideCapsuleLabel: true,
+      dockFollowSystemHeight: true
+    }));
+    assert.equal(miniFollowed.orbSizeVp, 56);
+
+    const tightFollowed = resolveDockGeometry(baseGeometryInput({
+      winWidthVp: 326,
+      winHeightVp: 640,
+      bottomInset: 22,
+      storyEntryOn: true,
+      dockFollowSystemHeight: true
+    }));
+    assert.equal(tightFollowed.compactViewport, true);
+    assert.equal(tightFollowed.orbSizeVp, 56);
+    assert.ok(tightFollowed.orbSizeVp >= 44);
+    assert.ok(tightFollowed.capsuleWidthVp + 2 * tightFollowed.orbSizeVp + 2 * tightFollowed.gapVp + 24 <= 326);
+
+    const customFollowed = resolveDockGeometry(baseGeometryInput({
+      winWidthVp: 356,
+      winHeightVp: 740,
+      bottomInset: 24,
+      dockCustomOn: true,
+      customCapsuleCount: 3,
+      customOrbCount: 2,
+      customHasCapsule: true,
+      dockFollowSystemHeight: true
+    }));
+    assert.ok(customFollowed.orbSizeVp <= 56 && customFollowed.orbSizeVp >= 44);
+    assert.ok(customFollowed.capsuleWidthVp + 2 * customFollowed.orbSizeVp + 2 * customFollowed.gapVp + 24 <= 356);
+  });
+
+  it('keeps sibling offsets and default-style detection consistent with the 56vp system height', () => {
+    const offBanner = resolveClipboardBannerBottomVp({
+      winWidthVp: 388,
+      winHeightVp: 844,
+      bottomInsetVp: 28,
+      dockBottomOffsetVp: 0,
+      dockWidth: 'auto',
+      dockAutoHide: false,
+      dockHidden: false,
+      sideRailActive: false,
+      audioBottomBarActive: false,
+      dockFollowSystemHeight: false
+    });
+    const onBanner = resolveClipboardBannerBottomVp({
+      winWidthVp: 388,
+      winHeightVp: 844,
+      bottomInsetVp: 28,
+      dockBottomOffsetVp: 0,
+      dockWidth: 'auto',
+      dockAutoHide: false,
+      dockHidden: false,
+      sideRailActive: false,
+      audioBottomBarActive: false,
+      dockFollowSystemHeight: true
+    });
+    assert.equal(onBanner - offBanner, -2, 'banner follows 58vp -> 56vp dock height');
+
+    const reserveOff = resolveShellTabBottomReserveVp(28, 10, 18, 0, false, true, false, false);
+    const reserveOn = resolveShellTabBottomReserveVp(28, 10, 18, 0, false, true, false, true);
+    assert.equal(reserveOff, 178);
+    assert.equal(reserveOn, 176);
+    assert.ok(reserveOn >= 38 + 56 + 10 + AUDIO_MINI_BAR_HEIGHT_VP + 16);
+
+    assert.equal(isDockStyleTweaksDefault('icon_text', 'auto', 'center', false, false, true, 0, 'off', false, false), true);
+    assert.equal(isDockStyleTweaksDefault('icon_text', 'auto', 'center', false, false, true, 0, 'off', false, true), false);
+  });
+
+  it('persists dockFollowSystemHeight through defaults, merge, AppStorage sync, backup and telemetry', () => {
+    assert.equal(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT, 'dockFollowSystemHeight');
+    const def = defaultAppSettings();
+    assert.equal(def.dockFollowSystemHeight, false);
+    assert.equal(classifyPrefsFieldDomain('dockFollowSystemHeight'), 'general');
+
+    const changed = Object.assign({}, def, { dockFollowSystemHeight: true });
+    const diff = computeChangedPrefsDomains(def, changed);
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT), false);
+    PrefsStore.syncRuntimeAppStorage(changed);
+    assert.equal(AppStorage.get(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT), true);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const telemetrySrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    const shellSrc = read('entry/src/main/ets/feature/shell/ShellPage.ets');
+    const audioBarSrc = read('entry/src/main/ets/feature/listen/AudioMiniBar.ets');
+    const clipboardBannerSrc = read('entry/src/main/ets/common/ClipboardLinkBanner.ets');
+    const clipboardRulesSrc = read('entry/src/main/ets/common/ClipboardLinkRules.ets');
+    const heroSrc = read('entry/src/main/ets/common/HeroTransition.ets');
+    const chromeSrc = read('entry/src/main/ets/common/Chrome.ets');
+    const reserveSrc = read('entry/src/main/ets/common/SafeAreaReservePolicy.ets');
+    const appearSrc = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+    const dockCustomSrc = read('entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets');
+    const registrySrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+
+    assert.equal(prefsSrc.includes('dockFollowSystemHeight: boolean;'), true);
+    assert.equal(prefsSrc.includes('dockFollowSystemHeight: DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("out.dockFollowSystemHeight = mergeBool('dockFollowSystemHeight', def.dockFollowSystemHeight);"), true);
+    assert.equal(prefsSrc.includes('next.dockFollowSystemHeight = next.dockFollowSystemHeight === true;'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT, cfg.dockFollowSystemHeight === true);'), true);
+    assert.equal(backupSrc.includes("'dockFollowSystemHeight'"), true);
+    assert.equal(telemetrySrc.includes("'dockFollowSystemHeight'"), true);
+
+    assert.equal(shellSrc.includes('@StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;'), true);
+    assert.equal(shellSrc.includes('dockFollowSystemHeight: this.dockFollowSystemHeight,'), true);
+    assert.equal(audioBarSrc.includes('StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT'), true);
+    assert.equal(audioBarSrc.includes('resolveDockBaseOrbSizeVp(this.dockWidth, compact, this.dockFollowSystemHeight)'), true);
+    assert.equal(clipboardBannerSrc.includes('StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT'), true);
+    assert.equal(clipboardRulesSrc.includes('resolveDockBaseOrbSizeVp('), true);
+    assert.equal(heroSrc.includes('StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT'), true);
+    assert.equal(chromeSrc.includes('StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT'), true);
+    assert.equal(reserveSrc.includes('dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT'), true);
+    assert.equal(reserveSrc.includes("resolveDockBaseOrbSizeVp('auto', compactViewport, dockFollowSystemHeight)"), true);
+
+    assert.equal(appearSrc.includes(".id('settings_appearance_dock_follow_sys_height_toggle')"), true);
+    assert.equal(appearSrc.includes(".id('dock_height_sheet_follow_system_toggle')"), true);
+    assert.equal(dockCustomSrc.includes(".id('dock_custom_follow_sys_height_toggle')"), true);
+    assert.equal(dockCustomSrc.includes('c.dockFollowSystemHeight = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;'), true);
+    assert.equal(registrySrc.includes("id: 'sr_dock_follow_system_height'"), true);
+
+    const searchItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_dock_follow_system_height');
+    assert.ok(searchItem !== undefined, 'sr_dock_follow_system_height must exist in SettingsRegistry');
+    assert.equal(searchItem.route, 'settings_appearance');
+    assert.equal(searchItem.anchorId, 'dock');
+    assert.ok(matchSettingsSearchRank(searchItem, '跟随系统高度', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(searchItem, '底栏 系统默认高度', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DockConfig.ets', read('entry/src/main/ets/common/DockConfig.ets')],
+      ['StorageKeys.ets', read('entry/src/main/ets/common/StorageKeys.ets')],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['PrefsTelemetryRules.ets', telemetrySrc],
+      ['ShellPage.ets', shellSrc],
+      ['AudioMiniBar.ets', audioBarSrc],
+      ['ClipboardLinkBanner.ets', clipboardBannerSrc],
+      ['ClipboardLinkRules.ets', clipboardRulesSrc],
+      ['HeroTransition.ets', heroSrc],
+      ['Chrome.ets', chromeSrc],
+      ['SafeAreaReservePolicy.ets', reserveSrc],
+      ['SettingsAppearancePages.ets', appearSrc],
+      ['SettingsDockCustomPage.ets', dockCustomSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 446: Video Intro Mouse Text Selection vs List Scroll Isolation (#853)
+// ============================================================================
+describe('Suite 446: Video Intro Mouse Text Selection vs List Scroll Isolation (#853)', () => {
+  it('blocks user-driven intro list scroll only while the mouse button is held on the selectable intro text (#853)', () => {
+    const guard = createIntroDescCopyGuardState();
+    assert.equal(guard.descMousePressing, false);
+    assert.equal(shouldBlockIntroListScrollForDescMouseSelection(guard, true), false);
+    assert.equal(shouldBlockIntroListScrollForDescMouseSelection(guard, false), false);
+
+    markIntroDescMousePress(guard, true);
+    assert.equal(guard.descMousePressing, true);
+    assert.equal(shouldBlockIntroListScrollForDescMouseSelection(guard, true), true);
+    assert.equal(shouldBlockIntroListScrollForDescMouseSelection(guard, false), false);
+
+    // Selection active while mouse held must keep blocking drag scrolling.
+    markIntroDescSelectionChange(guard, true, 1000);
+    assert.equal(shouldBlockIntroListScrollForDescMouseSelection(guard, true), true);
+    // Releasing the mouse button immediately releases list scrolling even if selection remains active.
+    markIntroDescMousePress(guard, false);
+    assert.equal(shouldBlockIntroListScrollForDescMouseSelection(guard, true), false);
+    assert.equal(guard.textSelecting, true);
+
+    // Touch-driven selection never enables the mouse-only list scroll guard.
+    const touchGuard = createIntroDescCopyGuardState();
+    markIntroDescSelectionChange(touchGuard, true, 2000);
+    assert.equal(shouldBlockIntroListScrollForDescMouseSelection(touchGuard, true), false);
+
+    // Reset / page switch / panel hide clears any lingering mouse press guard.
+    markIntroDescMousePress(guard, true);
+    resetIntroDescCopyGuard(guard);
+    assert.equal(guard.descMousePressing, false);
+    assert.equal(shouldBlockIntroListScrollForDescMouseSelection(guard, true), false);
+  });
+
+  it('wires mouse press guard, List onWillScroll block and panel swipe lock across PlayerIntroTab, rules and PlayerPage (#853)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroDescCopyRules.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(rulesSrc.includes('descMousePressing: boolean;'), true);
+    assert.equal(rulesSrc.includes('export function markIntroDescMousePress('), true);
+    assert.equal(rulesSrc.includes('export function shouldBlockIntroListScrollForDescMouseSelection('), true);
+    assert.equal(rulesSrc.includes('state.descMousePressing = false;'), true);
+
+    assert.equal(introSrc.includes('markIntroDescMousePress,'), true);
+    assert.equal(introSrc.includes('shouldBlockIntroListScrollForDescMouseSelection,'), true);
+    assert.equal(introSrc.includes('this.beginDescMouseSelectionGuard();'), true);
+    assert.equal(introSrc.includes('this.endDescMouseSelectionGuard();'), true);
+    assert.equal(introSrc.includes('private descMouseGuardHeld: boolean = false;'), true);
+    assert.equal(introSrc.includes('ev.source === SourceType.Mouse'), true);
+    assert.equal(introSrc.includes('ev.action === MouseAction.Press'), true);
+    assert.equal(introSrc.includes('ev.action === MouseAction.Release || ev.action === MouseAction.CANCEL'), true);
+    assert.equal(introSrc.includes('this.onTextSelectionActiveChange(true);'), true);
+    assert.equal(introSrc.includes('this.onTextSelectionActiveChange(this.descCopyGuard.textSelecting);'), true);
+    assert.equal(introSrc.includes('this.onTextSelectionActiveChange(active || this.descMouseGuardHeld);'), true);
+    assert.equal(introSrc.includes('shouldBlockIntroListScrollForDescMouseSelection(this.descCopyGuard, isUserScrollSource)'), true);
+    assert.equal(introSrc.includes('scrollSource === ScrollSource.DRAG'), true);
+    assert.equal(introSrc.includes('scrollSource === ScrollSource.FLING'), true);
+    assert.equal(introSrc.includes('scrollSource === ScrollSource.OTHER_USER_INPUT'), true);
+    assert.equal(introSrc.includes('scrollSource === ScrollSource.SCROLL_BAR'), true);
+    assert.equal(introSrc.includes('return { offsetRemain: 0 };'), true);
+    assert.equal(introSrc.includes('this.shouldBlockScrollForStageDrag(scrollOffset, scrollSource)'), true);
+
+    // Existing panel Swiper / portrait expand / video collapse arbitration still consumes introTextSelecting.
+    assert.equal(playerSrc.includes('this.introTextSelecting = active;'), true);
+    assert.equal(playerSrc.includes('this.commentTextSelecting || this.introTextSelecting'), true);
+    assert.equal(playerSrc.includes('introTextSelecting: this.introTextSelecting,'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerIntroDescCopyRules.ets', rulesSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['PlayerPage.ets', playerSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 447: Homepage Recommended Video Playback Recovery & Guest PlayUrl Fallback (#856)
+// ============================================================================
+describe('Suite 447: Homepage Recommended Video Playback Recovery & Guest PlayUrl Fallback (#856)', () => {
+  it('expands guest fallback to expired-login/permission playurl codes without weakening definitive errors', () => {
+    for (const code of [-101, -401, -403, -352, -412]) {
+      assert.equal(isPlayUrlGuestFallbackableError(code, 200), true, 'code ' + String(code) + ' should allow guest retry');
+      assert.equal(shouldFallbackToGuestClassicPlayUrl(true, code, 200, true), true);
+    }
+    assert.equal(isPlayUrlGuestFallbackableError(-1, 412), true);
+    assert.equal(shouldFallbackToGuestClassicPlayUrl(true, -1, 412, true), true);
+
+    for (const code of [-404, -10403, -62002, -62004, 62002, 62004]) {
+      assert.equal(isPlayUrlGuestFallbackableError(code, 200), false);
+      assert.equal(shouldFallbackToGuestClassicPlayUrl(true, code, 200, true), false);
+    }
+    assert.equal(shouldFallbackToGuestClassicPlayUrl(false, -101, 200, true), false);
+    assert.equal(shouldFallbackToGuestClassicPlayUrl(true, -101, 200, false), false);
+  });
+
+  it('retries one fresh primary playurl after a failed prewarmed/prefetched task misses', () => {
+    // Prewarmed stream task resolved empty and no MP4 fallback yet -> one fresh primary retry allowed
+    assert.equal(shouldRetryPrimaryPlayUrlAfterMiss(false, '', false, 0, true), true);
+    // Already got a stream or direct MP4 -> never retry
+    assert.equal(shouldRetryPrimaryPlayUrlAfterMiss(true, '', false, 0, true), false);
+    assert.equal(shouldRetryPrimaryPlayUrlAfterMiss(false, 'https://cdn/a.mp4', false, 0, true), false);
+    // Authoritative cid retry already fired or single retry consumed -> bounded zero extra retries
+    assert.equal(shouldRetryPrimaryPlayUrlAfterMiss(false, '', true, 0, true), false);
+    assert.equal(shouldRetryPrimaryPlayUrlAfterMiss(false, '', false, 1, true), false);
+    // Offline must fail fast to offline cache fallback without network retry
+    assert.equal(shouldRetryPrimaryPlayUrlAfterMiss(false, '', false, 0, false), false);
+  });
+
+  it('wires homepage prefetch miss recovery, MP4 guest fallback and WBI refresh coalescing with zero Emoji', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/PlayUrlResilienceRules.ets'), 'utf8');
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+
+    assert.equal(rulesSrc.includes('shouldRetryPrimaryPlayUrlAfterMiss('), true);
+    assert.equal(videoApiSrc.includes('static async fetchPlayUrlAfterMiss('), true);
+    assert.equal(videoApiSrc.includes('shouldFallbackToGuestClassicPlayUrl('), true);
+    assert.equal(videoApiSrc.includes('guestHtml5Params'), true);
+    assert.equal(videoApiSrc.includes('guestStdParams'), true);
+    assert.equal(playerSrc.includes('shouldRetryPrimaryPlayUrlAfterMiss('), true);
+    assert.equal(playerSrc.includes('prefetch_miss_playurl_retry'), true);
+    assert.equal(playerSrc.includes('BiliVideoApi.fetchPlayUrlAfterMiss('), true);
+    // Force refresh joins any in-flight /nav request instead of launching concurrent refresh stampede
+    assert.equal(httpSrc.includes('if (BiliHttp.wbiPending !== null) {'), true);
+    assert.equal(httpSrc.includes('if (!forceRefresh && BiliHttp.wbiPending !== null) {'), false);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayUrlResilienceRules.ets', rulesSrc],
+      ['BiliVideoApi.ets', videoApiSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['BiliHttp.ets', httpSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 448: Cross-Issue Synthesis & Sibling Reconciliation (#835 / #850 / #853 / #856)
+// ============================================================================
+describe('Suite 448: Cross-Issue Synthesis & Sibling Reconciliation (#835 / #850 / #853 / #856)', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+  it('keeps #835 transform-aware hero measurement and #850 dock height signature coherent in HeroTransition', () => {
+    const hero = read('entry/src/main/ets/common/HeroTransition.ets');
+    assert.equal(hero.includes('resolveHeroMeasuredRectVp('), true);
+    assert.equal(hero.includes('fn.getPositionToWindowWithTransform()'), true);
+    assert.equal(hero.includes('fn.getUniqueId() > 0'), true);
+    assert.equal(hero.includes('StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT'), true);
+    assert.equal(hero.includes("(followSysHeight ? '1' : '0')"), true);
+  });
+
+  it('closes the ListenTabPage sibling dock/audio reserve chain with follow-system height', () => {
+    const src = read('entry/src/main/ets/feature/listen/ListenTabPage.ets');
+    assert.equal(src.includes('@StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) dockFollowSystemHeight'), true);
+    assert.equal(src.includes('this.dockFollowSystemHeight'), true);
+    assert.equal(src.includes('resolveShellTabBottomReserveVp('), true);
+  });
+
+  it('shares the selectable-text mouse press guard across CommentCopyPolicy, text components and sibling scroll containers', () => {
+    const state = createMouseTextSelectionPressState();
+    const first = allocateMouseTextSelectionOwnerId(state);
+    const second = allocateMouseTextSelectionOwnerId(state);
+    assert.ok(first > 0 && second > first);
+    markMouseTextSelectionPress(state, first, true);
+    assert.equal(isMouseTextSelectionPressing(state), true);
+    assert.equal(shouldBlockScrollForMouseTextSelection(state, true), true);
+    assert.equal(shouldBlockScrollForMouseTextSelection(state, false), false);
+    markMouseTextSelectionPress(state, second, true);
+    markMouseTextSelectionPress(state, first, false);
+    assert.equal(isMouseTextSelectionPressing(state), true, 'stale owner release must not clear the newer active owner');
+    markMouseTextSelectionPress(state, second, false);
+    assert.equal(isMouseTextSelectionPressing(state), false);
+
+    const appOwner = allocateAppMouseTextSelectionOwnerId();
+    assert.ok(appOwner > 0);
+    markAppMouseTextSelectionPress(appOwner, true);
+    assert.equal(shouldBlockScrollForAppMouseTextSelection(true), true);
+    assert.equal(shouldBlockScrollForAppMouseTextSelection(false), false);
+    markAppMouseTextSelectionPress(appOwner, false);
+    assert.equal(shouldBlockScrollForAppMouseTextSelection(true), false);
+
+    const rich = read('entry/src/main/ets/common/RichEmoteText.ets');
+    assert.equal(rich.includes('export function shouldBlockSelectableTextMouseScroll('), true);
+    assert.equal(rich.includes('allocateAppMouseTextSelectionOwnerId()'), true);
+    assert.equal(rich.includes('.onTouch((ev: TouchEvent) =>'), true);
+    assert.equal(rich.includes('.onMouse((ev: MouseEvent) =>'), true);
+    const markdown = read('entry/src/main/ets/common/MarkdownText.ets');
+    assert.equal(markdown.includes('allocateAppMouseTextSelectionOwnerId()'), true);
+    assert.equal(markdown.includes('markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, true)'), true);
+    assert.equal(markdown.includes('.onMouse((ev: MouseEvent) =>'), true);
+
+    const scrollSiblings = [
+      'entry/src/main/ets/feature/player/PlayerCommentTab.ets',
+      'entry/src/main/ets/feature/player/PlayerAiTab.ets',
+      'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets',
+      'entry/src/main/ets/feature/story/StoryCommentSheet.ets',
+      'entry/src/main/ets/feature/story/StorySubDialogView.ets',
+      'entry/src/main/ets/feature/article/ArticleDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets',
+      'entry/src/main/ets/feature/ai/AiChatSheet.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/feature/mine/WhisperChatPage.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets'
+    ];
+    for (const rel of scrollSiblings) {
+      const src = read(rel);
+      assert.equal(src.includes('shouldBlockSelectableTextMouseScroll(scrollSource)'), true, rel + ' must consume shared mouse text selection guard');
+    }
+    const up = read('entry/src/main/ets/feature/up/UpSpacePage.ets');
+    assert.equal(up.includes("this.handleSelectableMouseTouch(ev)"), true);
+    assert.equal(up.includes(".id('up_space_collection_desc_text')"), true);
+    assert.equal(up.includes(".id('up_space_sign_text')"), true);
+  });
+
+  it('unifies guest playurl fallback, primary retry and WBI refresh coalescing across API and PlayerPage', () => {
+    const rules = read('entry/src/main/ets/core/api/PlayUrlResilienceRules.ets');
+    const api = read('entry/src/main/ets/core/api/BiliVideoApi.ets');
+    const http = read('entry/src/main/ets/core/net/BiliHttp.ets');
+    const player = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    assert.equal(rules.includes('export function isPlayUrlGuestFallbackableError('), true);
+    assert.equal(rules.includes('export function shouldRetryPrimaryPlayUrlAfterMiss('), true);
+    assert.equal(api.includes('static async fetchPlayUrlAfterMiss('), true);
+    assert.equal(api.includes('guestHtml5Params'), true);
+    assert.equal(api.includes('guestStdParams'), true);
+    assert.equal(http.includes('if (BiliHttp.wbiPending !== null) {'), true);
+    assert.equal(http.includes('if (!forceRefresh && BiliHttp.wbiPending !== null) {'), false);
+    assert.equal(player.includes('prefetch_miss_playurl_retry'), true);
+    assert.equal(player.includes('BiliVideoApi.fetchPlayUrlAfterMiss('), true);
+  });
+
+  it('keeps every touched source free of literal Emoji', () => {
+    const files = [
+      'entry/src/main/ets/common/BigImageViewerRules.ets',
+      'entry/src/main/ets/common/HeroTransition.ets',
+      'entry/src/main/ets/common/Chrome.ets',
+      'entry/src/main/ets/common/ClipboardLinkBanner.ets',
+      'entry/src/main/ets/common/ClipboardLinkRules.ets',
+      'entry/src/main/ets/common/DockConfig.ets',
+      'entry/src/main/ets/common/SafeAreaReservePolicy.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/common/RichEmoteText.ets',
+      'entry/src/main/ets/common/MarkdownText.ets',
+      'entry/src/main/ets/core/comment/CommentCopyPolicy.ets',
+      'entry/src/main/ets/core/api/BiliVideoApi.ets',
+      'entry/src/main/ets/core/api/PlayUrlResilienceRules.ets',
+      'entry/src/main/ets/core/net/BiliHttp.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/listen/AudioMiniBar.ets',
+      'entry/src/main/ets/feature/listen/ListenTabPage.ets',
+      'entry/src/main/ets/feature/player/PlayerIntroDescCopyRules.ets',
+      'entry/src/main/ets/feature/player/PlayerIntroTab.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerCommentTab.ets',
+      'entry/src/main/ets/feature/player/PlayerAiTab.ets',
+      'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets',
+      'entry/src/main/ets/feature/story/StoryCommentSheet.ets',
+      'entry/src/main/ets/feature/story/StorySubDialogView.ets',
+      'entry/src/main/ets/feature/article/ArticleDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets',
+      'entry/src/main/ets/feature/ai/AiChatSheet.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/feature/mine/WhisperChatPage.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets',
+      'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets',
+      'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/shell/ShellPage.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF\uD800-\uDBFF]/;
+    for (const rel of files) {
+      const src = read(rel);
       assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
     }
   });

@@ -1,7 +1,7 @@
 import { BiliLinkNavigator } from './BiliLinkNavigator';
 import { ClipboardAuthorizedReadResult, ClipboardLinkDetector } from './ClipboardLinkDetector';
 import { resolveClipboardBannerBottomVp } from './ClipboardLinkRules';
-import { DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT } from './DockConfig';
+import { DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT, DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT } from './DockConfig';
 import { Haptics } from './Haptics';
 import { StorageKeys } from './StorageKeys';
 import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
@@ -36,6 +36,7 @@ export struct ClipboardLinkBanner {
   @StorageLink('dockHidden') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = 0;
   @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
+  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
   @StorageLink(StorageKeys.EFFECTIVE_UI_SCALE) effectiveUiScale: number = 1.0;
   @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
@@ -53,7 +54,8 @@ export struct ClipboardLinkBanner {
       sideRailActive: isShellSideRailActive(this.tabletNavMode, this.winWidthVp),
       audioBottomBarActive: this.audioActive && !this.audioMiniRightMode,
       effectiveUiScale: this.effectiveUiScale,
-      dockFollowSystemScale: this.dockFollowSystemScale
+      dockFollowSystemScale: this.dockFollowSystemScale,
+      dockFollowSystemHeight: this.dockFollowSystemHeight
     });
   }
 

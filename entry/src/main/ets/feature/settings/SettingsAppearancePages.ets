@@ -27,11 +27,14 @@ import {
   DOCK_BOTTOM_OFFSET_MAX,
   DOCK_BOTTOM_OFFSET_MIN,
   DOCK_BOTTOM_OFFSET_PRESETS,
+  DOCK_SYSTEM_DEFAULT_HEIGHT_VP,
   DockBottomOffsetPreset,
   dockBottomOffsetBadge,
   dockBottomOffsetSummary,
   normalizeDockBottomOffset,
+  resolveDockBaseOrbSizeVp,
   resolveDockBottomMarginVp,
+  resolveDockCompactViewport,
   shouldShowDockActiveBg,
   summarizeDockCustom
 } from '../../common/DockConfig';
@@ -500,6 +503,20 @@ export struct SettingsAppearancePage {
       return '自定义上移抬高，底部内容留白与迷你音频播控条同步上移避让';
     }
     return '保留原版默认位置与底部安全区间距';
+  }
+
+  private dockCurrentHeightVp(): number {
+    const compact: boolean = resolveDockCompactViewport(
+      this.winWidthVp,
+      this.winHeightVp,
+      this.effectiveUiScale,
+      this.cfg.dockFollowSystemScale
+    );
+    return resolveDockBaseOrbSizeVp(this.cfg.dockWidth, compact, this.cfg.dockFollowSystemHeight);
+  }
+
+  private dockPreviewBarH(): number {
+    return Math.max(30, Math.round(this.dockCurrentHeightVp() * 42 / 58));
   }
 
   private enabledHomeTabOptions(): PickOption[] {
@@ -1666,6 +1683,41 @@ export struct SettingsAppearancePage {
           .width('100%')
           .alignItems(VerticalAlign.Center)
 
+          // 跟随系统默认高度开关（悬浮式底部页签标准 56vp）
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text('跟随系统高度')
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxFontScale(1.15)
+              Text(this.cfg.dockFollowSystemHeight
+                ? '已开启：底栏高度对齐系统悬浮式底部页签标准 ' + String(DOCK_SYSTEM_DEFAULT_HEIGHT_VP) + ' vp'
+                : '关闭时保持当前 ' + String(this.dockCurrentHeightVp()) + ' vp；开启后统一对齐系统默认高度 ' +
+                  String(DOCK_SYSTEM_DEFAULT_HEIGHT_VP) + ' vp')
+                .fontSize(11.5)
+                .lineHeight(16.5)
+                .fontColor(this.pal.dim2)
+                .maxFontScale(1.15)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            SettingsSwitch({
+              isOn: this.cfg.dockFollowSystemHeight,
+              onChanged: (val: boolean) => {
+                this.save((c: AppSettings) => { c.dockFollowSystemHeight = val; });
+                Toast.ok(val ? '已开启跟随系统高度' : '已恢复自定义底栏高度');
+              }
+            })
+          }
+          .id('dock_height_sheet_follow_system_toggle')
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(this.pal.surface2)
+          .alignItems(VerticalAlign.Center)
+
           // 实时屏底位置预览舞台（1:1 映射距屏底间距与系统底部安全区参考线）
           Column({ space: 8 }) {
             Row({ space: 6 }) {
@@ -1675,7 +1727,8 @@ export struct SettingsAppearancePage {
                 .fontColor(this.pal.dim)
                 .maxFontScale(1.1)
               Blank()
-              Text('距屏底 ' + String(resolveDockBottomMarginVp(this.bottomInset, false, this.dockOffsetSlider)) +
+              Text('高度 ' + String(this.dockCurrentHeightVp()) +
+                ' vp · 距屏底 ' + String(resolveDockBottomMarginVp(this.bottomInset, false, this.dockOffsetSlider)) +
                 ' vp · 安全区 ' + String(this.bottomInset) + ' vp')
                 .fontSize(10.5)
                 .fontColor(this.pal.dim2)
@@ -1743,7 +1796,7 @@ export struct SettingsAppearancePage {
                       .fontColor([this.pal.accent])
                   }
                   .width(42)
-                  .height(34)
+                  .height(Math.max(24, this.dockPreviewBarH() - 8))
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(shouldShowDockActiveBg(true, this.cfg.dockActiveBg) ? this.pal.accentSoft : Color.Transparent)
                   .justifyContent(FlexAlign.Center)
@@ -1758,7 +1811,7 @@ export struct SettingsAppearancePage {
                     .clip(false)
                   }
                   .width(38)
-                  .height(34)
+                  .height(Math.max(24, this.dockPreviewBarH() - 8))
                   .justifyContent(FlexAlign.Center)
 
                   Row() {
@@ -1767,10 +1820,10 @@ export struct SettingsAppearancePage {
                       .fontColor([this.pal.dim])
                   }
                   .width(38)
-                  .height(34)
+                  .height(Math.max(24, this.dockPreviewBarH() - 8))
                   .justifyContent(FlexAlign.Center)
                 }
-                .height(42)
+                .height(this.dockPreviewBarH())
                 .padding({ left: 5, right: 5 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
@@ -1783,9 +1836,9 @@ export struct SettingsAppearancePage {
                     .fontSize(15)
                     .fontColor([this.pal.fg])
                 }
-                .width(42)
-                .height(42)
-                .borderRadius(21)
+                .width(this.dockPreviewBarH())
+                .height(this.dockPreviewBarH())
+                .borderRadius(this.dockPreviewBarH() / 2)
                 .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
                 .border({ width: 0.8, color: this.pal.line })
                 .shadow({ radius: 10, color: this.themeDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 3 })
@@ -2720,6 +2773,22 @@ export struct SettingsAppearancePage {
                     onTap: () => { this.openSheet('dockHeight'); }
                   })
                     .id('settings_appearance_dock_bottom_offset_row')
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                    title: '跟随系统高度',
+                    subtitle: this.cfg.dockFollowSystemHeight
+                      ? '已开启：底栏高度对齐系统悬浮式底部页签标准 ' + String(DOCK_SYSTEM_DEFAULT_HEIGHT_VP) + ' vp，与系统手势区观感统一'
+                      : '关闭时保持原有底栏高度；开启后统一对齐系统默认高度 ' + String(DOCK_SYSTEM_DEFAULT_HEIGHT_VP) + ' vp',
+                    isOn: this.cfg.dockFollowSystemHeight,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.dockFollowSystemHeight = v; });
+                      Toast.ok(v ? '已开启跟随系统高度' : '已恢复自定义底栏高度');
+                    }
+                  })
+                    .id('settings_appearance_dock_follow_sys_height_toggle')
                   SettingsDivider()
                   SettingsLinkRow({
                     icon: $r('sys.symbol.rectangle_stack'),

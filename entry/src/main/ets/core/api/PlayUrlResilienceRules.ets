@@ -30,6 +30,19 @@ export function isPlayUrlRiskControlError(code: number, statusCode: number): boo
   return code === -352 || code === -412 || statusCode === 412;
 }
 
+/**
+ * 登录态账号凭据失效或账号级权限/风控错误判定：
+ * - 实测部分账号在 SESSDATA 失效时 playurl 可能返回 -101（账号未登录）或 -401/-403，而游客构建
+ *   （仅 buvid3/buvid4 + try_look=1）仍可正常解析公开视频播放地址；
+ * - 与 -352/-412 等风控错误一起纳入「剥离登录 Cookie 以游客态保底」集合，避免登录态异常时把公开视频彻底锁死。
+ */
+export function isPlayUrlGuestFallbackableError(code: number, statusCode: number): boolean {
+  return isPlayUrlRiskControlError(code, statusCode) ||
+    code === -101 ||
+    code === -401 ||
+    code === -403;
+}
+
 /** BiliHttp.getWbiJson 应触发强制刷新 WBI 密钥并重试的错误集合（补齐长期漏判的 JSON code -412） */
 export function isWbiRefreshableError(code: number, statusCode: number): boolean {
   return code === -352 ||
@@ -115,7 +128,29 @@ export function shouldFallbackToGuestClassicPlayUrl(
   if (!networkConnected || !hasLoginCookie) {
     return false;
   }
-  return isPlayUrlRiskControlError(code, statusCode);
+  return isPlayUrlGuestFallbackableError(code, statusCode);
+}
+
+/**
+ * 判断预热/预取任务返回空流且未因权威 cid 纠偏重试过时，是否应在播放页补发一次主 playurl 解析：
+ * - 首页推荐卡片点击瞬间即启动 PlayPreloadCache 预热，若预热 playurl 恰逢瞬时风控/连接抖动失败，
+ *   缓存的 streamTask 会永久以 null 结算；此时仅凭降级 MP4 通道极易弹出「未能解析到可播放地址」；
+ * - 对齐 StoryPage 在 warm 为空后重发主 playurl 的契约，播放页补一次主通道重试，同时严格限制单次重试。
+ */
+export function shouldRetryPrimaryPlayUrlAfterMiss(
+  hasStream: boolean,
+  directMp4Url: string,
+  alreadyRetriedWithAuthoritativeCid: boolean,
+  retryAttempts: number,
+  networkConnected: boolean
+): boolean {
+  if (!networkConnected || hasStream || directMp4Url.trim() !== '') {
+    return false;
+  }
+  if (alreadyRetriedWithAuthoritativeCid) {
+    return false;
+  }
+  return retryAttempts <= 0;
 }
 
 /** 按失败类型计算有界退避延迟（避免 0ms 连续撞击同一限频/风控时间窗） */

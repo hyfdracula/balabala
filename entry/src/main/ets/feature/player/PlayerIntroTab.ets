@@ -91,6 +91,7 @@ import {
   IntroDescCopyGuardState,
   markIntroDescCopied,
   markIntroDescLinkTap,
+  markIntroDescMousePress,
   markIntroDescSelectionChange,
   markIntroDescTouchDown,
   markIntroTitleLongPressCancel,
@@ -106,6 +107,7 @@ import {
   resolveIntroTitleCopyToast,
   shouldAllowIntroDescBodyTapExpand,
   shouldAllowIntroHeaderTapToggle,
+  shouldBlockIntroListScrollForDescMouseSelection,
   shouldEnableIntroDescCopy,
   shouldEnableIntroTitleCopy
 } from './PlayerIntroDescCopyRules';
@@ -470,6 +472,7 @@ export struct PlayerIntroTabView {
     };
   @State private descCloseSelectionRev: number = 0;
   private readonly descCopyGuard: IntroDescCopyGuardState = createIntroDescCopyGuardState();
+  private descMouseGuardHeld: boolean = false;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -569,27 +572,47 @@ export struct PlayerIntroTabView {
 
   private closeIntroDescSelection(): void {
     const wasSelecting: boolean = this.descCopyGuard.textSelecting;
+    const hadMouseGuard: boolean = this.descMouseGuardHeld;
     this.descCopyGuard.textSelecting = false;
     this.descCopyGuard.selectingOnTouchDown = false;
+    markIntroDescMousePress(this.descCopyGuard, false);
+    this.descMouseGuardHeld = false;
     if (!this.disposed) {
       this.descCloseSelectionRev += 1;
     }
-    if (wasSelecting) {
+    if (wasSelecting || hadMouseGuard) {
       this.onTextSelectionActiveChange(false);
     }
   }
 
   private resetIntroDescSelection(): void {
     resetIntroDescCopyGuard(this.descCopyGuard);
+    this.descMouseGuardHeld = false;
     if (!this.disposed) {
       this.descCloseSelectionRev += 1;
     }
     this.onTextSelectionActiveChange(false);
   }
 
+  private beginDescMouseSelectionGuard(): void {
+    markIntroDescMousePress(this.descCopyGuard, true);
+    if (!this.descMouseGuardHeld) {
+      this.descMouseGuardHeld = true;
+      this.onTextSelectionActiveChange(true);
+    }
+  }
+
+  private endDescMouseSelectionGuard(): void {
+    markIntroDescMousePress(this.descCopyGuard, false);
+    if (this.descMouseGuardHeld) {
+      this.descMouseGuardHeld = false;
+      this.onTextSelectionActiveChange(this.descCopyGuard.textSelecting);
+    }
+  }
+
   private handleIntroDescSelectionChange(active: boolean): void {
     markIntroDescSelectionChange(this.descCopyGuard, active, Date.now());
-    this.onTextSelectionActiveChange(active);
+    this.onTextSelectionActiveChange(active || this.descMouseGuardHeld);
   }
 
   private handleIntroDescPartialCopied(copied: string): void {
@@ -1560,6 +1583,22 @@ export struct PlayerIntroTabView {
             .onTouch((ev: TouchEvent) => {
               if (ev.type === TouchType.Down) {
                 markIntroDescTouchDown(this.descCopyGuard);
+                if (ev.source === SourceType.Mouse) {
+                  this.beginDescMouseSelectionGuard();
+                }
+              } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                if (ev.source === SourceType.Mouse) {
+                  this.endDescMouseSelectionGuard();
+                }
+              }
+            })
+            .onMouse((ev: MouseEvent) => {
+              if (ev.action === MouseAction.Press) {
+                if (ev.button === MouseButton.Left) {
+                  this.beginDescMouseSelectionGuard();
+                }
+              } else if (ev.action === MouseAction.Release || ev.action === MouseAction.CANCEL) {
+                this.endDescMouseSelectionGuard();
               }
             })
             .parallelGesture(
@@ -2958,6 +2997,15 @@ export struct PlayerIntroTabView {
       HomeRcmdCache.setExternalScrollActive('player_intro_tab', true);
     })
     .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+      const isUserScrollSource: boolean = scrollSource === ScrollSource.DRAG ||
+        scrollSource === ScrollSource.FLING ||
+        scrollSource === ScrollSource.EDGE_EFFECT ||
+        scrollSource === ScrollSource.OTHER_USER_INPUT ||
+        scrollSource === ScrollSource.SCROLL_BAR ||
+        scrollSource === ScrollSource.SCROLL_BAR_FLING;
+      if (shouldBlockIntroListScrollForDescMouseSelection(this.descCopyGuard, isUserScrollSource)) {
+        return { offsetRemain: 0 };
+      }
       if (this.shouldBlockScrollForStageDrag(scrollOffset, scrollSource)) {
         return { offsetRemain: 0 };
       }

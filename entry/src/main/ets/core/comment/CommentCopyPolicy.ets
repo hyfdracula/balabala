@@ -228,3 +228,74 @@ export function shouldBlockCommentCardTap(
   const elapsed: number = nowMs - state.lastGuardAt;
   return elapsed >= 0 && elapsed < safeCooldown;
 }
+
+/**
+ * 可选字文本在鼠标左键按住拖选期间共享的滚动守卫状态：
+ * 鼠标按住文本时由文本组件登记 ownerId，所属 List/Scroll 在 onWillScroll 中统一查询；
+ * 松手/取消/组件卸载时释放 ownerId，避免系统把鼠标拖选同时分发给文本选字与祖先纵向滚动。
+ */
+export interface MouseTextSelectionPressState {
+  activeOwnerId: number;
+  nextOwnerId: number;
+}
+
+export function createMouseTextSelectionPressState(): MouseTextSelectionPressState {
+  return {
+    activeOwnerId: 0,
+    nextOwnerId: 0
+  };
+}
+
+export function allocateMouseTextSelectionOwnerId(state: MouseTextSelectionPressState): number {
+  state.nextOwnerId += 1;
+  if (state.nextOwnerId <= 0 || state.nextOwnerId > 2147483647) {
+    state.nextOwnerId = 1;
+  }
+  return state.nextOwnerId;
+}
+
+export function markMouseTextSelectionPress(
+  state: MouseTextSelectionPressState,
+  ownerId: number,
+  pressing: boolean
+): void {
+  if (ownerId <= 0) {
+    return;
+  }
+  if (pressing) {
+    state.activeOwnerId = ownerId;
+    return;
+  }
+  if (state.activeOwnerId === ownerId) {
+    state.activeOwnerId = 0;
+  }
+}
+
+export function isMouseTextSelectionPressing(state: MouseTextSelectionPressState): boolean {
+  return state.activeOwnerId > 0;
+}
+
+export function shouldBlockScrollForMouseTextSelection(
+  state: MouseTextSelectionPressState,
+  isUserScrollSource: boolean
+): boolean {
+  return state.activeOwnerId > 0 && isUserScrollSource;
+}
+
+const APP_MOUSE_TEXT_SELECTION_PRESS_STATE: MouseTextSelectionPressState =
+  createMouseTextSelectionPressState();
+
+/** 为每个可选字文本实例分配唯一 ownerId，供全局滚动守卫精确释放 */
+export function allocateAppMouseTextSelectionOwnerId(): number {
+  return allocateMouseTextSelectionOwnerId(APP_MOUSE_TEXT_SELECTION_PRESS_STATE);
+}
+
+/** 登记鼠标左键按住可选字文本（供各页面滚动容器统一拦截 onWillScroll） */
+export function markAppMouseTextSelectionPress(ownerId: number, pressing: boolean): void {
+  markMouseTextSelectionPress(APP_MOUSE_TEXT_SELECTION_PRESS_STATE, ownerId, pressing);
+}
+
+/** 全局可选字文本鼠标按住期间是否应阻断用户驱动的滚动（程序化滚动始终放行） */
+export function shouldBlockScrollForAppMouseTextSelection(isUserScrollSource: boolean): boolean {
+  return shouldBlockScrollForMouseTextSelection(APP_MOUSE_TEXT_SELECTION_PRESS_STATE, isUserScrollSource);
+}

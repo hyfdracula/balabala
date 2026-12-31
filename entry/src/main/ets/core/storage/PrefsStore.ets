@@ -276,6 +276,7 @@ import {
   DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_CUSTOM_VERSION_CURRENT,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
+  DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_SEARCH_POS_DEFAULT,
   DOCK_STORY_POS_DEFAULT,
@@ -804,6 +805,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dockActiveBg: boolean; // 底部导航栏选中项主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色高亮）
   dockBottomOffsetVp: number; // 底部导航栏纵向位置偏移（vp：-28..+24，0 为原版默认高度，负值下移贴底，正值上移抬高）
   dockFollowSystemScale: boolean; // 底部导航栏完全跟随系统界面缩放（默认关闭保持原有紧凑阈值；开启后底栏大小、高度与间距随系统界面缩放等比变化）
+  dockFollowSystemHeight: boolean; // 底部导航栏高度跟随系统标准（默认关闭保持原版 58vp/紧凑 50vp；开启后统一对齐系统悬浮式底部页签 56vp 高度）
   dockDynamicBadgeMode: DockDynamicBadgeMode; // 导航栏动态标签新动态角标模式：'off' 关闭（默认） | 'count' 数字角标 | 'dot' 精简红点
   tabletNavMode: TabletNavMode; // 平板/大屏导航栏形态：'bottom' 底部悬浮（默认，不强制左侧栏） | 'side_left' 可收起左栏 | 'side_right' 可收起右栏
   dockCustomOn: boolean; // 导航栏自定义总开关（默认关闭，保持原有布局与交互）
@@ -1284,6 +1286,7 @@ export function defaultAppSettings(): AppSettings {
     dockActiveBg: DOCK_ACTIVE_BG_DEFAULT,
     dockBottomOffsetVp: DOCK_BOTTOM_OFFSET_DEFAULT,
     dockFollowSystemScale: DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
+    dockFollowSystemHeight: DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
     dockDynamicBadgeMode: DOCK_DYNAMIC_BADGE_DEFAULT,
     tabletNavMode: TABLET_NAV_MODE_DEFAULT,
     dockCustomOn: false,
@@ -2442,6 +2445,7 @@ export class PrefsStore {
         out.dockActiveBg = mergeBool('dockActiveBg', def.dockActiveBg);
         out.dockBottomOffsetVp = normalizeDockBottomOffset(mergeNum('dockBottomOffsetVp', def.dockBottomOffsetVp));
         out.dockFollowSystemScale = mergeBool('dockFollowSystemScale', def.dockFollowSystemScale);
+        out.dockFollowSystemHeight = mergeBool('dockFollowSystemHeight', def.dockFollowSystemHeight);
         out.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(
           mergeStr('dockDynamicBadgeMode', def.dockDynamicBadgeMode)
         );
@@ -3519,6 +3523,7 @@ export class PrefsStore {
     next.playerGlassTier = normalizePlayerGlassTier(next.playerGlassTier);
     next.dockWidth = normalizeDockWidth(next.dockWidth);
     next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);
+    next.dockFollowSystemHeight = next.dockFollowSystemHeight === true;
     next.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(next.dockDynamicBadgeMode);
     next.tabletNavMode = normalizeTabletNavMode(next.tabletNavMode);
     const dockNorm: NormalizedDockLayout = next.dockCustomVersion >= DOCK_CUSTOM_VERSION_CURRENT
@@ -4043,6 +4048,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.DOCK_ACTIVE_BG, cfg.dockActiveBg);
     AppStorage.setOrCreate(StorageKeys.DOCK_BOTTOM_OFFSET_VP, normalizeDockBottomOffset(cfg.dockBottomOffsetVp));
     AppStorage.setOrCreate(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE, cfg.dockFollowSystemScale);
+    AppStorage.setOrCreate(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT, cfg.dockFollowSystemHeight === true);
     AppStorage.setOrCreate(
       StorageKeys.DOCK_DYNAMIC_BADGE_MODE,
       normalizeDockDynamicBadgeMode(cfg.dockDynamicBadgeMode)

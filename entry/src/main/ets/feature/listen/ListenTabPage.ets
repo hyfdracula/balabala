@@ -7,7 +7,11 @@ import {
   resolvePagePad
 } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
-import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
+import {
+  DOCK_BOTTOM_OFFSET_DEFAULT,
+  DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
+  resolveDockContentReserveVp
+} from '../../common/DockConfig';
 import {
   AUDIO_MINI_BAR_SHELL_EXTRA_VP,
   isBottomAudioMiniBarOccupying,
@@ -108,6 +112,7 @@ export struct ListenTabPage {
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
   @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('authRev') @Watch('onAuthRev') authRev: number = 0;
   @StorageLink(StorageKeys.MINE_ASSETS_TICK) @Watch('onMineAssetsTick') mineAssetsTick: number = 0;
@@ -661,7 +666,8 @@ export struct ListenTabPage {
       const sideBase: number = resolveSideRailContentBottomReserveVp(this.bottomInset, extra);
       return audioOcc
         ? Math.max(sideBase, resolveShellTabBottomReserveVp(
-          this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp, true, true
+          this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp, true, true, false,
+          this.dockFollowSystemHeight
         ))
         : sideBase;
     }
@@ -673,7 +679,8 @@ export struct ListenTabPage {
     );
     return audioOcc
       ? Math.max(dockBase, resolveShellTabBottomReserveVp(
-        this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp, false, true
+        this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp, false, true, false,
+        this.dockFollowSystemHeight
       ))
       : dockBase;
   }

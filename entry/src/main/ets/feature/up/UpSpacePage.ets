@@ -44,7 +44,11 @@ import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { OfficialVerifyBadge, OfficialVerifyInlineRow, VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { LISTEN_UP_SOURCE_SORT_PUBDATE } from '../listen/ListenUpSourceRules';
-import { RichEmoteText } from '../../common/RichEmoteText';
+import { RichEmoteText, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
+import {
+  allocateAppMouseTextSelectionOwnerId,
+  markAppMouseTextSelectionPress
+} from '../../core/comment/CommentCopyPolicy';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -435,9 +439,45 @@ export struct UpSpacePage {
   private focusTimer: number = -1;
   private lastOuterY: number = 0;
   private collectionDescSelecting: boolean = false;
+  private readonly mouseSelectionOwnerId: number = allocateAppMouseTextSelectionOwnerId();
+  private mouseSelectionPressed: boolean = false;
   private readonly signTextCtrl: TextController = new TextController();
   private readonly collectionDescTextCtrl: TextController = new TextController();
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('up_space');
+
+  private pressMouseSelection(): void {
+    this.mouseSelectionPressed = true;
+    markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, true);
+  }
+
+  private releaseMouseSelectionPress(): void {
+    if (!this.mouseSelectionPressed) {
+      return;
+    }
+    this.mouseSelectionPressed = false;
+    markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, false);
+  }
+
+  private handleSelectableMouseTouch(ev: TouchEvent): void {
+    if (ev.source !== SourceType.Mouse) {
+      return;
+    }
+    if (ev.type === TouchType.Down) {
+      this.pressMouseSelection();
+    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+      this.releaseMouseSelectionPress();
+    }
+  }
+
+  private handleSelectableMouseEvent(ev: MouseEvent): void {
+    if (ev.action === MouseAction.Press) {
+      if (ev.button === MouseButton.Left) {
+        this.pressMouseSelection();
+      }
+    } else if (ev.action === MouseAction.Release || ev.action === MouseAction.CANCEL) {
+      this.releaseMouseSelectionPress();
+    }
+  }
 
   aboutToAppear(): void {
     this.pageDisposed = false;
@@ -491,6 +531,7 @@ export struct UpSpacePage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.releaseMouseSelectionPress();
     this.collectionDescSelecting = false;
     this.playingCtrl.dispose();
     this.pageTrans.unbind();
@@ -3602,6 +3643,12 @@ export struct UpSpacePage {
       scrollForward: NestedScrollMode.PARENT_FIRST,
       scrollBackward: NestedScrollMode.SELF_FIRST
     })
+    .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+      if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+        return { offsetRemain: 0 };
+      }
+      return undefined;
+    })
     .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
       const h: number = Number(newVal.height ?? 0);
       if (Number.isFinite(h) && h > 0) {
@@ -4195,6 +4242,12 @@ export struct UpSpacePage {
       scrollForward: NestedScrollMode.PARENT_FIRST,
       scrollBackward: NestedScrollMode.SELF_FIRST
     })
+    .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+      if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+        return { offsetRemain: 0 };
+      }
+      return undefined;
+    })
     .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
       const h: number = Number(newVal.height ?? 0);
       if (Number.isFinite(h) && h > 0) {
@@ -4440,6 +4493,12 @@ export struct UpSpacePage {
       scrollForward: NestedScrollMode.PARENT_FIRST,
       scrollBackward: NestedScrollMode.SELF_FIRST
     })
+    .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+      if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+        return { offsetRemain: 0 };
+      }
+      return undefined;
+    })
     .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
       const h: number = Number(newVal.height ?? 0);
       if (Number.isFinite(h) && h > 0) {
@@ -4652,6 +4711,12 @@ export struct UpSpacePage {
                   } catch (_e) {
                   }
                   Toast.ok('已复制合集简介');
+                })
+                .onTouch((ev: TouchEvent) => {
+                  this.handleSelectableMouseTouch(ev);
+                })
+                .onMouse((ev: MouseEvent) => {
+                  this.handleSelectableMouseEvent(ev);
                 })
             }
 
@@ -4992,6 +5057,12 @@ export struct UpSpacePage {
     .nestedScroll({
       scrollForward: NestedScrollMode.PARENT_FIRST,
       scrollBackward: NestedScrollMode.SELF_FIRST
+    })
+    .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+      if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+        return { offsetRemain: 0 };
+      }
+      return undefined;
     })
     .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
       const h: number = Number(newVal.height ?? 0);
@@ -5339,6 +5410,12 @@ export struct UpSpacePage {
               }
               Toast.ok('已复制 UP 简介');
             })
+            .onTouch((ev: TouchEvent) => {
+              this.handleSelectableMouseTouch(ev);
+            })
+            .onMouse((ev: MouseEvent) => {
+              this.handleSelectableMouseEvent(ev);
+            })
         }
       }
       .width('100%')
@@ -5545,6 +5622,12 @@ export struct UpSpacePage {
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+        .onWillScroll((_xOffset: number, _yOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): OffsetResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { xOffset: 0, yOffset: 0 };
+          }
+          return undefined;
+        })
         .onDidScroll(() => {
           const off = this.outerScroller.currentOffset();
           const y: number = (off !== undefined && off !== null && Number.isFinite(off.yOffset)) ? off.yOffset : 0;

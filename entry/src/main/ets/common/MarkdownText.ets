@@ -2,6 +2,10 @@ import { Haptics } from './Haptics';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
+import {
+  allocateAppMouseTextSelectionOwnerId,
+  markAppMouseTextSelectionPress
+} from '../core/comment/CommentCopyPolicy';
 
 export interface MdInlineSpan {
   kind: string; // 'text' | 'bold' | 'italic' | 'bold_italic' | 'strike' | 'code' | 'link' | 'timestamp'
@@ -474,6 +478,52 @@ export struct MarkdownTextView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
+  private readonly mouseSelectionOwnerId: number = allocateAppMouseTextSelectionOwnerId();
+  private mouseSelectionPressed: boolean = false;
+
+  aboutToDisappear(): void {
+    this.releaseMouseSelectionPress();
+  }
+
+  private pressMouseSelection(): void {
+    if (!this.copyable) {
+      return;
+    }
+    this.mouseSelectionPressed = true;
+    markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, true);
+  }
+
+  private releaseMouseSelectionPress(): void {
+    if (!this.mouseSelectionPressed) {
+      return;
+    }
+    this.mouseSelectionPressed = false;
+    markAppMouseTextSelectionPress(this.mouseSelectionOwnerId, false);
+  }
+
+  private handleSelectableMouseTouch(ev: TouchEvent): void {
+    if (!this.copyable || ev.source !== SourceType.Mouse) {
+      return;
+    }
+    if (ev.type === TouchType.Down) {
+      this.pressMouseSelection();
+    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+      this.releaseMouseSelectionPress();
+    }
+  }
+
+  private handleSelectableMouseEvent(ev: MouseEvent): void {
+    if (!this.copyable) {
+      return;
+    }
+    if (ev.action === MouseAction.Press) {
+      if (ev.button === MouseButton.Left) {
+        this.pressMouseSelection();
+      }
+    } else if (ev.action === MouseAction.Release || ev.action === MouseAction.CANCEL) {
+      this.releaseMouseSelectionPress();
+    }
+  }
 
   @Builder
   renderSpans(spans: MdInlineSpan[], baseSize: number, baseLineHeight: number, forceBold: boolean, baseColor: ResourceColor) {
@@ -533,6 +583,12 @@ export struct MarkdownTextView {
     .lineHeight(baseLineHeight)
     .width('100%')
     .copyOption(this.copyable ? CopyOptions.LocalDevice : CopyOptions.None)
+    .onTouch((ev: TouchEvent) => {
+      this.handleSelectableMouseTouch(ev);
+    })
+    .onMouse((ev: MouseEvent) => {
+      this.handleSelectableMouseEvent(ev);
+    })
   }
 
   private headingFontSize(level: number): number {
@@ -577,6 +633,12 @@ export struct MarkdownTextView {
               .lineHeight(18)
               .width('100%')
               .copyOption(this.copyable ? CopyOptions.LocalDevice : CopyOptions.None)
+              .onTouch((ev: TouchEvent) => {
+                this.handleSelectableMouseTouch(ev);
+              })
+              .onMouse((ev: MouseEvent) => {
+                this.handleSelectableMouseEvent(ev);
+              })
           }
           .width('100%')
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })

@@ -48,7 +48,7 @@ import {
 import { Motion } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
-import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { EmotePickerBar, RichEmoteText, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
@@ -2876,6 +2876,12 @@ export struct DynamicDetailPage {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
+        .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { offsetRemain: 0 };
+          }
+          return undefined;
+        })
         .onReachEnd(() => {
           void this.loadMoreSubReplies();
         })
@@ -4512,6 +4518,12 @@ export struct DynamicDetailPage {
         .cachedCount(8)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+        .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { offsetRemain: 0 };
+          }
+          return undefined;
+        })
         .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
           const h: number = Number(newSize.height);
           if (Number.isFinite(h) && h > 0) {

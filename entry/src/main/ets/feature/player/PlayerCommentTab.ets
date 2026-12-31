@@ -10,7 +10,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
-import { CommentTimestampBar } from '../../common/RichEmoteText';
+import { CommentTimestampBar, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -1596,6 +1596,9 @@ export struct PlayerCommentTabView {
           this.onListTouch(ev);
         })
         .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { offsetRemain: 0 };
+          }
           const isProgrammatic: boolean = Date.now() < this.programmaticRestoreUntilMs &&
             scrollSource !== ScrollSource.DRAG &&
             scrollSource !== ScrollSource.FLING &&

@@ -9,7 +9,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { StorageKeys } from '../../common/StorageKeys';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
-import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { EmotePickerBar, RichEmoteText, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -987,6 +987,12 @@ export struct WhisperChatPage {
           .padding({ left: this.pagePad(), right: this.pagePad(), top: 6, bottom: 12 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+            if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+              return { offsetRemain: 0 };
+            }
+            return undefined;
+          })
         }
 
         // 底部悬浮私信输入栏（底层 Tabs BarPosition.End 激活 API 26 原生 Mat.bar 光感折射，上层交互输入区不与键盘/安全区冲突）

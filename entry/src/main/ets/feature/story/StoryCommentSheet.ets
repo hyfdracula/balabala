@@ -28,7 +28,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
-import { CommentTimestampBar, EmotePickerBar } from '../../common/RichEmoteText';
+import { CommentTimestampBar, EmotePickerBar, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -3156,6 +3156,12 @@ export struct StoryCommentSheetView {
             scrollForward: NestedScrollMode.SELF_FIRST,
             scrollBackward: NestedScrollMode.SELF_FIRST
           })
+          .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+            if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+              return { offsetRemain: 0 };
+            }
+            return undefined;
+          })
           .onReachEnd(() => {
             void this.loadMoreSubReplies();
           })
@@ -4953,6 +4959,12 @@ struct StoryCommentSortPane {
         .nestedScroll({
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { offsetRemain: 0 };
+          }
+          return undefined;
         })
         .onScrollIndex((start: number, _end: number) => {
           this.scrollState.liveStartIndex = start;

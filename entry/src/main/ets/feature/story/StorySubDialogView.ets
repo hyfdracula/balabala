@@ -7,7 +7,7 @@ import { resolveCommentMentionColor } from '../../common/CommentMentionHelper';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { CommentTimestampBar } from '../../common/RichEmoteText';
+import { CommentTimestampBar, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -642,6 +642,12 @@ export struct StorySubDialogView {
         .nestedScroll({
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onWillScroll((_scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
+            return { offsetRemain: 0 };
+          }
+          return undefined;
         })
         .onReachEnd(() => {
           this.onLoadMore();
