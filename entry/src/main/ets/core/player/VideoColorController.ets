@@ -246,9 +246,29 @@ let cachedSysAiHdrEnabled: boolean | null = null;
 let sysAiHdrProbeStarted: boolean = false;
 let sysAiHdrProbeDone: boolean = false;
 let sysAiHdrProbeInFlight: Promise<boolean | null> | null = null;
+let sysAiHdrProbeFalseAt: number = 0;
+let sysAiHdrProbeFalseCount: number = 0;
+let sysAiHdrRecheckTimer: number = -1;
 const colorCapabilityListeners: Set<() => void> = new Set<() => void>();
 let globalSysAiHdrUnsub: (() => void) | null = null;
 let lastForegroundAiHdrRefreshTs: number = 0;
+
+/**
+ * 系统 AI-HDR 探测瞬时态结果（冷启 `videoProcessing.getStatus()` 偶尔返回 aiHdrEnabled=0，
+ * 之后随系统服务就绪又变为 1 - 反馈日志已实证）不能永久落盘为「关闭」：
+ * 当读到 `false` 而当前屏幕处于未上报 VIDEO_AIHDR 的兼容放行档时，保持 `null`（待定，
+ * `isNativeSystemAiHdrConfirmedReady` 返回 true 以继续下发 HdrType.AIHDR，底层非 AIHDR
+ * 机型仍安全回退 HdrType.DEFAULT），仅在 4s 后再次复核且仍为 false 时（或屏幕明文上报
+ * VIDEO_AIHDR 却返回 false）才确认落盘为 false，既避免冷启第一拍误杀系统 AI-HDR，
+ * 又不丢失「系统开关确实关闭」时的 VPE 自动桥接与提示。
+ */
+const SYS_AI_HDR_FALSE_RECHECK_MS: number = 4000;
+
+function isCompatAiHdrProfile(dispAiHdr: boolean, dispHdr: boolean, dispBt2020: boolean, vpeTier: number): boolean {
+  return dispAiHdr ||
+    shouldProbeSystemAiHdr(dispAiHdr, dispHdr, dispBt2020, vpeTier) &&
+      vpeTier >= VPE_PROBE_TIER_ENGINE_FALLBACK && dispHdr && dispBt2020;
+}
 
 function notifyColorCapabilityListeners(): void {
   colorCapabilityListeners.forEach((cb: () => void) => {
@@ -284,6 +304,10 @@ function ensureGlobalSysAiHdrSubscription(): void {
 function releaseGlobalSysAiHdrSubscriptionIfIdle(): void {
   if (colorCapabilityListeners.size > 0 || globalSysAiHdrUnsub === null) {
     return;
+  }
+  if (sysAiHdrRecheckTimer >= 0) {
+    clearTimeout(sysAiHdrRecheckTimer);
+    sysAiHdrRecheckTimer = -1;
   }
   const unsub: () => void = globalSysAiHdrUnsub;
   globalSysAiHdrUnsub = null;
@@ -366,12 +390,38 @@ export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Pr
   if (colorCapabilityListeners.size > 0) {
     ensureGlobalSysAiHdrSubscription();
   }
+  const compatProfile: boolean = isCompatAiHdrProfile(dispAiHdr, dispHdr, dispBt2020, vpeTier);
+  let deferredRecheck: boolean = false;
   const task: Promise<boolean | null> = (async (): Promise<boolean | null> => {
-    let enabled: boolean | null = null;
+    let rawEnabled: boolean | null = null;
     try {
-      enabled = await SafeArea.querySystemAiHdrEnabled(true);
+      rawEnabled = await SafeArea.querySystemAiHdrEnabled(true);
     } catch (_e) {
+      rawEnabled = null;
+    }
+    let enabled: boolean | null = rawEnabled;
+    let holdPending: boolean = false;
+    if (rawEnabled === false && !dispAiHdr) {
+      // 兼容放行档（屏幕未上报 VIDEO_AIHDR）在刚冷启/刚回前台时 MediaKit 可能瞬时返回 false：
+      // 首拍保持待定 null（继续下发 HdrType.AIHDR），给系统服务一次复核窗口后再确认落盘。
+      if (compatProfile) {
+        if (sysAiHdrProbeFalseCount === 0) {
+          holdPending = true;
+          deferredRecheck = true;
+        } else {
+          holdPending = false;
+        }
+      }
+    }
+    if (holdPending) {
+      sysAiHdrProbeFalseCount += 1;
+      sysAiHdrProbeFalseAt = Date.now();
       enabled = null;
+    } else if (rawEnabled === false) {
+      sysAiHdrProbeFalseAt = Date.now();
+    } else {
+      sysAiHdrProbeFalseCount = 0;
+      sysAiHdrProbeFalseAt = 0;
     }
     const prevEnabled: boolean | null = cachedSysAiHdrEnabled;
     const prevDone: boolean = sysAiHdrProbeDone;
@@ -388,6 +438,7 @@ export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Pr
         ' dispHdr=' + (dispHdr ? '1' : '0') +
         ' dispBt2020=' + (dispBt2020 ? '1' : '0') +
         ' rawHdr=' + rawFmts.join(',') +
+        (holdPending ? ' pendingRecheck=1' : '') +
         (forceRefresh ? ' refresh=1' : '')
     );
     if (prevEnabled !== enabled || !prevDone) {
@@ -401,6 +452,17 @@ export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Pr
   } finally {
     if (sysAiHdrProbeInFlight === task) {
       sysAiHdrProbeInFlight = null;
+    }
+    if (deferredRecheck) {
+      if (sysAiHdrRecheckTimer >= 0) {
+        clearTimeout(sysAiHdrRecheckTimer);
+      }
+      sysAiHdrRecheckTimer = setTimeout(() => {
+        sysAiHdrRecheckTimer = -1;
+        if (colorCapabilityListeners.size > 0) {
+          void probeSystemAiHdrEnabled(true);
+        }
+      }, SYS_AI_HDR_FALSE_RECHECK_MS);
     }
   }
 }
@@ -427,6 +489,29 @@ export function getAiHdrProbeTier(forceRefreshVpe: boolean = false): number {
     void probeSystemAiHdrEnabled(false);
   }
   return resolveAiHdrProbeTier(dispAiHdr, cachedSysAiHdrEnabled, vpeTier, dispHdr, dispBt2020);
+}
+
+/**
+ * 判断当前是否命中「系统侧已开启 AI-HDR（含 MediaKit 兼容放行档）、且原生 HdrType.AIHDR 已确认就绪」：
+ * - 兼容档（屏幕未上报 VIDEO_AIHDR 但 MediaKit 返回 aiHdr.enabled === true，如 Mate 90 Pro Max）运行时
+ *   优先保留系统 AI-HDR 通道，不再无条件强制桥接为硬件 VPE BT.2020；
+ * - 仅当系统侧返回 false/未知 或屏幕上报 VIDEO_AIHDR 却返回 false 时，才判定 `aiHdrNativeReady=false`
+ *   走既有 VPE 自动桥接与诚实提示。
+ */
+export function isSystemAiHdrCapabilityActive(
+  displayAiHdrReported: boolean,
+  sysAiHdrEnabled: boolean | null,
+  displayHdrSupported: boolean,
+  displayBt2020Supported: boolean,
+  sysAiHdrProbeDone: boolean = true
+): boolean {
+  return isNativeSystemAiHdrConfirmedReady(
+    displayAiHdrReported,
+    sysAiHdrEnabled,
+    displayHdrSupported,
+    displayBt2020Supported,
+    sysAiHdrProbeDone
+  );
 }
 
 export function isAiHdrHardwareSupported(forceRefreshVpe: boolean = false): boolean {

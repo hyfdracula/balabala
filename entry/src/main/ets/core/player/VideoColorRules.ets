@@ -167,15 +167,18 @@ export function resolveAiHdrHardwareSupport(
 
 /**
  * 判断当前设备与系统是否「确认原生系统 AI-HDR（XComponent HdrType.AIHDR）可直接生效」：
- * - 鸿蒙规范与 OpenHarmony `RSVpeManager` / `RSSurfaceNode::SetHDRBrightnessWithType` 表明：
- *   仅当屏幕 `display.hdrFormats` 包含 `HDRFormat.VIDEO_AIHDR(8)` 且系统侧未明确关闭，
- *   或 MediaKit `videoProcessing.getStatus().aiHdr.enabled === true`（且屏幕具备 HDR/BT.2020 硬件）时，
- *   `XComponent.hdrBrightness(1.0, HdrType.AIHDR)` 才会真正激活系统 AI-HDR 增强；
- * - 若系统侧明确返回关闭（`sysAiHdrEnabled === false`），或处于 `#611` 兼容放行档且异步探测已完成仍未确认激活
- *   （如 Mate 90 Pro Max 7.0 ROM 实测画像），单传 `HdrType.AIHDR` 会被 RenderService 静默回退 `HdrType.DEFAULT`
- *   并对 SDR 缓冲强制锁回 `sdrDisplayNits`，导致用户体感「开关显示已生效但画面零变化」；
- * - 异步探测未完成阶段（`sysAiHdrProbeDone === false` 且 `sysAiHdrEnabled === null`）暂按待定返回 `true`，
- *   避免冷启首帧误切换 Surface；探测完成后由能力变更订阅即时重算并自动桥接硬件 VPE 升转。
+ * - 官方规范（XComponent hdrBrightness API 24+）约定 `HdrType.AIHDR` 需屏幕 `display.hdrFormats` 包含
+ *   `HDRFormat.VIDEO_AIHDR(8)` 才保证生效；但 Mate 90 Pro Max 等新机 HarmonyOS 7.0 ROM 存在
+ *   「`display.hdrFormats` 未上报 VIDEO_AIHDR(8)（rawHdr=1..7），系统 MediaKit 却返回
+ *   `aiHdr.enabled === true`」的兼容画像，且实际 `HdrType.AIHDR` 调用可触发系统 AI-HDR 增强；
+ * - 因此判定顺序为：
+ *   1. 系统侧明确返回关闭（`sysAiHdrEnabled === false`）→ 不确认生效；
+ *   2. 屏幕上报 VIDEO_AIHDR(8) → 确认生效；
+ *   3. `sysAiHdrEnabled === true` 且屏幕具备硬件 HDR 或 BT.2020 广色域 → 确认生效（兼容档放行，
+ *      对应 #869「Mate90 Pro Max 系统 ai-hdr 仍然无效」：此前将兼容档在探测完成后判为未就绪，
+ *      直接锁回 `HdrType.DEFAULT` 并强制桥接 VPE，导致系统 AI-HDR 永远无法下发）；
+ *   4. 异步探测尚未完成（`sysAiHdrProbeDone === false` 且 `sysAiHdrEnabled === null`）→ 暂按待定返回 `true`，
+ *      避免冷启首帧误切换 Surface；探测完成后由能力变更订阅即时重算。
  */
 export function isNativeSystemAiHdrConfirmedReady(
   displayAiHdrReported: boolean,
@@ -204,8 +207,11 @@ export function sdrColorAiHdrProbeStatusText(
   if (displayAiHdrReported) {
     return '支持（屏幕已上报 VIDEO_AIHDR，可触发原生 HdrType.AIHDR 提亮）';
   }
-  if (sysAiHdrEnabled === true) {
+  if (aiHdrProbeTier >= AI_HDR_PROBE_TIER_EXACT && sysAiHdrEnabled === true) {
     return '支持（系统 MediaKit 已确认 AI-HDR 就绪，将启用原生 HdrType.AIHDR 提亮）';
+  }
+  if (aiHdrProbeTier >= AI_HDR_PROBE_TIER_EXACT) {
+    return '兼容放行（屏幕未上报 VIDEO_AIHDR）';
   }
   if (aiHdrProbeTier >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK) {
     return '兼容放行（屏幕未上报 VIDEO_AIHDR，系统未激活 HdrType.AIHDR 时 \u22643000px 视频将自动桥接 VPE BT.2020 生效）';
@@ -216,7 +222,8 @@ export function sdrColorAiHdrProbeStatusText(
 export function sdrColorSysAiHdrStatusText(
   aiHdrSupported: boolean,
   displayAiHdrReported: boolean,
-  sysAiHdrEnabled: boolean | null
+  sysAiHdrEnabled: boolean | null,
+  aiHdrProbeTier: number = AI_HDR_PROBE_TIER_UNSUPPORTED
 ): string {
   if (!aiHdrSupported) {
     return '当前设备不支持 AI-HDR 硬件管线';
@@ -457,7 +464,8 @@ export function sdrFullColorToolboxExplainNote(
   caps: SdrColorCapabilities,
   videoW: number,
   videoH: number,
-  isLive: boolean = false
+  isLive: boolean = false,
+  sysAiHdrEnabled: boolean | null = null
 ): string {
   if (nativeHdrActive || effectiveMode === 'native_hdr') {
     return '';
@@ -477,9 +485,24 @@ export function sdrFullColorToolboxExplainNote(
       return '';
     }
     if (effectiveMode === SDR_FULL_COLOR_VPE_BT2020) {
+      if (sysAiHdrEnabled === true) {
+        return '系统 AI-HDR 已开启，当前视频已自动桥接硬件 VPE BT.2020 实时增强。';
+      }
       return '系统侧未激活 AI-HDR，已自动桥接硬件 VPE BT.2020 实时增强。';
     }
     if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+      if (sysAiHdrEnabled === true) {
+        if (caps.vpeHardwareSupported && tooLarge) {
+          return '当前' + streamWord + '分辨率超 3000px，VPE 自动桥接不适用，当前以原生 SDR 播放（未增强）；可切换清晰度重试。';
+        }
+        if (caps.vpeHardwareSupported && tooSmall) {
+          return '当前' + streamWord + '分辨率低于 300px，VPE 自动桥接不适用，当前以原生 SDR 播放（未增强）。';
+        }
+        if (caps.vpeHardwareSupported) {
+          return '系统 AI-HDR 请求未在当前' + streamWord + '生效，自动桥接硬件 VPE 亦未能生效，当前以原生 SDR 播放（未增强）；可切换清晰度重试。';
+        }
+        return '系统 AI-HDR 请求未在当前' + streamWord + '生效，当前以原生 SDR 播放（未增强）。';
+      }
       if (caps.vpeHardwareSupported && tooLarge) {
         return '系统 AI-HDR 未激活，且当前' + streamWord + '分辨率超 3000px 暂无法转 VPE，当前以原生 SDR 播放（未增强）；可在系统「显示和亮度」检查画质增强开关。';
       }

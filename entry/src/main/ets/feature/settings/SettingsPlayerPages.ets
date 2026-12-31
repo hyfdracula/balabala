@@ -745,10 +745,16 @@ export struct SettingsPlayerPage {
     if (!this.aiHdrSubscribed) {
       this.aiHdrSubscribed = true;
       this.aiHdrUnsub = SafeArea.subscribeSystemAiHdrStatus((enabled: boolean) => {
-        syncCachedSystemAiHdrEnabled(enabled);
-        if (!this.pageDisposed) {
-          this.sysAiHdrEnabled = enabled;
-          this.syncResolvedAiHdrTier();
+        // 兼容放行档冷启判定中（缓存为待定 null）时，系统推送的首次 false 可能只是服务未就绪，
+        // 不覆盖待定状态；系统开启（true）或已有明确状态时才落盘，避免把瞬时态当最终态。
+        const cachedNow: boolean | null = getCachedSystemAiHdrEnabled();
+        const shouldCommit: boolean = enabled || cachedNow !== null || this.aiHdrDisplaySupported;
+        if (shouldCommit) {
+          syncCachedSystemAiHdrEnabled(enabled);
+          if (!this.pageDisposed) {
+            this.sysAiHdrEnabled = enabled;
+            this.syncResolvedAiHdrTier();
+          }
         }
       }, true);
     }
@@ -2610,7 +2616,7 @@ export struct SettingsPlayerPage {
                 .fontColor(this.aiHdrSupported ? Tokens.ok : Tokens.dim2)
                 .width('100%')
               Text('- 系统级 AI-HDR 开关：' +
-                sdrColorSysAiHdrStatusText(this.aiHdrSupported, this.aiHdrDisplaySupported, this.sysAiHdrEnabled))
+                sdrColorSysAiHdrStatusText(this.aiHdrSupported, this.aiHdrDisplaySupported, this.sysAiHdrEnabled, this.aiHdrProbeTier))
                 .fontSize(11.5)
                 .fontColor(this.aiHdrSupported && this.sysAiHdrEnabled === true ? Tokens.ok : Tokens.dim2)
                 .width('100%')

@@ -195,6 +195,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop isHdrActive: boolean = false;
   @Prop sdrFullColorMode: string = SDR_FULL_COLOR_OFF;
   @Prop sdrFullColorEffective: string = SDR_FULL_COLOR_OFF;
+  @Prop sdrFullColorSystemAiHdrEnabled: boolean | null = null;
   @Prop aiHdrSupported: boolean = false;
   @Prop vpeHardwareSupported: boolean = false;
   @Prop playbackSpeed: number = 1.0;
@@ -591,7 +592,8 @@ export struct PlayerMoreOptionsSheetView {
       this.sdrColorCaps(),
       this.videoW,
       this.videoH,
-      this.isLive
+      this.isLive,
+      this.sdrFullColorSystemAiHdrEnabled
     );
   }
 

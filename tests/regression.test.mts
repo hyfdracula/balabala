@@ -87022,3 +87022,134 @@ describe('Suite 471: Story vertical entry resume position arbitration (#868)', (
     }
   });
 });
+
+// ============================================================================
+// Suite 472: Mate 90 Pro Max 系统 AI-HDR 生效链路修复 (#869)
+// ============================================================================
+describe('Suite 472: Mate 90 Pro Max system AI-HDR activation fixes (#869)', () => {
+  it('keeps HdrType.AIHDR active on compat-profile devices (VIDEO_AIHDR not reported but MediaKit aiHdr.enabled true)', () => {
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, true, true, true, true), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, true, true, false, true), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, true, false, true, true), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, true, false, false, true), false);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, false, true, true, true), false);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, null, true, true, true), false);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, null, true, true, false), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(true, false, true, true, true), false);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(true, true, false, false, true), true);
+
+    const plan = resolvePureColorPlan({
+      rawMode: SDR_FULL_COLOR_AI_HDR,
+      nativeHdrActive: false,
+      vrActive: false,
+      audioOnly: false,
+      videoW: 1920,
+      videoH: 1080,
+      aiHdrSupported: true,
+      vpeHardwareSupported: true,
+      vpeRuntimeFailed: false,
+      aiHdrNativeReady: true
+    });
+    assert.deepEqual(plan, {
+      surfaceKind: 'direct',
+      hdrBrightness: 1.0,
+      hdrKind: 'aihdr',
+      wantWideGamut: false,
+      effectiveMode: SDR_FULL_COLOR_AI_HDR
+    });
+    const plan4k = resolvePureColorPlan({
+      rawMode: SDR_FULL_COLOR_AI_HDR, nativeHdrActive: false, vrActive: false, audioOnly: false,
+      videoW: 3840, videoH: 2160, aiHdrSupported: true, vpeHardwareSupported: true, vpeRuntimeFailed: false,
+      aiHdrNativeReady: true
+    });
+    assert.equal(plan4k.effectiveMode, SDR_FULL_COLOR_AI_HDR);
+    assert.equal(plan4k.hdrKind, 'aihdr');
+    const off1080 = resolvePureColorPlan({
+      rawMode: SDR_FULL_COLOR_AI_HDR, nativeHdrActive: false, vrActive: false, audioOnly: false,
+      videoW: 1920, videoH: 1080, aiHdrSupported: true, vpeHardwareSupported: true, vpeRuntimeFailed: false,
+      aiHdrNativeReady: false
+    });
+    assert.equal(off1080.surfaceKind, 'vpe');
+    assert.equal(off1080.effectiveMode, SDR_FULL_COLOR_VPE_BT2020);
+  });
+
+  it('reports truthful compat-profile hints and explains system-AI-HDR tweak states', () => {
+    assert.equal(
+      sdrColorAiHdrProbeStatusText(false, true, AI_HDR_PROBE_TIER_EXACT).includes('MediaKit'),
+      true
+    );
+    assert.equal(
+      sdrColorAiHdrProbeStatusText(false, true, AI_HDR_PROBE_TIER_COMPAT_FALLBACK).includes('VIDEO_AIHDR'),
+      true
+    );
+    assert.equal(sdrColorSysAiHdrStatusText(true, false, true), '系统侧已开启');
+    const explainOn = sdrFullColorToolboxExplainNote(
+      SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_VPE_BT2020, false,
+      { aiHdrSupported: true, vpeHardwareSupported: true }, 1920, 1080, false, true
+    );
+    assert.equal(explainOn.includes('未激活'), false);
+    assert.equal(explainOn.includes('VPE BT.2020'), true);
+    const explainOnInactive = sdrFullColorToolboxExplainNote(
+      SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_AI_HDR_INACTIVE, false,
+      { aiHdrSupported: true, vpeHardwareSupported: true }, 3840, 2160, false, true
+    );
+    assert.equal(explainOnInactive.includes('检查画质增强开关'), false);
+    assert.equal(explainOnInactive.includes('未增强'), true);
+    const explainOff = sdrFullColorToolboxExplainNote(
+      SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_AI_HDR_INACTIVE, false,
+      { aiHdrSupported: true, vpeHardwareSupported: false }, 1920, 1080, false, false
+    );
+    assert.equal(explainOff.includes('检查画质增强开关'), true);
+  });
+
+  it('guards against transient cold-start false probe latch and verifies #869 wiring', async () => {
+    const ctrlSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorController.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorRules.ets'), 'utf8');
+    const setSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    assert.equal(ctrlSrc.includes('pendingRecheck=1'), true);
+    assert.equal(ctrlSrc.includes('SYS_AI_HDR_FALSE_RECHECK_MS'), true);
+    assert.equal(ctrlSrc.includes('isCompatAiHdrProfile('), true);
+    assert.equal(ctrlSrc.includes('export function isSystemAiHdrCapabilityActive('), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, null, true, true, false), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, null, true, true, true), false);
+
+    assert.equal(rulesSrc.includes('sysAiHdrEnabled: boolean | null = null'), true);
+    assert.equal(playerSrc.includes('sdrFullColorSystemAiHdrEnabled: getCachedSystemAiHdrEnabled()'), true);
+    assert.equal(liveSrc.includes('sdrFullColorSystemAiHdrEnabled: getCachedSystemAiHdrEnabled()'), true);
+    assert.equal(setSrc.includes('this.sysAiHdrEnabled, this.aiHdrProbeTier'), true);
+
+    const mod = await import('../entry/src/main/ets/core/player/VideoColorController.ets');
+    assert.equal(typeof mod.isSystemAiHdrCapabilityActive, 'function');
+    assert.equal(
+      mod.isSystemAiHdrCapabilityActive(false, true, true, true, true),
+      true
+    );
+    assert.equal(
+      mod.isSystemAiHdrCapabilityActive(false, false, true, true, true),
+      false
+    );
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['VideoColorRules.ets', rulesSrc],
+      ['VideoColorController.ets', ctrlSrc],
+      ['SettingsPlayerPages.ets', setSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['LivePlayerPage.ets', liveSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+    const moreSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    assert.equal(moreSrc.includes('@Prop sdrFullColorSystemAiHdrEnabled: boolean | null = null;'), true);
+    assert.equal(moreSrc.includes('this.sdrFullColorSystemAiHdrEnabled'), true);
+  });
+});
