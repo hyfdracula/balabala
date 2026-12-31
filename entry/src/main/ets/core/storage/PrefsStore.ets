@@ -5448,6 +5448,17 @@ export class PrefsStore {
     };
   }
 
+  /** 读取该视频最近一次保存的分 P cid（无记录返回 0） */
+  static loadLastWatchedCid(bvid: string): number {
+    const cleanBv: string = normalizeWatchBvid(bvid);
+    if (cleanBv === '') {
+      return 0;
+    }
+    const map: Record<string, number> = PrefsStore.getProgressMapCache();
+    const raw: number | undefined = map['__cid_' + cleanBv] ?? (cleanBv !== bvid ? map['__cid_' + bvid] : undefined);
+    return raw !== undefined && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  }
+
   static saveProgressSec(bvid: string, sec: number, cid: number = 0, completed: boolean = false): void {
     const cleanBv: string = normalizeWatchBvid(bvid);
     if (cleanBv === '' || !Number.isFinite(sec)) {

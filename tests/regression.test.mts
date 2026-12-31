@@ -1272,6 +1272,7 @@ import {
   resolveCardResumeStartMs,
   resolveEffectiveVideoPartDurationMs,
   resolveInitialResumeDecision,
+  resolveLatestWatchedPart,
   resolveWatchProgressDisplay,
   sharedWatchProgressIndex,
   shouldApplyCloudV2Resume
@@ -18777,6 +18778,71 @@ describe('Suite 84: Completed Video Auto-Restart & Startup Premature-EOF End-Jum
       embeddedProgressSec: 95,
       durationSec: 300
     }), 95000);
+  });
+
+  it('resolves regular VOD cards to the latest watched part by default', () => {
+    const localRec = {
+      progressSec: 120,
+      durationSec: 600,
+      completed: false,
+      updatedAtMs: 2000000,
+      source: 'local' as const
+    };
+    const cloudRec = {
+      progressSec: 300,
+      durationSec: 600,
+      completed: false,
+      updatedAtMs: 3000000,
+      source: 'cloud' as const
+    };
+    assert.equal(resolveLatestWatchedPart(0, null, 0, null), null);
+    const localOnly = resolveLatestWatchedPart(101, localRec, 0, null);
+    assert.equal(localOnly !== null && localOnly.cid === 101, true);
+    const olderCloudRec = {
+      progressSec: 300,
+      durationSec: 600,
+      completed: false,
+      updatedAtMs: 1000000,
+      source: 'cloud' as const
+    };
+    const localWins = resolveLatestWatchedPart(101, localRec, 202, olderCloudRec);
+    assert.equal(localWins !== null && localWins.cid === 101, true);
+    const cloudWins = resolveLatestWatchedPart(101, localRec, 202, cloudRec);
+    assert.equal(cloudWins !== null && cloudWins.cid === 202 && cloudWins.record.progressSec === 300, true);
+    const tieCloudRec = {
+      progressSec: 300,
+      durationSec: 600,
+      completed: false,
+      updatedAtMs: 2000000,
+      source: 'cloud' as const
+    };
+    const tiePrefersLocal = resolveLatestWatchedPart(101, localRec, 202, tieCloudRec);
+    assert.equal(tiePrefersLocal !== null && tiePrefersLocal.cid === 101, true);
+    const invalidCidIgnored = resolveLatestWatchedPart(-1, localRec, 202, cloudRec);
+    assert.equal(invalidCidIgnored !== null && invalidCidIgnored.cid === 202, true);
+
+    const index = new WatchProgressMemoryIndex(100);
+    index.ingestCloudItems('fav-test-id', [
+      { bvid: 'BV1TESTFAV01', cid: 111, progressSec: 40, durationSec: 300, viewAtSec: 100 },
+      { bvid: 'BV1TESTFAV01', cid: 222, progressSec: 90, durationSec: 300, viewAtSec: 200 }
+    ], 1000);
+    const latest = index.lookupLatestPart('fav-test-id', 'BV1TESTFAV01');
+    assert.equal(latest !== null && latest.cid === 222 && latest.record.progressSec === 90, true);
+    assert.equal(index.lookupLatestPart('other-account', 'BV1TESTFAV01'), null);
+
+    const favPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavDetailPage.ets'), 'utf8');
+    const navSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineNavHelper.ets'), 'utf8');
+    const typesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Types.ets'), 'utf8');
+    assert.equal(navSrc.includes('preferLastWatchedPart'), false);
+    assert.equal(typesSrc.includes('preferLastWatchedPart'), false);
+    assert.equal(favPageSrc.includes('WatchProgressSync.ensureCloudSyncedForCards(res.items)'), true);
+    assert.equal(navSrc.includes('export function resolveVideoCardPlayTarget('), true);
+    assert.equal(navSrc.includes("const isOffline: boolean = item.preferOffline === true"), true);
+    assert.equal(navSrc.includes("item.isBangumi === true || isOffline || item.bvid.trim() === ''"), true);
+    assert.equal(navSrc.includes('PrefsStore.loadLastWatchedCid(item.bvid)'), true);
+    assert.equal(navSrc.includes('sharedWatchProgressIndex.lookupLatestPart('), true);
+    assert.equal(navSrc.includes('PlayPreloadCache.warmVideo(item.bvid, playTarget.cid)'), true);
+    assert.equal(navSrc.includes('cid: playTarget.cid,'), true);
   });
 
   it('catches pre-first-frame premature EOF and sudden end-jump on never-watched videos (#424)', () => {
@@ -76626,4 +76692,3 @@ describe('Suite 405: Medium Security Hardening (#25 M1-M6)', () => {
     }
   });
 });
-
