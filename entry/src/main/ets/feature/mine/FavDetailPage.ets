@@ -447,6 +447,9 @@ export struct FavDetailPage {
     }
     this.loading = false;
     this.loadingMore = false;
+    if (res.items.length > 0) {
+      void WatchProgressSync.ensureCloudSyncedForCards(res.items);
+    }
   }
 
   private async loadAllRemaining(): Promise<void> {

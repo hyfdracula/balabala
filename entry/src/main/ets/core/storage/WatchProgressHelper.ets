@@ -13,6 +13,40 @@ export interface WatchProgressRecord {
   source: 'local' | 'cloud' | 'live';
 }
 
+export interface WatchProgressPartSnapshot {
+  cid: number;
+  record: WatchProgressRecord;
+}
+
+/** 在本地与云端候选分 P 中选出最近一次观看的分 P；时间相同优先本地 */
+export function resolveLatestWatchedPart(
+  localCid: number,
+  localRecord: WatchProgressRecord | null,
+  cloudCid: number,
+  cloudRecord: WatchProgressRecord | null
+): WatchProgressPartSnapshot | null {
+  let bestCid: number = 0;
+  let bestRecord: WatchProgressRecord | null = null;
+  let bestTs: number = -1;
+  const localValid: boolean = Number.isFinite(localCid) && localCid > 0 && localRecord !== null;
+  if (localValid && localRecord !== null) {
+    bestCid = Math.floor(localCid);
+    bestRecord = localRecord;
+    bestTs = Number.isFinite(localRecord.updatedAtMs) && localRecord.updatedAtMs > 0 ? localRecord.updatedAtMs : 0;
+  }
+  const cloudValid: boolean = Number.isFinite(cloudCid) && cloudCid > 0 && cloudRecord !== null;
+  if (cloudValid && cloudRecord !== null) {
+    const cloudTs: number = Number.isFinite(cloudRecord.updatedAtMs) && cloudRecord.updatedAtMs > 0
+      ? cloudRecord.updatedAtMs
+      : 0;
+    if (bestRecord === null || cloudTs > bestTs) {
+      bestCid = Math.floor(cloudCid);
+      bestRecord = cloudRecord;
+    }
+  }
+  return bestRecord !== null && bestCid > 0 ? { cid: bestCid, record: bestRecord } : null;
+}
+
 export interface WatchProgressIngestItem {
   bvid: string;
   cid?: number;
@@ -878,6 +912,46 @@ export class WatchProgressMemoryIndex {
   ): WatchProgressRecord | null {
     this.ensureIdentity(identity);
     return this.lookupInMap(this.liveByKey, bvid, cid, epId, strictCid);
+  }
+
+  /**
+   * 返回某视频当前索引中最近一次观看的分 P 快照（实时槽优先于同时间戳的云端记录）；
+   * 仅扫描 `bvid:cid` 复合键，避免把单键整体进度误当成某个分 P。
+   */
+  lookupLatestPart(identity: string, bvid: string): WatchProgressPartSnapshot | null {
+    this.ensureIdentity(identity);
+    const normBv: string = normalizeWatchBvid(bvid);
+    if (normBv === '') {
+      return null;
+    }
+    const prefix: string = normBv + ':';
+    let bestCid: number = 0;
+    let bestRecord: WatchProgressRecord | null = null;
+    let bestTs: number = -1;
+    const scan = (map: Map<string, WatchProgressRecord>): void => {
+      map.forEach((rec: WatchProgressRecord, key: string) => {
+        if (!key.startsWith(prefix) || key.length <= prefix.length) {
+          return;
+        }
+        const suffix: string = key.substring(prefix.length);
+        if (suffix.indexOf(':') >= 0) {
+          return;
+        }
+        const cid: number = Number(suffix);
+        if (!Number.isFinite(cid) || cid <= 0 || Math.floor(cid) !== cid) {
+          return;
+        }
+        const ts: number = Number.isFinite(rec.updatedAtMs) && rec.updatedAtMs > 0 ? rec.updatedAtMs : 0;
+        if (bestRecord === null || ts > bestTs) {
+          bestCid = cid;
+          bestRecord = rec;
+          bestTs = ts;
+        }
+      });
+    };
+    scan(this.liveByKey);
+    scan(this.cloudByKey);
+    return bestRecord !== null ? { cid: bestCid, record: bestRecord } : null;
   }
 
   private lookupInMap(

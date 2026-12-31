@@ -6,9 +6,16 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   isWatchProgressCompleted,
   resolveCardResumeStartMs,
+  resolveLatestWatchedPart,
   sharedWatchProgressIndex,
+  WatchProgressPartSnapshot,
   WatchProgressRecord
 } from '../../core/storage/WatchProgressHelper';
+
+export interface VideoCardResumeTarget {
+  cid: number;
+  startMs: number | undefined;
+}
 
 /** 统一解析视频/番剧/稍后再看/历史卡片点击进播放页时的自动续播起点（已看完或贴近片尾一律返回 undefined 从头播放） */
 export function resolveVideoCardAutoResumeMs(item: VideoCardItem): number | undefined {
@@ -29,6 +36,53 @@ export function resolveVideoCardAutoResumeMs(item: VideoCardItem): number | unde
     local: localRec,
     cloud: cloudRec
   });
+}
+
+/**
+ * 解析卡片点击进播放页时的目标分 P 与续播起点：
+ * 普通点播卡片默认优先定位到该视频最近一次观看的分 P，
+ * 本地无记录时再使用云端/实时索引中该视频最新的分 P 记录，均无记录则回退默认首 P；
+ * 直播、番剧与离线文件卡片保持原有目标分 P，避免本地文件与在线分 P 不一致。
+ */
+export function resolveVideoCardPlayTarget(item: VideoCardItem): VideoCardResumeTarget {
+  const defaultTarget: VideoCardResumeTarget = {
+    cid: item.cid,
+    startMs: resolveVideoCardAutoResumeMs(item)
+  };
+  const isOffline: boolean = item.preferOffline === true
+    || (item.localFilePath !== undefined && item.localFilePath.trim() !== '');
+  if (item.isLive || item.isBangumi === true || isOffline || item.bvid.trim() === '') {
+    return defaultTarget;
+  }
+  const localCid: number = PrefsStore.loadLastWatchedCid(item.bvid);
+  const localRec: WatchProgressRecord | null = localCid > 0
+    ? PrefsStore.loadProgressRecord(item.bvid, localCid, true)
+    : null;
+  let cloudCid: number = 0;
+  let cloudRec: WatchProgressRecord | null = null;
+  if (BiliHttp.hasLoginCookie()) {
+    const snapshot: WatchProgressPartSnapshot | null = sharedWatchProgressIndex.lookupLatestPart(
+      BiliHttp.authIdentityTag(),
+      item.bvid
+    );
+    if (snapshot !== null) {
+      cloudCid = snapshot.cid;
+      cloudRec = snapshot.record;
+    }
+  }
+  const chosen: WatchProgressPartSnapshot | null = resolveLatestWatchedPart(localCid, localRec, cloudCid, cloudRec);
+  if (chosen === null) {
+    return defaultTarget;
+  }
+  const startMs: number | undefined = resolveCardResumeStartMs({
+    isLive: false,
+    badgeText: item.badgeText,
+    embeddedProgressSec: item.progressSec,
+    durationSec: item.duration,
+    local: chosen.record,
+    cloud: null
+  });
+  return { cid: chosen.cid, startMs: startMs };
 }
 
 /** 统一将本地观看进度与完播状态覆写到历史卡片列表（含陈旧「已看完」角标清理）；无变化返回 null */
@@ -92,18 +146,19 @@ export function pushVideoFromCard(
 ): void {
   const isOfflineCard: boolean = item.preferOffline === true || (item.localFilePath !== undefined && item.localFilePath.trim() !== '');
   const isBangumiCard: boolean = !isOfflineCard && item.isBangumi === true && ((item.seasonId ?? 0) > 0 || (item.epId ?? 0) > 0);
+  const playTarget: VideoCardResumeTarget = resolveVideoCardPlayTarget(item);
   if (!isOfflineCard) {
     if (isBangumiCard) {
       PlayPreloadCache.warmBangumi(item.seasonId ?? 0, item.epId ?? 0, false);
     } else if (!item.isLive && item.bvid !== '') {
-      PlayPreloadCache.warmVideo(item.bvid, item.cid);
+      PlayPreloadCache.warmVideo(item.bvid, playTarget.cid);
     }
   }
-  const resumeStartMs: number | undefined = resolveVideoCardAutoResumeMs(item);
+  const resumeStartMs: number | undefined = playTarget.startMs;
   const p: PlayerRouteParam = {
     bvid: item.bvid,
     aid: item.aid,
-    cid: item.cid,
+    cid: playTarget.cid,
     title: item.title,
     cover: item.cover,
     ownerName: item.ownerName,
