@@ -33,6 +33,8 @@ import {
   countDockSpacers,
   countPlacedPrimaryTabs,
   detectDockPresetId,
+  dockAlwaysShowSubtitle,
+  dockAlwaysShowToast,
   dockBottomOffsetBadge,
   dockButtonLabel,
   dockItemSymbol,
@@ -686,7 +688,7 @@ export struct SettingsDockCustomPage {
       this.cfg.dockLabelMode,
       this.cfg.dockWidth,
       this.cfg.dockBarAlign,
-      this.cfg.dockAutoHide,
+      this.cfg.dockAlwaysShow,
       this.cfg.dockCustomSmartGrip,
       this.cfg.dockActiveBg,
       this.cfg.dockBottomOffsetVp,
@@ -710,7 +712,8 @@ export struct SettingsDockCustomPage {
       c.dockLabelMode = DOCK_LABEL_MODE_DEFAULT;
       c.dockWidth = DOCK_WIDTH_DEFAULT;
       c.dockBarAlign = DOCK_ALIGN_DEFAULT;
-      c.dockAutoHide = false;
+      c.dockAlwaysShow = false;
+      c.dockAutoHide = true;
       c.dockCustomSmartGrip = false;
       c.dockActiveBg = DOCK_ACTIVE_BG_DEFAULT;
       c.dockBottomOffsetVp = DOCK_BOTTOM_OFFSET_DEFAULT;
@@ -3256,21 +3259,24 @@ export struct SettingsDockCustomPage {
                     .id('dock_custom_tablet_nav_row')
                   SettingsDivider()
                   SettingsToggleRow({
-                    icon: $r('sys.symbol.chevron_down'),
-                    title: '底栏滚动自动隐藏',
-                    subtitle: '浏览列表上滑时自动收起底栏，下滑立即弹性浮现',
-                    isOn: this.cfg.dockAutoHide,
+                    icon: $r('sys.symbol.align_bottom'),
+                    title: '底部导航栏常驻显示',
+                    subtitle: dockAlwaysShowSubtitle(this.cfg.dockAlwaysShow),
+                    isOn: this.cfg.dockAlwaysShow,
                     entered: this.entered,
                     cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => {
-                        c.dockAutoHide = v;
+                        c.dockAlwaysShow = v;
+                        c.dockAutoHide = !v;
                       });
-                      if (!v) {
+                      if (v) {
                         AppStorage.setOrCreate('dockHidden', false);
                       }
+                      Toast.ok(dockAlwaysShowToast(v));
                     }
                   })
+                    .id('dock_custom_dock_always_show_toggle')
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.hand_point_up_tap'),

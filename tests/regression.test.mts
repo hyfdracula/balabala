@@ -15,6 +15,28 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  DOCK_ALWAYS_SHOW_DEFAULT,
+  DOCK_AUTO_HIDE_DEFAULT,
+  dockAlwaysShowSubtitle,
+  dockAlwaysShowToast,
+  resolveDockAlwaysShowFromPrefs,
+  resolveDockAutoHideFromAlwaysShow
+} from '../entry/src/main/ets/common/DockConfig.ets';
+import {
+  HOME_COVER_MARGIN_CUSTOM_DEFAULT,
+  HOME_COVER_MARGIN_DEFAULT_VP,
+  HOME_COVER_MARGIN_MAX_VP,
+  HOME_COVER_MARGIN_MIN_VP,
+  HOME_COVER_MARGIN_STEP_VP,
+  homeCoverMarginPreviewHint,
+  homeCoverMarginShortLabel,
+  homeCoverMarginSubtitle,
+  homeCoverMarginToastText,
+  normalizeHomeCoverMarginVp,
+  resolveHomeCoverMarginOverride
+} from '../entry/src/main/ets/feature/home/HomeCoverMarginPolicy.ets';
+import { resolveSubReplyGlassCardLayout } from '../entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -84868,6 +84890,498 @@ describe('Suite 453: Cross-Issue Synthesis & Sibling Reconciliation (#811 / #818
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const rel of files) {
       assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+// ============================================================================
+// Suite 454: Bottom Dock Always-Show Setting, Legacy Migration & Cross-Entry Wiring (#849)
+// ============================================================================
+describe('Suite 454: Bottom Dock Always-Show Setting, Legacy Migration & Cross-Entry Wiring (#849)', () => {
+  it('defaults to scroll auto-hide with dockAlwaysShow off and migrates legacy dockAutoHide preferences safely', () => {
+    assert.equal(DOCK_ALWAYS_SHOW_DEFAULT, false);
+    assert.equal(DOCK_AUTO_HIDE_DEFAULT, true);
+    const def = defaultAppSettings();
+    assert.equal(def.dockAlwaysShow, false);
+    assert.equal(def.dockAutoHide, true);
+
+    assert.equal(resolveDockAlwaysShowFromPrefs(true, true), true);
+    assert.equal(resolveDockAlwaysShowFromPrefs(false, false), false);
+    assert.equal(resolveDockAlwaysShowFromPrefs(undefined, false), true, 'legacy dockAutoHide=false migrates to always-show on');
+    assert.equal(resolveDockAlwaysShowFromPrefs(undefined, true), false, 'legacy dockAutoHide=true stays scroll auto-hide');
+    assert.equal(resolveDockAlwaysShowFromPrefs(undefined, undefined), false, 'missing fields fall back to default auto-hide');
+    assert.equal(resolveDockAutoHideFromAlwaysShow(true), false);
+    assert.equal(resolveDockAutoHideFromAlwaysShow(false), true);
+
+    assert.equal(isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false), true);
+    assert.equal(isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, true, false), false);
+
+    assert.ok(dockAlwaysShowSubtitle(true).includes('常驻'));
+    assert.ok(dockAlwaysShowSubtitle(false).includes('上滑隐藏'));
+    assert.ok(dockAlwaysShowToast(true).includes('常驻'));
+    assert.ok(dockAlwaysShowToast(false).includes('自动隐藏'));
+  });
+
+  it('persists dockAlwaysShow in general prefs domain, syncs inverse dockAutoHide to AppStorage & round-trips legacy backups', () => {
+    const prevCfg = { ...PrefsStore.settings() };
+    try {
+      assert.equal(classifyPrefsFieldDomain('dockAlwaysShow'), 'general');
+      const def = defaultAppSettings();
+      const domains = computeChangedPrefsDomains(def, Object.assign({}, def, { dockAlwaysShow: true }));
+      assert.equal(domains.general, true);
+      assert.equal(domains.appearance, false);
+
+      PrefsStore.saveSettings(Object.assign({}, prevCfg, { dockAlwaysShow: true }));
+      assert.equal(PrefsStore.settings().dockAlwaysShow, true);
+      assert.equal(PrefsStore.settings().dockAutoHide, false);
+      assert.equal(AppStorage.get<boolean>(StorageKeys.DOCK_ALWAYS_SHOW), true);
+      assert.equal(AppStorage.get<boolean>('dockAutoHide'), false);
+
+      PrefsStore.saveSettings(Object.assign({}, prevCfg, { dockAlwaysShow: false }));
+      assert.equal(PrefsStore.settings().dockAlwaysShow, false);
+      assert.equal(PrefsStore.settings().dockAutoHide, true);
+      assert.equal(AppStorage.get<boolean>(StorageKeys.DOCK_ALWAYS_SHOW), false);
+      assert.equal(AppStorage.get<boolean>('dockAutoHide'), true);
+
+      const mergedLegacy = mergeBackupSettingsJsonPayload(
+        def,
+        { dockAutoHide: false },
+        'merge'
+      ) as Record<string, Object>;
+      assert.equal(mergedLegacy['dockAlwaysShow'], true, 'old backup dockAutoHide=false must migrate to always-show');
+      const mergedNew = mergeBackupSettingsJsonPayload(
+        def,
+        { dockAlwaysShow: true },
+        'merge'
+      ) as Record<string, Object>;
+      assert.equal(mergedNew['dockAlwaysShow'], true);
+    } finally {
+      PrefsStore.saveSettings(prevCfg);
+    }
+  });
+
+  it('exposes natural search hits & wires both settings entries, ShellPage collapse guard and zero Emoji (#849)', () => {
+    const searchItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_dock_always_show');
+    assert.ok(searchItem !== undefined, 'sr_dock_always_show must exist in SettingsRegistry');
+    assert.equal(searchItem!.route, 'settings_appearance');
+    assert.equal(searchItem!.anchorId, 'dock');
+    assert.equal(searchItem!.simpleId, 'appearance');
+    for (const q of ['底部导航栏常驻显示', '底栏常驻', '常驻显示', '底栏滚动隐藏', '上滑隐藏', '固定显示']) {
+      assert.ok(
+        matchSettingsSearchRank(searchItem!, q, false, false) > 0,
+        'sr_dock_always_show must match search query "' + q + '"'
+      );
+    }
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const shellSrc = read('entry/src/main/ets/feature/shell/ShellPage.ets');
+    const appSetSrc = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+    const dockSetSrc = read('entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    const telemetrySrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+
+    assert.equal(keysSrc.includes("DOCK_ALWAYS_SHOW: string = 'dockAlwaysShow'"), true);
+    assert.equal(prefsSrc.includes('dockAlwaysShow: boolean;'), true);
+    assert.equal(prefsSrc.includes('dockAlwaysShow: DOCK_ALWAYS_SHOW_DEFAULT'), true);
+    assert.equal(prefsSrc.includes('resolveDockAlwaysShowFromPrefs(savedDockAlwaysShow, savedDockAutoHide)'), true);
+    assert.equal(prefsSrc.includes('resolveDockAutoHideFromAlwaysShow(next.dockAlwaysShow)'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.DOCK_ALWAYS_SHOW'), true);
+    assert.equal(backupSrc.includes("'dockAlwaysShow'"), true);
+    assert.equal(backupSrc.includes("importedObj['dockAutoHide'] === 'boolean'"), true);
+    assert.equal(telemetrySrc.includes("'dockAlwaysShow'"), true);
+
+    assert.equal(shellSrc.includes('@StorageLink(StorageKeys.DOCK_ALWAYS_SHOW) dockAlwaysShow'), true);
+    assert.equal(shellSrc.includes('!this.dockAlwaysShow && this.dockAutoHide && this.dockHidden'), true);
+
+    assert.equal(appSetSrc.includes("id('settings_appearance_dock_always_show_toggle')"), true);
+    assert.equal(appSetSrc.includes("title: '底部导航栏常驻显示'"), true);
+    assert.equal(appSetSrc.includes('c.dockAlwaysShow = v;'), true);
+    assert.equal(appSetSrc.includes('c.dockAutoHide = !v;'), true);
+    assert.equal(appSetSrc.includes('dockAlwaysShowSubtitle(this.cfg.dockAlwaysShow)'), true);
+    assert.equal(dockSetSrc.includes("id('dock_custom_dock_always_show_toggle')"), true);
+    assert.equal(dockSetSrc.includes('this.cfg.dockAlwaysShow'), true);
+    assert.equal(dockSetSrc.includes('c.dockAlwaysShow = false;'), true);
+    assert.equal(dockSetSrc.includes('c.dockAutoHide = true;'), true);
+    assert.equal(regSrc.includes("id: 'sr_dock_always_show'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DockConfig.ets', read('entry/src/main/ets/common/DockConfig.ets')],
+      ['StorageKeys.ets', keysSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['PrefsTelemetryRules.ets', telemetrySrc],
+      ['ShellPage.ets', shellSrc],
+      ['SettingsAppearancePages.ets', appSetSrc],
+      ['SettingsDockCustomPage.ets', dockSetSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 455: Home Cover Horizontal Margin Policy & Full Settings Loop (#857)
+// ============================================================================
+describe('Suite 455: Home Cover Horizontal Margin Policy & Full Settings Loop (#857)', () => {
+  it('normalizes stepless margin values and keeps custom override opt-in by default (#857)', () => {
+    assert.equal(HOME_COVER_MARGIN_CUSTOM_DEFAULT, false);
+    assert.equal(HOME_COVER_MARGIN_DEFAULT_VP, 14);
+    assert.equal(HOME_COVER_MARGIN_MIN_VP, 0);
+    assert.equal(HOME_COVER_MARGIN_MAX_VP, 32);
+    assert.equal(HOME_COVER_MARGIN_STEP_VP, 1);
+
+    assert.equal(normalizeHomeCoverMarginVp(undefined), 14);
+    assert.equal(normalizeHomeCoverMarginVp(null), 14);
+    assert.equal(normalizeHomeCoverMarginVp(Number.NaN), 14);
+    assert.equal(normalizeHomeCoverMarginVp(Number.POSITIVE_INFINITY), 14);
+    assert.equal(normalizeHomeCoverMarginVp(-8), 0);
+    assert.equal(normalizeHomeCoverMarginVp(60), 32);
+    assert.equal(normalizeHomeCoverMarginVp(7.6), 8);
+    for (let v = 0; v <= 32; v++) {
+      assert.equal(normalizeHomeCoverMarginVp(v), v);
+    }
+
+    assert.equal(resolveHomeCoverMarginOverride(false, 0), -1);
+    assert.equal(resolveHomeCoverMarginOverride(undefined, 10), -1);
+    assert.equal(resolveHomeCoverMarginOverride(true, 0), 0);
+    assert.equal(resolveHomeCoverMarginOverride(true, 18), 18);
+    assert.equal(resolveHomeCoverMarginOverride(true, 99), 32);
+
+    assert.equal(homeCoverMarginShortLabel(false, 8), '默认');
+    assert.equal(homeCoverMarginShortLabel(true, 8), '8vp');
+    assert.equal(homeCoverMarginShortLabel(true, 0), '0vp');
+    assert.ok(homeCoverMarginSubtitle(false, 8).includes('默认'));
+    assert.ok(homeCoverMarginSubtitle(true, 8).includes('8vp'));
+    assert.ok(homeCoverMarginPreviewHint(false, 8).includes('默认'));
+    assert.ok(homeCoverMarginPreviewHint(true, 0).includes('贴边'));
+    assert.ok(homeCoverMarginPreviewHint(true, 14).includes('默认留白'));
+    assert.ok(homeCoverMarginToastText(true, 12).includes('12vp'));
+    assert.ok(homeCoverMarginToastText(false, 12).includes('默认'));
+  });
+
+  it('overrides only the horizontal outer padding in layout boxes without moving default geometry (#857)', () => {
+    const baseCard = resolveHomeFeedCardBoxLayout('card', 'grid2', 390, 14, 2);
+    const baseCont = resolveHomeFeedCardBoxLayout('continuous', 'grid2', 390, 14, 2);
+    const baseGrid3 = resolveHomeFeedCardBoxLayout('continuous', 'grid3', 390, 14, 3);
+    const baseList = resolveHomeFeedCardBoxLayout('card', 'list', 390, 14, 1);
+    const baseLarge = resolveHomeFeedCardBoxLayout('card', 'large', 390, 14, 1);
+
+    assert.equal(baseCard.outerPadH, 14);
+    assert.equal(baseCont.outerPadH, 6);
+    assert.equal(baseGrid3.outerPadH, 5);
+    assert.equal(baseList.outerPadH, 14);
+    assert.equal(baseLarge.outerPadH, 14);
+
+    const keepDefaultCard = resolveHomeFeedCardBoxLayout('card', 'grid2', 390, 14, 2, -1);
+    assert.equal(keepDefaultCard.outerPadH, baseCard.outerPadH);
+    assert.equal(keepDefaultCard.gapX, baseCard.gapX);
+    assert.equal(keepDefaultCard.gridInfoPadH, baseCard.gridInfoPadH);
+    assert.equal(keepDefaultCard.cardRadius, baseCard.cardRadius);
+
+    const zeroCard = resolveHomeFeedCardBoxLayout('card', 'grid2', 390, 14, 2, 0);
+    const tightCard = resolveHomeFeedCardBoxLayout('card', 'grid2', 390, 14, 2, 8);
+    assert.equal(zeroCard.outerPadH, 0);
+    assert.equal(tightCard.outerPadH, 8);
+    assert.equal(zeroCard.gapX, baseCard.gapX);
+    assert.equal(tightCard.gapX, baseCard.gapX);
+    assert.equal(zeroCard.gridInfoPadH, baseCard.gridInfoPadH);
+    assert.equal(tightCard.gridInfoPadRight, baseCard.gridInfoPadRight);
+
+    const zeroCont = resolveHomeFeedCardBoxLayout('continuous', 'grid2', 390, 14, 2, 0);
+    const wideCont = resolveHomeFeedCardBoxLayout('continuous', 'grid2', 840, 20, 2, 12);
+    const zeroGrid3 = resolveHomeFeedCardBoxLayout('continuous', 'grid3', 390, 14, 3, 0);
+    const zeroList = resolveHomeFeedCardBoxLayout('card', 'list', 390, 14, 1, 0);
+    const zeroLarge = resolveHomeFeedCardBoxLayout('card', 'large', 390, 14, 1, 0);
+    assert.equal(zeroCont.outerPadH, 0);
+    assert.equal(wideCont.outerPadH, 12);
+    assert.equal(zeroGrid3.outerPadH, 0);
+    assert.equal(zeroList.outerPadH, 0);
+    assert.equal(zeroLarge.outerPadH, 0);
+
+    assert.equal(resolveHomeFeedOuterPadH('card', 'grid2', 390, 14, 2), 14);
+    assert.equal(resolveHomeFeedOuterPadH('card', 'grid2', 390, 14, 2, -1), 14);
+    assert.equal(resolveHomeFeedOuterPadH('card', 'grid2', 390, 14, 2, 0), 0);
+    assert.equal(resolveHomeFeedOuterPadH('continuous', 'grid2', 390, 14, 2, 10), 10);
+    assert.equal(resolveHomeFeedOuterPadH('continuous', 'grid2', 840, 20, 3, 10), 10);
+
+    const feedWDefault = 390 - resolveHomeFeedOuterPadH('card', 'grid2', 390, 14, 2) * 2;
+    const feedWZero = 390 - resolveHomeFeedOuterPadH('card', 'grid2', 390, 14, 2, 0) * 2;
+    assert.equal(feedWDefault, 362);
+    assert.equal(feedWZero, 390);
+    const cardWDefault = (feedWDefault - baseCard.gapX) / 2;
+    const cardWZero = (feedWZero - baseCard.gapX) / 2;
+    assert.equal(cardWZero, cardWDefault + 14);
+  });
+
+  it('wires cover margin through defaults, storage, backup, reset, telemetry, settings search and UI consumers (#857)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.homeCoverMarginEnabled, false);
+    assert.equal(def.homeCoverMarginVp, 14);
+    assert.equal(classifyPrefsFieldDomain('homeCoverMarginEnabled'), 'general');
+    assert.equal(classifyPrefsFieldDomain('homeCoverMarginVp'), 'general');
+
+    const custom = defaultAppSettings();
+    custom.homeCoverMarginEnabled = true;
+    custom.homeCoverMarginVp = 6;
+    const dom = computeChangedPrefsDomains(def, custom);
+    assert.equal(dom.general, true);
+    assert.equal(dom.appearance, false);
+    assert.equal(dom.playback, false);
+
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('homeCoverMarginEnabled'), true);
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('homeCoverMarginVp'), true);
+    const defSafe = extractSafePrefsMap(def, def);
+    const customSafe = extractSafePrefsMap(custom, def);
+    assert.equal(customSafe['homeCoverMarginEnabled'], true);
+    assert.equal(customSafe['homeCoverMarginVp'], 6);
+    assert.equal(computeDiffSafePrefKeys(customSafe, defSafe).includes('homeCoverMarginEnabled'), true);
+    assert.equal(computeDiffSafePrefKeys(customSafe, defSafe).includes('homeCoverMarginVp'), true);
+    assert.equal(collectNewlyTouchedPrefKeys(def, custom, [], def).includes('homeCoverMarginVp'), true);
+
+    const reset = buildResetAppSettings(custom, def, defaultPrefsResetOptions());
+    assert.equal(reset.homeCoverMarginEnabled, false);
+    assert.equal(reset.homeCoverMarginVp, 14);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_home_cover_margin');
+    assert.ok(regItem !== undefined, 'sr_home_cover_margin must exist in SETTINGS_SEARCH_INDEX');
+    assert.equal(regItem!.route, 'settings_home_feed');
+    for (const q of ['首页封面边距', '封面留白', '左右边距', '间距', '无极', '贴边']) {
+      assert.ok(matchSettingsSearchRank(regItem!, q, false, false) > 0, 'search must match query: ' + q);
+    }
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = read('entry/src/main/ets/feature/home/HomeCoverMarginPolicy.ets');
+    const sheetSrc = read('entry/src/main/ets/feature/settings/HomeCoverMarginSheet.ets');
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const telemetrySrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    const boxPolicySrc = read('entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets');
+    const homeTabSrc = read('entry/src/main/ets/feature/home/HomeTabPage.ets');
+    const canvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    const choreoSrc = read('entry/src/main/ets/common/LaunchCoverChoreoPolicy.ets');
+    const choreoCoordSrc = read('entry/src/main/ets/common/LaunchCoverChoreoCoordinator.ets');
+    const splashSrc = read('entry/src/main/ets/common/LaunchIconSplashOverlay.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const homeSetSrc = read('entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets');
+    const appSetSrc = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+    const registrySrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+
+    assert.equal(keysSrc.includes("HOME_COVER_MARGIN_ENABLED: string = 'homeCoverMarginEnabled'"), true);
+    assert.equal(keysSrc.includes("HOME_COVER_MARGIN_VP: string = 'homeCoverMarginVp'"), true);
+    assert.equal(prefsSrc.includes('homeCoverMarginEnabled: boolean;'), true);
+    assert.equal(prefsSrc.includes('homeCoverMarginVp: number;'), true);
+    assert.equal(prefsSrc.includes('homeCoverMarginEnabled: HOME_COVER_MARGIN_CUSTOM_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes('homeCoverMarginVp: HOME_COVER_MARGIN_DEFAULT_VP,'), true);
+    assert.equal(prefsSrc.includes("out.homeCoverMarginEnabled = mergeBool('homeCoverMarginEnabled', def.homeCoverMarginEnabled)"), true);
+    assert.equal(prefsSrc.includes("out.homeCoverMarginVp = normalizeHomeCoverMarginVp(mergeNum('homeCoverMarginVp', def.homeCoverMarginVp))"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.HOME_COVER_MARGIN_ENABLED, cfg.homeCoverMarginEnabled === true)'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.HOME_COVER_MARGIN_VP, normalizeHomeCoverMarginVp(cfg.homeCoverMarginVp))'), true);
+    assert.equal(backupSrc.includes("'homeCoverMarginEnabled'"), true);
+    assert.equal(backupSrc.includes("'homeCoverMarginVp'"), true);
+    assert.equal(telemetrySrc.includes("'homeCoverMarginEnabled'"), true);
+    assert.equal(telemetrySrc.includes("'homeCoverMarginVp'"), true);
+
+    assert.equal(boxPolicySrc.includes('outerPadOverrideVp: number = -1'), true);
+    assert.equal(boxPolicySrc.includes('hasOuterPadOverride ? overridePadH : safePad'), true);
+    assert.equal(homeTabSrc.includes('resolveHomeCoverMarginOverride(this.homeCoverMarginEnabled, this.homeCoverMarginVp)'), true);
+    assert.equal(homeTabSrc.includes("HOME_COVER_MARGIN_ENABLED) @Watch('onHomeCoverMarginChange')"), true);
+    assert.equal(canvasSrc.includes('resolveHomeCoverMarginOverride(this.homeCoverMarginEnabled, this.homeCoverMarginVp)'), true);
+    assert.equal(canvasSrc.includes("HOME_COVER_MARGIN_ENABLED) @Watch('onCoverMarginChange')"), true);
+    assert.equal(choreoSrc.includes('coverMarginOverrideVp?: number'), true);
+    assert.equal(choreoSrc.includes('resolveHomeFeedCardBoxLayout('), true);
+    assert.equal(choreoCoordSrc.includes('coverMarginOverrideVp: number'), true);
+    assert.equal(splashSrc.includes('resolveHomeCoverMarginOverride(this.homeCoverMarginEnabled, this.homeCoverMarginVp)'), true);
+    assert.equal(indexSrc.includes('resolveHomeCoverMarginOverride(cfg.homeCoverMarginEnabled, cfg.homeCoverMarginVp)'), true);
+
+    assert.equal(registrySrc.includes("id: 'sr_home_cover_margin'"), true);
+    assert.equal(homeSetSrc.includes(".id('settings_home_cover_margin_row')"), true);
+    assert.equal(appSetSrc.includes(".id('settings_appearance_cover_margin_row')"), true);
+    assert.equal(sheetSrc.includes(".id('settings_home_cover_margin_sheet')"), true);
+    assert.equal(sheetSrc.includes(".id('settings_home_cover_margin_toggle')"), true);
+    assert.equal(sheetSrc.includes(".id('settings_home_cover_margin_slider')"), true);
+    assert.equal(sheetSrc.includes(".id('settings_home_cover_margin_reset_btn')"), true);
+    assert.equal(sheetSrc.includes('HOME_COVER_MARGIN_STEP_VP'), true);
+    assert.equal(sheetSrc.includes('Slider({'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['HomeCoverMarginPolicy.ets', policySrc],
+      ['HomeCoverMarginSheet.ets', sheetSrc],
+      ['PlayerInfoBoxStylePolicy.ets', boxPolicySrc],
+      ['HomeTabPage.ets', homeTabSrc],
+      ['HomeFeedCanvas.ets', canvasSrc],
+      ['LaunchCoverChoreoPolicy.ets', choreoSrc],
+      ['LaunchCoverChoreoCoordinator.ets', choreoCoordSrc],
+      ['LaunchIconSplashOverlay.ets', splashSrc],
+      ['Index.ets', indexSrc],
+      ['SettingsHomeSearchPages.ets', homeSetSrc],
+      ['SettingsAppearancePages.ets', appSetSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 456: Player Sub-Reply Panel Immersive Glass Card Parity (#860)
+// ============================================================================
+describe('Suite 456: Player sub-reply panel immersive glass card parity (#860)', () => {
+  it('resolves glass card layout only for card mode when comment glass is active', () => {
+    const std = resolveSubReplyGlassCardLayout('card', 'standard', true, 18);
+    assert.equal(std.enabled, true);
+    assert.equal(std.listPadH, 10);
+    assert.equal(std.rowPadH, 8);
+    assert.equal(std.listPadH + std.rowPadH, 18);
+    assert.equal(std.radius, 16);
+
+    const compact = resolveSubReplyGlassCardLayout('card', 'compact', true, 14);
+    assert.equal(compact.listPadH + compact.rowPadH, 14);
+    assert.equal(compact.radius, 14);
+    const tight = resolveSubReplyGlassCardLayout('card', 'tight', true, 12);
+    assert.equal(tight.radius, 12);
+    assert.equal(tight.rowPadH, 8);
+    const relaxed = resolveSubReplyGlassCardLayout('card', 'relaxed', true, 22);
+    assert.equal(relaxed.rowPadH, 12);
+    assert.equal(relaxed.listPadH + relaxed.rowPadH, 22);
+    assert.equal(relaxed.radius, 18);
+
+    const cont = resolveSubReplyGlassCardLayout('continuous', 'standard', true, 18);
+    assert.equal(cont.enabled, false);
+    assert.equal(cont.listPadH, 0);
+    assert.equal(cont.rowPadH, 18);
+    assert.equal(cont.radius, 0);
+
+    const off = resolveSubReplyGlassCardLayout('card', 'standard', false, 18);
+    assert.equal(off.enabled, false);
+    assert.equal(off.listPadH, 0);
+    assert.equal(off.rowPadH, 18);
+    assert.equal(off.radius, 0);
+
+    const safe = resolveSubReplyGlassCardLayout('card', 'standard', true, Number.NaN);
+    assert.equal(safe.enabled, true);
+    assert.equal(safe.listPadH + safe.rowPadH, 18);
+  });
+
+  it('wires glass card styling across PlayerSubReplySheet, SubReplyRootBlock and PlayerPage', () => {
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+    const rootSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyRootBlock.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    assert.equal(sheetSrc.includes('resolveSubReplyGlassCardLayout('), true);
+    assert.equal(sheetSrc.includes('Mat.cardBg(true, this.pal)'), true);
+    assert.equal(sheetSrc.includes('Mat.cardBorder(true, this.pal)'), true);
+    assert.equal(sheetSrc.includes('private sheetContentBg(): ResourceColor'), true);
+    assert.equal(sheetSrc.includes('resolvePlayerPanelUsesSurfaceBg('), true);
+    assert.equal(sheetSrc.includes('overridePadH: this.glassCardLayout().enabled ? this.rowPadH() : 0'), true);
+    assert.equal(sheetSrc.includes('glassCardRadius: this.rowCardRadius()'), true);
+    assert.equal(rootSrc.includes('@Prop glassCardRadius: number = 0;'), true);
+    assert.equal(rootSrc.includes('@Prop overridePadH: number = 0;'), true);
+    assert.equal(rootSrc.includes('Mat.cardBg(true, this.pal)'), true);
+    assert.equal(rootSrc.includes('Mat.cardBorder(true, this.pal)'), true);
+    assert.equal(playerSrc.includes('panelBackdrop: !this.isFullscreen'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerSubReplySheet.ets', sheetSrc],
+      ['SubReplyRootBlock.ets', rootSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 457: Cross-Issue Synthesis & Shared File Reconciliation (#849 / #857 / #860)
+// ============================================================================
+describe('Suite 457: Cross-Issue Synthesis & Shared File Reconciliation (#849 / #857 / #860)', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+  it('coexists dock always-show and cover-margin preferences in shared storage, backup, telemetry, settings and registry', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.dockAlwaysShow, false);
+    assert.equal(def.dockAutoHide, true);
+    assert.equal(def.homeCoverMarginEnabled, false);
+    assert.equal(def.homeCoverMarginVp, 14);
+
+    const prefs = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    assert.equal(prefs.includes('dockAlwaysShow: boolean;'), true);
+    assert.equal(prefs.includes('homeCoverMarginEnabled: boolean;'), true);
+    assert.equal(prefs.includes('homeCoverMarginVp: number;'), true);
+    assert.equal(prefs.includes("resolveDockAlwaysShowFromPrefs(savedDockAlwaysShow, savedDockAutoHide)"), true);
+
+    const backup = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    assert.equal(backup.includes("'dockAlwaysShow'"), true);
+    assert.equal(backup.includes("'homeCoverMarginEnabled'"), true);
+    assert.equal(backup.includes("importedObj['dockAutoHide'] === 'boolean'"), true);
+
+    const telemetry = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    assert.equal(telemetry.includes("'dockAlwaysShow'"), true);
+    assert.equal(telemetry.includes("'homeCoverMarginEnabled'"), true);
+    assert.equal(telemetry.includes("'homeCoverMarginVp'"), true);
+
+    const appSettings = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+    assert.equal(appSettings.includes("settings_appearance_dock_always_show_toggle"), true);
+    assert.equal(appSettings.includes("settings_appearance_cover_margin_row"), true);
+    assert.equal(appSettings.includes("HomeCoverMarginSheet"), true);
+
+    const registry = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    assert.equal(registry.includes("id: 'sr_dock_always_show'"), true);
+    assert.equal(registry.includes("id: 'sr_home_cover_margin'"), true);
+    assert.equal(SETTINGS_SEARCH_INDEX.some((x) => x.id === 'sr_dock_always_show'), true);
+    assert.equal(SETTINGS_SEARCH_INDEX.some((x) => x.id === 'sr_home_cover_margin'), true);
+  });
+
+  it('keeps #860 sub-reply glass cards compatible with PlayerPage and shared layout policy', () => {
+    const policy = read('entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets');
+    assert.equal(policy.includes('resolveSubReplyGlassCardLayout'), true);
+    assert.equal(policy.includes('outerPadOverrideVp: number = -1'), true);
+    const sheet = read('entry/src/main/ets/feature/player/PlayerSubReplySheet.ets');
+    const root = read('entry/src/main/ets/common/SubReplyRootBlock.ets');
+    assert.equal(sheet.includes('private rowCardBg(highlighted: boolean): ResourceColor'), true);
+    assert.equal(sheet.includes('private rowCardBorder(highlighted: boolean): BorderOptions'), true);
+    assert.equal(root.includes('private usesGlassCard(): boolean'), true);
+    assert.equal(root.includes('this.overridden') === false, true);
+    const player = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    assert.equal(player.includes('panelBackdrop: !this.isFullscreen'), true);
+  });
+
+  it('keeps all #849/#857/#860 touched sources free of literal Emoji and local paths', () => {
+    const files = [
+      'entry/src/main/ets/common/DockConfig.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets',
+      'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/shell/ShellPage.ets',
+      'entry/src/main/ets/feature/home/HomeCoverMarginPolicy.ets',
+      'entry/src/main/ets/feature/settings/HomeCoverMarginSheet.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/home/HomeTabPage.ets',
+      'entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets',
+      'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets',
+      'entry/src/main/ets/common/SubReplyRootBlock.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/common/LaunchCoverChoreoCoordinator.ets',
+      'entry/src/main/ets/common/LaunchCoverChoreoPolicy.ets',
+      'entry/src/main/ets/common/LaunchIconSplashOverlay.ets',
+      'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets',
+      'entry/src/main/ets/pages/Index.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, rel + ' must not embed local paths');
     }
   });
 });

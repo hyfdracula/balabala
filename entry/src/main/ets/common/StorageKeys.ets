@@ -63,6 +63,7 @@ export class StorageKeys {
   static readonly NAV_STACK_DEPTH: string = 'navStackDepth';
   static readonly DOCK_HIDDEN: string = 'dockHidden';
   static readonly DOCK_AUTO_HIDE: string = 'dockAutoHide';
+  static readonly DOCK_ALWAYS_SHOW: string = 'dockAlwaysShow';
   static readonly DOCK_ACTIVE_BG: string = 'dockActiveBg';
   static readonly DOCK_BOTTOM_OFFSET_VP: string = 'dockBottomOffsetVp';
   static readonly DOCK_FOLLOW_SYSTEM_SCALE: string = 'dockFollowSystemScale';
@@ -183,6 +184,8 @@ export class StorageKeys {
   static readonly SHOW_COVER_VIEW_COUNT: string = 'showCoverViewCount';
   static readonly SHOW_COVER_PUB_TIME: string = 'showCoverPubTime';
   static readonly HOME_COVER_ASPECT_RATIO: string = 'homeCoverAspectRatio';
+  static readonly HOME_COVER_MARGIN_ENABLED: string = 'homeCoverMarginEnabled';
+  static readonly HOME_COVER_MARGIN_VP: string = 'homeCoverMarginVp';
   static readonly MINE_SHORTCUTS_KEY: string = 'mineShortcutsKey';
   static readonly SEARCH_LANDING_ORDER_KEY: string = 'searchLandingOrderKey';
   static readonly BRIGHTNESS_HAPTICS: string = 'brightnessHaptics';

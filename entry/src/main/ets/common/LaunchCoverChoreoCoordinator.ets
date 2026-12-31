@@ -28,6 +28,7 @@ interface PendingColdStartViewport {
   layoutMode: string;
   infoBoxStyle: string;
   coverAspectRatio: string;
+  coverMarginOverrideVp: number;
   fontScale: number;
   immersiveCoverOn: boolean;
 }
@@ -58,7 +59,8 @@ export class LaunchCoverChoreoCoordinator {
     infoBoxStyle: string,
     coverAspectRatio: string,
     fontScale: number,
-    immersiveCoverOn: boolean
+    immersiveCoverOn: boolean,
+    coverMarginOverrideVp: number = -1
   ): void {
     LaunchCoverChoreoCoordinator.revealAllAndReset();
     LaunchCoverChoreoCoordinator.awaitingColdStartFeed = true;
@@ -69,6 +71,7 @@ export class LaunchCoverChoreoCoordinator {
       layoutMode: layoutMode,
       infoBoxStyle: infoBoxStyle,
       coverAspectRatio: coverAspectRatio,
+      coverMarginOverrideVp: coverMarginOverrideVp,
       fontScale: fontScale,
       immersiveCoverOn: immersiveCoverOn
     };
@@ -113,7 +116,8 @@ export class LaunchCoverChoreoCoordinator {
       hasSubBar: false,
       immersiveCoverOn: immersiveCoverOn,
       totalItemCount: items.length,
-      dividerAfterCount: dividerAfterCount
+      dividerAfterCount: dividerAfterCount,
+      coverMarginOverrideVp: vp.coverMarginOverrideVp
     });
     if (rawSlots.length < MIN_LAUNCH_CHOREO_COVERS) {
       LaunchCoverChoreoCoordinator.revealAllAndReset();
@@ -171,7 +175,8 @@ export class LaunchCoverChoreoCoordinator {
     infoBoxStyle: string,
     coverAspectRatio: string,
     fontScale: number,
-    immersiveCoverOn: boolean
+    immersiveCoverOn: boolean,
+    coverMarginOverrideVp: number = -1
   ): LaunchChoreoBoundEntry[] {
     const uris: string[] = HomeRcmdCache.peekCachedCoverUris(MAX_LAUNCH_CHOREO_COVERS + 2);
     if (uris.length < MIN_LAUNCH_CHOREO_COVERS) {
@@ -190,7 +195,8 @@ export class LaunchCoverChoreoCoordinator {
       hasSubBar: false,
       immersiveCoverOn: immersiveCoverOn,
       totalItemCount: virtualTotal,
-      dividerAfterCount: 0
+      dividerAfterCount: 0,
+      coverMarginOverrideVp: coverMarginOverrideVp
     });
     const finalSlots: LaunchCoverTargetSlot[] = trimLaunchCoverSlotsToReadyCount(rawSlots, uris.length);
     if (finalSlots.length < MIN_LAUNCH_CHOREO_COVERS) {

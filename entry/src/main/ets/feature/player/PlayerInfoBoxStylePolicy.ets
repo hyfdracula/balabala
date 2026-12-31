@@ -353,6 +353,36 @@ export function resolveSubReplySheetBoxLayout(
   };
 }
 
+/** 楼中楼卡片模式下沉浸光感玻璃卡片布局（仅非接续式且评论区光感生效时启用） */
+export interface SubReplyGlassCardLayout {
+  enabled: boolean;
+  listPadH: number;
+  rowPadH: number;
+  radius: number;
+}
+
+/**
+ * 结算楼中楼沉浸光感卡片布局：
+ * - 官方接续式（continuous）或评论区光感关闭时保持原扁平通栏行（零额外改动）；
+ * - 圆角卡片式且评论区沉浸光感生效时，将每条回复包成与主评论区一致的圆角玻璃卡片：
+ *   列表外侧留白 + 卡片内边距之和与表头/排序栏的水平内边距对齐，圆角复用主评论区卡片档位。
+ */
+export function resolveSubReplyGlassCardLayout(
+  rawStyle: string | undefined | null,
+  rawSpacing: string | undefined | null,
+  glassActive: boolean,
+  basePadH: number = 18
+): SubReplyGlassCardLayout {
+  const safePadH: number = Number.isFinite(basePadH) && basePadH >= 8 ? basePadH : 18;
+  if (!glassActive || isContinuousPlayerInfoBox(rawStyle)) {
+    return { enabled: false, listPadH: 0, rowPadH: safePadH, radius: 0 };
+  }
+  const listPadH: number = Math.min(10, Math.max(6, safePadH - 8));
+  const rowPadH: number = Math.max(8, safePadH - listPadH);
+  const radius: number = resolvePlayerCommentSpacing(rawSpacing, false, false, 14).cardRadius;
+  return { enabled: true, listPadH: listPadH, rowPadH: rowPadH, radius: radius };
+}
+
 /** 结算楼中楼顶栏、排序栏与楼主原评块在官方接续式下的对齐水平内边距。 */
 export function resolveSubReplyHeaderPadH(
   rawStyle: string | undefined | null,
@@ -737,7 +767,8 @@ export function resolveHomeFeedCardBoxLayout(
   layoutMode: string,
   winWidthVp: number,
   basePagePad: number = 14,
-  listCols: number = 1
+  listCols: number = 1,
+  outerPadOverrideVp: number = -1
 ): HomeFeedCardBoxLayout {
   const safePad: number = Number.isFinite(basePagePad) && basePagePad >= 8 ? basePagePad : 14;
   const safeWinW: number = Number.isFinite(winWidthVp) && winWidthVp > 0 ? winWidthVp : 390;
@@ -746,11 +777,14 @@ export function resolveHomeFeedCardBoxLayout(
   const isLarge: boolean = layoutMode === 'large';
   const isGrid3: boolean = layoutMode === 'grid3';
   const multiColList: boolean = isList && listCols > 1;
+  const hasOuterPadOverride: boolean = outerPadOverrideVp !== undefined &&
+    outerPadOverrideVp !== null && Number.isFinite(outerPadOverrideVp) && outerPadOverrideVp >= 0;
+  const overridePadH: number = hasOuterPadOverride ? Math.min(64, outerPadOverrideVp) : -1;
 
   if (!isContinuousPlayerInfoBox(rawStyle)) {
     return {
       continuous: false,
-      outerPadH: safePad,
+      outerPadH: hasOuterPadOverride ? overridePadH : safePad,
       gapX: isLarge ? 0 : (isGrid3 ? 7 : 10),
       gapY: isList ? 10 : (isLarge ? 12 : (isGrid3 ? 8 : 11)),
       cardRadius: isLarge ? 20 : (isGrid3 ? 12 : 16),
@@ -774,7 +808,7 @@ export function resolveHomeFeedCardBoxLayout(
   if (isList) {
     return {
       continuous: true,
-      outerPadH: multiColList ? Math.max(8, safePad - 4) : 0,
+      outerPadH: hasOuterPadOverride ? overridePadH : (multiColList ? Math.max(8, safePad - 4) : 0),
       gapX: multiColList ? 12 : 0,
       gapY: 0,
       cardRadius: 0,
@@ -798,7 +832,7 @@ export function resolveHomeFeedCardBoxLayout(
   if (isLarge) {
     return {
       continuous: true,
-      outerPadH: isWide ? safePad : 0,
+      outerPadH: hasOuterPadOverride ? overridePadH : (isWide ? safePad : 0),
       gapX: 0,
       gapY: 0,
       cardRadius: 0,
@@ -822,7 +856,7 @@ export function resolveHomeFeedCardBoxLayout(
   if (isGrid3) {
     return {
       continuous: true,
-      outerPadH: isWide ? 10 : 5,
+      outerPadH: hasOuterPadOverride ? overridePadH : (isWide ? 10 : 5),
       gapX: 5,
       gapY: 5,
       cardRadius: 4,
@@ -845,7 +879,7 @@ export function resolveHomeFeedCardBoxLayout(
 
   return {
     continuous: true,
-    outerPadH: isWide ? 10 : 6,
+    outerPadH: hasOuterPadOverride ? overridePadH : (isWide ? 10 : 6),
     gapX: 6,
     gapY: 6,
     cardRadius: 6,
@@ -872,9 +906,17 @@ export function resolveHomeFeedOuterPadH(
   layoutMode: string,
   winWidthVp: number,
   basePagePad: number = 14,
-  listCols: number = 1
+  listCols: number = 1,
+  outerPadOverrideVp: number = -1
 ): number {
-  return resolveHomeFeedCardBoxLayout(rawStyle, layoutMode, winWidthVp, basePagePad, listCols).outerPadH;
+  return resolveHomeFeedCardBoxLayout(
+    rawStyle,
+    layoutMode,
+    winWidthVp,
+    basePagePad,
+    listCols,
+    outerPadOverrideVp
+  ).outerPadH;
 }
 
 /**

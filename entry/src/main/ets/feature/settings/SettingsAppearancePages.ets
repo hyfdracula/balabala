@@ -29,6 +29,8 @@ import {
   DOCK_BOTTOM_OFFSET_PRESETS,
   DOCK_SYSTEM_DEFAULT_HEIGHT_VP,
   DockBottomOffsetPreset,
+  dockAlwaysShowSubtitle,
+  dockAlwaysShowToast,
   dockBottomOffsetBadge,
   dockBottomOffsetSummary,
   normalizeDockBottomOffset,
@@ -110,6 +112,14 @@ import {
   normalizeHomeCoverAspectRatio
 } from '../home/HomeCoverAspectPolicy';
 import { HomeCoverAspectSheet } from './HomeCoverAspectSheet';
+import {
+  HOME_COVER_MARGIN_DEFAULT_VP,
+  homeCoverMarginShortLabel,
+  homeCoverMarginSubtitle,
+  homeCoverMarginToastText,
+  normalizeHomeCoverMarginVp
+} from '../home/HomeCoverMarginPolicy';
+import { HomeCoverMarginSheet } from './HomeCoverMarginSheet';
 import {
   HOME_TAB_RCMD,
   HomeTabId,
@@ -2310,6 +2320,26 @@ export struct SettingsAppearancePage {
           Toast.ok(homeCoverAspectToastText(normalized));
         }
       })
+    } else if (this.activeSheet === 'coverMargin') {
+      HomeCoverMarginSheet({
+        customOn: this.cfg.homeCoverMarginEnabled === true,
+        marginVp: normalizeHomeCoverMarginVp(this.cfg.homeCoverMarginVp),
+        onEnabledChange: (enabled: boolean) => {
+          this.save((c: AppSettings) => { c.homeCoverMarginEnabled = enabled; });
+          Toast.ok(enabled ? '已开启自定义首页封面左右边距' : '已恢复首页封面默认边距');
+        },
+        onMarginChange: (vp: number) => {
+          const normalized: number = normalizeHomeCoverMarginVp(vp);
+          this.save((c: AppSettings) => { c.homeCoverMarginVp = normalized; });
+        },
+        onReset: () => {
+          this.save((c: AppSettings) => {
+            c.homeCoverMarginEnabled = false;
+            c.homeCoverMarginVp = HOME_COVER_MARGIN_DEFAULT_VP;
+          });
+          Toast.ok(homeCoverMarginToastText(false, HOME_COVER_MARGIN_DEFAULT_VP));
+        }
+      })
     } else if (this.activeSheet === 'homeSwipe') {
       OptionSheetContent({
         title: '首页横滑切频道防误触阈值',
@@ -2667,6 +2697,18 @@ export struct SettingsAppearancePage {
                   onTap: () => { this.openSheet('coverAspect'); }
                 })
                   .id('settings_appearance_cover_aspect_ratio_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.arrow_left_arrow_right'),
+                  title: '首页封面左右边距',
+                  subtitle: homeCoverMarginSubtitle(this.cfg.homeCoverMarginEnabled, this.cfg.homeCoverMarginVp),
+                  valueText: homeCoverMarginShortLabel(this.cfg.homeCoverMarginEnabled, this.cfg.homeCoverMarginVp),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_ui', 380),
+                  onTap: () => { this.openSheet('coverMargin'); }
+                })
+                  .id('settings_appearance_cover_margin_row')
                 if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsLinkRow({
@@ -2906,19 +2948,24 @@ export struct SettingsAppearancePage {
                 }
                 SettingsDivider()
                 SettingsToggleRow({
-                  icon: $r('sys.symbol.chevron_down'),
-                  title: '底栏滚动隐藏',
-                  subtitle: '上滑隐藏悬浮页签栏，下滑恢复',
-                  isOn: this.cfg.dockAutoHide,
+                  icon: $r('sys.symbol.align_bottom'),
+                  title: '底部导航栏常驻显示',
+                  subtitle: dockAlwaysShowSubtitle(this.cfg.dockAlwaysShow),
+                  isOn: this.cfg.dockAlwaysShow,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_dock', 540),
                   onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.dockAutoHide = v; });
-                    if (!v) {
+                    this.save((c: AppSettings) => {
+                      c.dockAlwaysShow = v;
+                      c.dockAutoHide = !v;
+                    });
+                    if (v) {
                       AppStorage.setOrCreate('dockHidden', false);
                     }
+                    Toast.ok(dockAlwaysShowToast(v));
                   }
                 })
+                  .id('settings_appearance_dock_always_show_toggle')
                 if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsToggleRow({

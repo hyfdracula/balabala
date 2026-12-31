@@ -264,7 +264,7 @@ const FILTER_RULE_KEYS: string[] = [
 const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'themeMode', 'pureBlackDark', 'accentId', 'fontScale', 'uiScale', 'pcUiScale', 'pcImmersiveTitleBar', 'hdsOn', 'materialQuality',
   'dockGlassStrength', 'floatingGlassInvertMode', 'playerGlassTier', 'glassDockOn', 'glassTopBarOn', 'glassCommentOn', 'glassSheetOn', 'glassStoryRailOn', 'commentSendImmersive', 'topBarMaskStyle', 'bottomBarMaskStyle', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
-  'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockFollowSystemScale', 'dockFollowSystemHeight', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
+  'dockWidth', 'dockLayout', 'dockAutoHide', 'dockAlwaysShow', 'dockActiveBg', 'dockBottomOffsetVp', 'dockFollowSystemScale', 'dockFollowSystemHeight', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'dolbyVisionMode', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'brightnessHaptics', 'seekHaptics', 'appIcon', 'launchSplashIconMode', 'launchSplashCoverChoreo',
   'homeBgMode', 'homeBgLocalPath', 'homeBgRandomPath', 'homeBgColor', 'homeBgOpacity', 'homeBgDim', 'homeBgPosX', 'homeBgPosY',
@@ -273,7 +273,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuFontScale', 'danmakuAvoidTopControls', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar', 'playerPanelLayoutMode',
   'mineModules', 'searchLandingOrder', 'listenPlaylistOrder', 'homeTabs', 'homeZonePinned', 'liveAreaOrder', 'audioOnlyMode', 'autoBgListenOnLeave', 'liveBgPlay', 'liveAutoPlayOnEnter', 'liveAutoBgListenOnLeave', 'playerSubRoutePlayMode', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
-  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'playerPanelTopRounded', 'homeCoverAspectRatio', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'playerIntroCollapseChapters', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerCommentSwipeFreeDock', 'playerHideStatusBar', 'lockNonPlayerPortrait', 'playerNonFsFillAdaptive', 'playerLandscapeFsFillKeepFit', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'playerShowCover', 'storyCompleteMode', 'autoPlayNext', 'portraitFsNoAutoNextRelated', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'bgOfflineDownload', 'autoSaveCacheToGallery', 'imageSaveLocation', 'offlinePlayExpandList', 'carAutoLargeScreen', 'openBiliLinks', 'clipboardLinkPrompt', 'clipboardLinkPromptScope',
+  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'playerPanelTopRounded', 'homeCoverAspectRatio', 'homeCoverMarginEnabled', 'homeCoverMarginVp', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'playerIntroCollapseChapters', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerCommentSwipeFreeDock', 'playerHideStatusBar', 'lockNonPlayerPortrait', 'playerNonFsFillAdaptive', 'playerLandscapeFsFillKeepFit', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'playerShowCover', 'storyCompleteMode', 'autoPlayNext', 'portraitFsNoAutoNextRelated', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'bgOfflineDownload', 'autoSaveCacheToGallery', 'imageSaveLocation', 'offlinePlayExpandList', 'carAutoLargeScreen', 'openBiliLinks', 'clipboardLinkPrompt', 'clipboardLinkPromptScope',
   'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode', 'volumeSlideSensitivity', 'seekPreviewStyle', 'slideSeekStepSec',
   'tapCurrentTabRefresh', 'autoCheckUpdate'
 ];
@@ -962,6 +962,9 @@ export function mergeBackupSettingsJsonPayload(
   }
   if (typeof importedObj['wifiQuality'] === 'number' && importedObj['defaultQuality'] === undefined) {
     merged['defaultQuality'] = importedObj['wifiQuality'] as number;
+  }
+  if (typeof importedObj['dockAutoHide'] === 'boolean' && importedObj['dockAlwaysShow'] === undefined) {
+    merged['dockAlwaysShow'] = !(importedObj['dockAutoHide'] as boolean);
   }
   return merged;
 }

@@ -270,6 +270,7 @@ export struct ShellPage {
   @StorageLink('dockWidth') dockWidth: string = 'auto';
   @StorageLink('dockLayout') @Watch('onDockSlotsChanged') dockLayout: string = 'center';
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink(StorageKeys.DOCK_ALWAYS_SHOW) dockAlwaysShow: boolean = false;
   @StorageLink('dockHidden') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
@@ -1265,7 +1266,8 @@ export struct ShellPage {
   }
 
   private isDockCollapsed(): boolean {
-    return (this.tabIdx === 0 || this.tabIdx === 1 || this.tabIdx === 3) && this.dockAutoHide && this.dockHidden;
+    return (this.tabIdx === 0 || this.tabIdx === 1 || this.tabIdx === 3) &&
+      !this.dockAlwaysShow && this.dockAutoHide && this.dockHidden;
   }
 
   private effectiveShellNavMode(): TabletNavMode {

@@ -17,6 +17,11 @@ import { HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 import { HomePaneBridge, HomeChannelPane } from './HomeFeedCanvas';
 import { HomeBackgroundView } from './HomeBackgroundView';
 import {
+  HOME_COVER_MARGIN_CUSTOM_DEFAULT,
+  HOME_COVER_MARGIN_DEFAULT_VP,
+  resolveHomeCoverMarginOverride
+} from './HomeCoverMarginPolicy';
+import {
   DEFAULT_LIVE_AREA_ORDER_KEY,
   isLiveAreaNumAvailable,
   parseLiveAreaOrderKey,
@@ -76,6 +81,10 @@ export struct HomeTabPage {
   @StorageLink('homeCycleLayoutTick') @Watch('onCycleLayoutTick') homeCycleLayoutTick: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
     PrefsStore.settings().playerInfoBoxStyle;
+  @StorageLink(StorageKeys.HOME_COVER_MARGIN_ENABLED) @Watch('onHomeCoverMarginChange')
+  homeCoverMarginEnabled: boolean = HOME_COVER_MARGIN_CUSTOM_DEFAULT;
+  @StorageLink(StorageKeys.HOME_COVER_MARGIN_VP) @Watch('onHomeCoverMarginChange')
+  homeCoverMarginVp: number = HOME_COVER_MARGIN_DEFAULT_VP;
 
   // 通过 @Provide 向各频道根画布广播全局布局与容器几何参数（非激活子画布按需懒同步；属性名与子画布 @Provide 错开避免 ArkUI 140114 冲突）
   @Provide('homeLayoutMode') layoutMode: string = 'grid2';
@@ -111,7 +120,15 @@ export struct HomeTabPage {
   private calcFeedWidthVp(winW: number, layout: string): number {
     const basePad: number = resolvePagePad(winW);
     const listCols: number = layout === 'list' ? HomeLayoutCalc.colsFor('list', winW) : 1;
-    const outerPad: number = resolveHomeFeedOuterPadH(this.playerInfoBoxStyle, layout, winW, basePad, listCols);
+    const marginOverride: number = resolveHomeCoverMarginOverride(this.homeCoverMarginEnabled, this.homeCoverMarginVp);
+    const outerPad: number = resolveHomeFeedOuterPadH(
+      this.playerInfoBoxStyle,
+      layout,
+      winW,
+      basePad,
+      listCols,
+      marginOverride
+    );
     return Math.max(240, winW - outerPad * 2);
   }
 
@@ -120,6 +137,10 @@ export struct HomeTabPage {
     if (Math.abs(nextFeedW - this.rootFeedWidthVp) > 1) {
       this.rootFeedWidthVp = nextFeedW;
     }
+  }
+
+  private onHomeCoverMarginChange(): void {
+    this.onInfoBoxStyleChange();
   }
 
   aboutToAppear(): void {

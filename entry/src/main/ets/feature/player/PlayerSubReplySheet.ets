@@ -25,6 +25,7 @@ import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
+import { Mat } from '../../common/Mat';
 import { CommentTimestampBar, EmotePickerBar, shouldBlockSelectableTextMouseScroll } from '../../common/RichEmoteText';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -105,6 +106,9 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveSubReplyGlassCardLayout,
+  SubReplyGlassCardLayout,
   SubReplySheetBoxLayout,
   resolveSubReplySheetBoxLayout,
   resolveSubReplySheetChrome
@@ -135,6 +139,7 @@ export struct PlayerSubReplySheetView {
   @Prop @Watch('onSubComposerOpenChange') subComposerOpen: boolean = false;
   @Prop compactSheet: boolean = false;
   @Prop flushBelowVideo: boolean = false;
+  @Prop panelBackdrop: boolean = false;
   @Prop expandedCommentIds: string[] = [];
   @Prop unfoldedAiCommentIds: string[] = [];
   @Prop @Watch('onSubDialogOpenChange') subDialogOpen: boolean = false;
@@ -638,6 +643,56 @@ export struct PlayerSubReplySheetView {
     return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 18, 8, 6, 4, 32, 38, 8);
   }
 
+  private isCommentGlass(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
+  }
+
+  private glassCardLayout(): SubReplyGlassCardLayout {
+    return resolveSubReplyGlassCardLayout(
+      this.playerInfoBoxStyle,
+      this.commentCardSpacing,
+      this.isCommentGlass(),
+      this.subBox().padH
+    );
+  }
+
+  private listPadH(): number {
+    return this.glassCardLayout().listPadH;
+  }
+
+  private rowPadH(): number {
+    return this.glassCardLayout().rowPadH;
+  }
+
+  private rowCardRadius(): number {
+    return this.glassCardLayout().radius;
+  }
+
+  private rowCardBg(highlighted: boolean): ResourceColor {
+    if (this.glassCardLayout().enabled) {
+      return highlighted ? this.pal.accentTintCard : Mat.cardBg(true, this.pal);
+    }
+    return highlighted ? this.pal.accentSoft : Color.Transparent;
+  }
+
+  private rowCardBorder(highlighted: boolean): BorderOptions {
+    if (this.glassCardLayout().enabled) {
+      return highlighted
+        ? { width: 1.2, color: this.pal.accent }
+        : Mat.cardBorder(true, this.pal);
+    }
+    return this.subBox().showBottomDivider
+      ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+      : { width: 0, color: Color.Transparent };
+  }
+
+  private sheetContentBg(): ResourceColor {
+    if (!this.panelBackdrop || !this.glassCardLayout().enabled) {
+      return Color.Transparent;
+    }
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
+  }
+
   private dialogBox(): SubReplySheetBoxLayout {
     return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 18, 10, 6, 4, 32, 38, 8);
   }
@@ -827,6 +882,8 @@ export struct PlayerSubReplySheetView {
                 horizontalPad: 18,
                 thumbSize: 72,
                 keyPrefix: 'psubr_',
+                overridePadH: this.glassCardLayout().enabled ? this.rowPadH() : 0,
+                glassCardRadius: this.rowCardRadius(),
                 canDelete: BiliVideoApi.canDeleteComment(this.subRoot, this.ownerMid),
                 showDislike: true,
                 enableTimestamps: this.enableTimestamps,
@@ -905,8 +962,8 @@ export struct PlayerSubReplySheetView {
                 }
                 .width('100%')
                 .padding({
-                  left: this.subBox().padH,
-                  right: this.subBox().padH,
+                  left: this.rowPadH(),
+                  right: this.rowPadH(),
                   top: this.subBox().continuous ? 6 : 2,
                   bottom: this.subBox().continuous ? 6 : 2
                 })
@@ -1218,15 +1275,14 @@ export struct PlayerSubReplySheetView {
                 }
                 .width('100%')
                 .padding({
-                  left: this.subBox().padH,
-                  right: this.subBox().padH,
+                  left: this.rowPadH(),
+                  right: this.rowPadH(),
                   top: this.subBox().padTop,
                   bottom: this.subBox().padBottom
                 })
-                .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
-                .border(this.subBox().showBottomDivider
-                  ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
-                  : { width: 0, color: Color.Transparent })
+                .borderRadius(this.rowCardRadius())
+                .backgroundColor(this.rowCardBg(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid))
+                .border(this.rowCardBorder(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid))
                 .alignItems(VerticalAlign.Top)
                 .onTouch((ev: TouchEvent) => {
                   if (ev.type === TouchType.Down) {
@@ -1284,6 +1340,8 @@ export struct PlayerSubReplySheetView {
         .width('100%')
         .cachedCount(6)
         .padding({
+          left: this.listPadH(),
+          right: this.listPadH(),
           top: resolveSubReplyListTopPadVp(this.hasSubRoot, this.subForceShowRoot, this.subReplyShowRoot, false),
           bottom: 0
         })
@@ -1365,18 +1423,28 @@ export struct PlayerSubReplySheetView {
                         }
                       }
                       .width('100%')
-                      .padding(this.dialogBox().bannerFullBleed
-                        ? { left: this.dialogBox().padH, right: this.dialogBox().padH, top: 8, bottom: 8 }
-                        : { left: 12, right: 12, top: 8, bottom: 8 })
-                      .borderRadius(this.dialogBox().bannerFullBleed ? 0 : Tokens.rMd)
-                      .backgroundColor(this.pal.surface2)
-                      .border(this.dialogBox().bannerFullBleed
-                        ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
-                        : { width: 0, color: Color.Transparent })
+                      .padding(this.glassCardLayout().enabled
+                        ? { left: this.rowPadH(), right: this.rowPadH(), top: 8, bottom: 8 }
+                        : (this.dialogBox().bannerFullBleed
+                          ? { left: this.dialogBox().padH, right: this.dialogBox().padH, top: 8, bottom: 8 }
+                          : { left: 12, right: 12, top: 8, bottom: 8 }))
+                      .borderRadius(this.glassCardLayout().enabled
+                        ? this.rowCardRadius()
+                        : (this.dialogBox().bannerFullBleed ? 0 : Tokens.rMd))
+                      .backgroundColor(this.glassCardLayout().enabled ? Mat.cardBg(true, this.pal) : this.pal.surface2)
+                      .border(this.glassCardLayout().enabled
+                        ? Mat.cardBorder(true, this.pal)
+                        : (this.dialogBox().bannerFullBleed
+                          ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                          : { width: 0, color: Color.Transparent }))
                       .alignItems(VerticalAlign.Center)
                     }
                     .width('100%')
-                    .padding(this.dialogBox().bannerFullBleed ? { left: 0, right: 0, top: 0, bottom: 0 } : { left: 16, right: 16, top: 8, bottom: 2 })
+                    .padding(this.glassCardLayout().enabled
+                      ? { left: 0, right: 0, top: 8, bottom: 2 }
+                      : (this.dialogBox().bannerFullBleed
+                        ? { left: 0, right: 0, top: 0, bottom: 0 }
+                        : { left: 16, right: 16, top: 8, bottom: 2 }))
                   }
                 }
 
@@ -1396,8 +1464,8 @@ export struct PlayerSubReplySheetView {
                       }
                       .width('100%')
                       .padding({
-                        left: this.dialogBox().padH,
-                        right: this.dialogBox().padH,
+                        left: this.rowPadH(),
+                        right: this.rowPadH(),
                         top: this.dialogBox().continuous ? 6 : 2,
                         bottom: this.dialogBox().continuous ? 6 : 2
                       })
@@ -1708,15 +1776,14 @@ export struct PlayerSubReplySheetView {
                       }
                       .width('100%')
                       .padding({
-                        left: this.dialogBox().padH,
-                        right: this.dialogBox().padH,
+                        left: this.rowPadH(),
+                        right: this.rowPadH(),
                         top: this.dialogBox().padTop,
                         bottom: this.dialogBox().padBottom
                       })
-                      .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? this.pal.accentSoft : Color.Transparent)
-                      .border(this.dialogBox().showBottomDivider
-                        ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
-                        : { width: 0, color: Color.Transparent })
+                      .borderRadius(this.rowCardRadius())
+                      .backgroundColor(this.rowCardBg(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid))
+                      .border(this.rowCardBorder(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid))
                       .alignItems(VerticalAlign.Top)
                       .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                         if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -1777,6 +1844,7 @@ export struct PlayerSubReplySheetView {
               .layoutWeight(1)
               .width('100%')
               .cachedCount(6)
+              .padding({ left: this.listPadH(), right: this.listPadH() })
               .scrollBar(BarState.Off)
               .edgeEffect(EdgeEffect.None)
               .nestedScroll({
@@ -1849,6 +1917,7 @@ export struct PlayerSubReplySheetView {
     }
     .width('100%')
     .height('100%')
+    .backgroundColor(this.sheetContentBg())
     .focusable(true)
     .onKeyPreIme((ev: KeyEvent): boolean => this.handleSheetPreImeKeyEvent(ev))
     .onKeyEvent((ev: KeyEvent): boolean => this.handleSheetKeyEvent(ev))

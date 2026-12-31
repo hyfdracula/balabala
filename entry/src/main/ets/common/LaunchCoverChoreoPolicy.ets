@@ -57,6 +57,7 @@ export interface LaunchCoverTargetInput {
   immersiveCoverOn: boolean;
   totalItemCount: number;
   dividerAfterCount: number;
+  coverMarginOverrideVp?: number;
 }
 
 export type LaunchCoverSlotKind = 'hero' | 'grid';
@@ -189,7 +190,17 @@ export function computeLaunchCoverTargetSlots(input: LaunchCoverTargetInput): La
 
   const basePad: number = resolvePagePad(safeWinW);
   const listCols: number = layout === 'list' ? resolveListColumns(safeWinW) : 1;
-  const box: HomeFeedCardBoxLayout = resolveHomeFeedCardBoxLayout(boxStyle, layout, safeWinW, basePad, listCols);
+  const rawMarginOverride: number = input.coverMarginOverrideVp !== undefined && input.coverMarginOverrideVp !== null &&
+    Number.isFinite(input.coverMarginOverrideVp) ? input.coverMarginOverrideVp : -1;
+  const marginOverride: number = rawMarginOverride >= 0 ? Math.min(64, rawMarginOverride) : -1;
+  const box: HomeFeedCardBoxLayout = resolveHomeFeedCardBoxLayout(
+    boxStyle,
+    layout,
+    safeWinW,
+    basePad,
+    listCols,
+    marginOverride
+  );
   const feedW: number = Math.max(240, safeWinW - box.outerPadH * 2);
 
   // 与 FloatingBarSpec.contentTopPad(topInset, doubleRow) + Column({ space: 10 }) 严格一致

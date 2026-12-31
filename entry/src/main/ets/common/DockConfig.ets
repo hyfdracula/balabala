@@ -52,6 +52,10 @@ export const DOCK_BOTTOM_OFFSET_MAX: number = 24;
 export const DOCK_BOTTOM_MARGIN_MIN_VP: number = 4;
 export const DOCK_LABEL_MODE_DEFAULT: string = 'icon_text';
 export const DOCK_LABEL_MODE_ICON_ONLY: string = 'icon_only';
+/** 底部导航栏常驻显示默认关闭：默认保持「上滑自动隐藏、下滑恢复」既有交互 */
+export const DOCK_ALWAYS_SHOW_DEFAULT: boolean = false;
+/** 底部导航栏滚动自动隐藏默认开启（与 1.8.17 起的默认体验保持一致） */
+export const DOCK_AUTO_HIDE_DEFAULT: boolean = true;
 
 export interface DockBottomOffsetPreset {
   id: string;
@@ -608,7 +612,7 @@ export function isDockStyleTweaksDefault(
   dockLabelMode: string,
   dockWidth: string,
   dockBarAlign: string,
-  dockAutoHide: boolean,
+  dockAlwaysShow: boolean,
   dockCustomSmartGrip: boolean,
   dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT,
   dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT,
@@ -619,13 +623,50 @@ export function isDockStyleTweaksDefault(
   return normalizeDockLabelMode(dockLabelMode) === DOCK_LABEL_MODE_DEFAULT &&
     normalizeDockWidth(dockWidth) === DOCK_WIDTH_DEFAULT &&
     normalizeDockBarAlign(dockBarAlign) === DOCK_ALIGN_DEFAULT &&
-    !dockAutoHide &&
+    !dockAlwaysShow &&
     !dockCustomSmartGrip &&
     dockActiveBg === DOCK_ACTIVE_BG_DEFAULT &&
     normalizeDockBottomOffset(dockBottomOffsetVp) === DOCK_BOTTOM_OFFSET_DEFAULT &&
     normalizeDockDynamicBadgeMode(dockDynamicBadgeMode) === DOCK_DYNAMIC_BADGE_DEFAULT &&
     dockFollowSystemScale === DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT &&
     dockFollowSystemHeight === DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
+}
+
+/**
+ * 解析底部导航栏「常驻显示」开关值（兼容旧版仅存 dockAutoHide 的配置）：
+ * - 新字段 dockAlwaysShow 为布尔值时优先采用；
+ * - 旧配置仅有 dockAutoHide 时按其反向值迁移（旧版关闭自动隐藏 = 新开关常驻开启）；
+ * - 两者均缺失时回落默认关闭（保持现有滚动自动隐藏行为）。
+ */
+export function resolveDockAlwaysShowFromPrefs(
+  savedAlwaysShow: boolean | undefined,
+  legacyAutoHide: boolean | undefined
+): boolean {
+  if (typeof savedAlwaysShow === 'boolean') {
+    return savedAlwaysShow;
+  }
+  if (typeof legacyAutoHide === 'boolean') {
+    return !legacyAutoHide;
+  }
+  return DOCK_ALWAYS_SHOW_DEFAULT;
+}
+
+/** 由「常驻显示」开关派生运行时消费的 dockAutoHide（互斥单一真相源） */
+export function resolveDockAutoHideFromAlwaysShow(alwaysShow: boolean): boolean {
+  return !alwaysShow;
+}
+
+export function dockAlwaysShowSubtitle(alwaysShow: boolean): string {
+  if (alwaysShow) {
+    return '已开启：底部导航栏固定常驻显示，列表上滑不再隐藏（平板 / 手机全端生效）';
+  }
+  return '关闭时保持原有「上滑隐藏、下滑恢复」；开启后底部导航栏始终常驻，平板 / 大屏浏览更顺手';
+}
+
+export function dockAlwaysShowToast(alwaysShow: boolean): string {
+  return alwaysShow
+    ? '已开启底部导航栏常驻显示'
+    : '已恢复底栏滚动自动隐藏（上滑隐藏、下滑恢复）';
 }
 
 /**

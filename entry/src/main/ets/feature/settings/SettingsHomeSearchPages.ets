@@ -50,6 +50,14 @@ import {
 } from '../home/HomeCoverAspectPolicy';
 import { HomeCoverAspectSheet } from './HomeCoverAspectSheet';
 import {
+  HOME_COVER_MARGIN_DEFAULT_VP,
+  homeCoverMarginShortLabel,
+  homeCoverMarginSubtitle,
+  homeCoverMarginToastText,
+  normalizeHomeCoverMarginVp
+} from '../home/HomeCoverMarginPolicy';
+import { HomeCoverMarginSheet } from './HomeCoverMarginSheet';
+import {
   isDefaultSearchLandingOrder,
   summarizeSearchLandingOrder
 } from '../search/SearchLandingConfig';
@@ -103,6 +111,9 @@ export function summarizeHomeFeed(cfg: AppSettings): string {
   }
   if (isCustomHomeCoverAspectRatio(cfg.homeCoverAspectRatio)) {
     parts.push('封面' + homeCoverAspectShortLabel(cfg.homeCoverAspectRatio));
+  }
+  if (cfg.homeCoverMarginEnabled) {
+    parts.push('封面边距' + String(normalizeHomeCoverMarginVp(cfg.homeCoverMarginVp)) + 'vp');
   }
   if (!cfg.showCoverViewCount) {
     parts.push('隐藏播放量');
@@ -182,6 +193,7 @@ export struct SettingsHomeFeedPage {
   @State private refreshRowsSheetOpen: boolean = false;
   @State private infoBoxStyleSheetOpen: boolean = false;
   @State private coverAspectSheetOpen: boolean = false;
+  @State private coverMarginSheetOpen: boolean = false;
   @State private homeTabsSheetOpen: boolean = false;
   @State private homeZonePinnedSheetOpen: boolean = false;
   @State private liveAreaManageSheetOpen: boolean = false;
@@ -365,6 +377,29 @@ export struct SettingsHomeFeedPage {
   }
 
   @Builder
+  coverMarginSheet() {
+    HomeCoverMarginSheet({
+      customOn: this.cfg.homeCoverMarginEnabled === true,
+      marginVp: normalizeHomeCoverMarginVp(this.cfg.homeCoverMarginVp),
+      onEnabledChange: (enabled: boolean) => {
+        this.save((c: AppSettings) => { c.homeCoverMarginEnabled = enabled; });
+        Toast.ok(enabled ? '已开启自定义首页封面左右边距' : '已恢复首页封面默认边距');
+      },
+      onMarginChange: (vp: number) => {
+        const normalized: number = normalizeHomeCoverMarginVp(vp);
+        this.save((c: AppSettings) => { c.homeCoverMarginVp = normalized; });
+      },
+      onReset: () => {
+        this.save((c: AppSettings) => {
+          c.homeCoverMarginEnabled = false;
+          c.homeCoverMarginVp = HOME_COVER_MARGIN_DEFAULT_VP;
+        });
+        Toast.ok(homeCoverMarginToastText(false, HOME_COVER_MARGIN_DEFAULT_VP));
+      }
+    })
+  }
+
+  @Builder
   homeTabsSheet() {
     HomeTabsCustomSheet({
       bottomInset: this.bottomInset,
@@ -512,6 +547,18 @@ export struct SettingsHomeFeedPage {
                   onTap: () => { this.coverAspectSheetOpen = true; }
                 })
                   .id('settings_home_cover_aspect_ratio_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.arrow_left_arrow_right'),
+                  title: '首页封面左右边距',
+                  subtitle: homeCoverMarginSubtitle(this.cfg.homeCoverMarginEnabled, this.cfg.homeCoverMarginVp),
+                  valueText: homeCoverMarginShortLabel(this.cfg.homeCoverMarginEnabled, this.cfg.homeCoverMarginVp),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_rcmd', 40),
+                  onTap: () => { this.coverMarginSheetOpen = true; }
+                })
+                  .id('settings_home_cover_margin_row')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.star_fill'),
@@ -1066,6 +1113,13 @@ export struct SettingsHomeFeedPage {
           .height(0)
           .bindSheet($$this.coverAspectSheetOpen, this.coverAspectSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.coverAspectSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.coverMarginSheetOpen, this.coverMarginSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.coverMarginSheetOpen = false;
           }))
 
         Row()

@@ -273,6 +273,8 @@ import {
   DEFAULT_DOCK_TOP_ITEMS,
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
+  DOCK_ALWAYS_SHOW_DEFAULT,
+  DOCK_AUTO_HIDE_DEFAULT,
   DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_CUSTOM_VERSION_CURRENT,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
@@ -293,7 +295,9 @@ import {
   normalizeDockSearchPos,
   normalizeDockSlotOrder,
   normalizeDockStoryPos,
-  normalizeDockWidth
+  normalizeDockWidth,
+  resolveDockAlwaysShowFromPrefs,
+  resolveDockAutoHideFromAlwaysShow
 } from '../../common/DockConfig';
 import {
   DYN_SWIPE_DIRECT,
@@ -341,6 +345,11 @@ import {
   HomeCoverAspectRatio,
   normalizeHomeCoverAspectRatio
 } from '../../feature/home/HomeCoverAspectPolicy';
+import {
+  HOME_COVER_MARGIN_CUSTOM_DEFAULT,
+  HOME_COVER_MARGIN_DEFAULT_VP,
+  normalizeHomeCoverMarginVp
+} from '../../feature/home/HomeCoverMarginPolicy';
 import {
   PLAYER_LONG_PRESS_HIDE_CONTROLS_DEFAULT,
   PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT,
@@ -802,6 +811,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dockWidth: string; // 'auto' | 'standard' | 'compact' | 'mini'
   dockLayout: string; // 'center' | 'split'
   dockAutoHide: boolean;
+  dockAlwaysShow: boolean; // 底部导航栏常驻显示（默认关闭保持滚动自动隐藏；开启后始终常驻，与 dockAutoHide 互斥同步）
   dockActiveBg: boolean; // 底部导航栏选中项主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色高亮）
   dockBottomOffsetVp: number; // 底部导航栏纵向位置偏移（vp：-28..+24，0 为原版默认高度，负值下移贴底，正值上移抬高）
   dockFollowSystemScale: boolean; // 底部导航栏完全跟随系统界面缩放（默认关闭保持原有紧凑阈值；开启后底栏大小、高度与间距随系统界面缩放等比变化）
@@ -831,6 +841,8 @@ export interface AppSettings extends DockCustomSnapshot {
   homeRefreshRows: number; // 首页单次下拉刷新加载行数：0 保持默认每次 20 条 | 2..10 按当前列数换算
   homeRefreshDivider: boolean; // 保留旧推荐时在新旧内容之间显示「刚刚看到这里，点击刷新」隔断（默认关闭）
   homeCoverAspectRatio: HomeCoverAspectRatio; // 首页视频封面比例：'default'（默认自适应列数）| '16:9' | '16:10' | '4:3'
+  homeCoverMarginEnabled: boolean; // 首页封面左右边距自定义开关（默认关闭，保持现有留白）
+  homeCoverMarginVp: number; // 自定义首页封面左右外边距（0~32vp，默认 14）
   tapCurrentTabRefresh: boolean; // 重复点击当前底栏回顶并刷新
   darkCoverDim: boolean; // 深色模式封面压暗护眼
   topBarMaskStyle: TopBarMaskStyle; // 顶部栏遮罩样式（none / gradient / solid_safe / dense_fog / compact_glass / feathered / sticky_frosted）
@@ -1282,7 +1294,8 @@ export function defaultAppSettings(): AppSettings {
     topBarAutoHide: false,
     dockWidth: DOCK_WIDTH_DEFAULT,
     dockLayout: 'center',
-    dockAutoHide: true,
+    dockAutoHide: DOCK_AUTO_HIDE_DEFAULT,
+    dockAlwaysShow: DOCK_ALWAYS_SHOW_DEFAULT,
     dockActiveBg: DOCK_ACTIVE_BG_DEFAULT,
     dockBottomOffsetVp: DOCK_BOTTOM_OFFSET_DEFAULT,
     dockFollowSystemScale: DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
@@ -1312,6 +1325,8 @@ export function defaultAppSettings(): AppSettings {
     homeRefreshRows: HOME_REFRESH_ROWS_DEFAULT,
     homeRefreshDivider: true,
     homeCoverAspectRatio: HOME_COVER_ASPECT_DEFAULT,
+    homeCoverMarginEnabled: HOME_COVER_MARGIN_CUSTOM_DEFAULT,
+    homeCoverMarginVp: HOME_COVER_MARGIN_DEFAULT_VP,
     tapCurrentTabRefresh: true,
     darkCoverDim: true,
     topBarMaskStyle: TOP_BAR_MASK_DEFAULT,
@@ -2441,7 +2456,16 @@ export class PrefsStore {
         out.topBarAutoHide = mergeBool('topBarAutoHide', def.topBarAutoHide);
         out.dockWidth = normalizeDockWidth(mergeStr('dockWidth', def.dockWidth));
         out.dockLayout = mergeStr('dockLayout', def.dockLayout);
-        out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
+        const rawDockAlwaysShow: Object | undefined = parsed['dockAlwaysShow'];
+        const rawDockAutoHide: Object | undefined = parsed['dockAutoHide'];
+        const savedDockAlwaysShow: boolean | undefined = typeof rawDockAlwaysShow === 'boolean'
+          ? (rawDockAlwaysShow === true)
+          : undefined;
+        const savedDockAutoHide: boolean | undefined = typeof rawDockAutoHide === 'boolean'
+          ? (rawDockAutoHide === true)
+          : undefined;
+        out.dockAlwaysShow = resolveDockAlwaysShowFromPrefs(savedDockAlwaysShow, savedDockAutoHide);
+        out.dockAutoHide = resolveDockAutoHideFromAlwaysShow(out.dockAlwaysShow);
         out.dockActiveBg = mergeBool('dockActiveBg', def.dockActiveBg);
         out.dockBottomOffsetVp = normalizeDockBottomOffset(mergeNum('dockBottomOffsetVp', def.dockBottomOffsetVp));
         out.dockFollowSystemScale = mergeBool('dockFollowSystemScale', def.dockFollowSystemScale);
@@ -2464,6 +2488,8 @@ export class PrefsStore {
         out.homeRefreshRows = normalizeHomeRefreshRows(mergeNum('homeRefreshRows', def.homeRefreshRows));
         out.homeRefreshDivider = mergeBool('homeRefreshDivider', def.homeRefreshDivider);
         out.homeCoverAspectRatio = normalizeHomeCoverAspectRatio(mergeStr('homeCoverAspectRatio', def.homeCoverAspectRatio));
+        out.homeCoverMarginEnabled = mergeBool('homeCoverMarginEnabled', def.homeCoverMarginEnabled);
+        out.homeCoverMarginVp = normalizeHomeCoverMarginVp(mergeNum('homeCoverMarginVp', def.homeCoverMarginVp));
         out.tapCurrentTabRefresh = mergeBool('tapCurrentTabRefresh', def.tapCurrentTabRefresh);
         out.darkCoverDim = mergeBool('darkCoverDim', def.darkCoverDim);
         out.topBarGlassMask = mergeBool('topBarGlassMask', def.topBarGlassMask);
@@ -3522,6 +3548,8 @@ export class PrefsStore {
     next.floatingGlassInvertMode = normalizeFloatingGlassInvertMode(next.floatingGlassInvertMode);
     next.playerGlassTier = normalizePlayerGlassTier(next.playerGlassTier);
     next.dockWidth = normalizeDockWidth(next.dockWidth);
+    next.dockAlwaysShow = next.dockAlwaysShow === true;
+    next.dockAutoHide = resolveDockAutoHideFromAlwaysShow(next.dockAlwaysShow);
     next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);
     next.dockFollowSystemHeight = next.dockFollowSystemHeight === true;
     next.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(next.dockDynamicBadgeMode);
@@ -3684,6 +3712,8 @@ export class PrefsStore {
       next.homeRefreshDivider = false;
     }
     next.homeCoverAspectRatio = normalizeHomeCoverAspectRatio(next.homeCoverAspectRatio);
+    next.homeCoverMarginEnabled = next.homeCoverMarginEnabled === true;
+    next.homeCoverMarginVp = normalizeHomeCoverMarginVp(next.homeCoverMarginVp);
     const saveCacheQn: number = Number.isFinite(next.defaultCacheQuality) ? Math.floor(next.defaultCacheQuality) : 0;
     next.defaultCacheQuality = (saveCacheQn === 127 || saveCacheQn === 126 || saveCacheQn === 125 ||
       saveCacheQn === 120 || saveCacheQn === 116 || saveCacheQn === 112 || saveCacheQn === 80 ||
@@ -4044,7 +4074,10 @@ export class PrefsStore {
     }
     AppStorage.setOrCreate('dockWidth', cfg.dockWidth);
     AppStorage.setOrCreate('dockLayout', cfg.dockLayout);
-    AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);
+    const resolvedDockAlwaysShow: boolean = cfg.dockAlwaysShow === true;
+    const resolvedDockAutoHide: boolean = resolveDockAutoHideFromAlwaysShow(resolvedDockAlwaysShow);
+    AppStorage.setOrCreate('dockAutoHide', resolvedDockAutoHide);
+    AppStorage.setOrCreate(StorageKeys.DOCK_ALWAYS_SHOW, resolvedDockAlwaysShow);
     AppStorage.setOrCreate(StorageKeys.DOCK_ACTIVE_BG, cfg.dockActiveBg);
     AppStorage.setOrCreate(StorageKeys.DOCK_BOTTOM_OFFSET_VP, normalizeDockBottomOffset(cfg.dockBottomOffsetVp));
     AppStorage.setOrCreate(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE, cfg.dockFollowSystemScale);
@@ -4075,7 +4108,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dockTopItemsKey', dockNorm.topItems.join(','));
     AppStorage.setOrCreate('dockLabelMode', dockNorm.labelMode);
     AppStorage.setOrCreate('dockCustomSmartGrip', cfg.dockCustomSmartGrip);
-    if (!cfg.dockAutoHide) {
+    if (!resolvedDockAutoHide) {
       AppStorage.setOrCreate('dockHidden', false);
     }
     AppStorage.setOrCreate('storyEntryOn', cfg.storyEntryOn);
@@ -4319,6 +4352,8 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.HOME_REFRESH_ROWS, normalizeHomeRefreshRows(cfg.homeRefreshRows));
     AppStorage.setOrCreate(StorageKeys.HOME_REFRESH_DIVIDER, cfg.keepOldRcmdOnRefresh && cfg.homeRefreshDivider);
     AppStorage.setOrCreate(StorageKeys.HOME_COVER_ASPECT_RATIO, normalizeHomeCoverAspectRatio(cfg.homeCoverAspectRatio));
+    AppStorage.setOrCreate(StorageKeys.HOME_COVER_MARGIN_ENABLED, cfg.homeCoverMarginEnabled === true);
+    AppStorage.setOrCreate(StorageKeys.HOME_COVER_MARGIN_VP, normalizeHomeCoverMarginVp(cfg.homeCoverMarginVp));
     const resolvedSpeedHint: string =
       (cfg.speedLockHintMode === 'pill_keep' || cfg.speedLockHintMode === 'pill_auto_hide' || cfg.speedLockHintMode === 'toast_only')
         ? cfg.speedLockHintMode

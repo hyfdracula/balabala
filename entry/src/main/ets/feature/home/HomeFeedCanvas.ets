@@ -156,6 +156,11 @@ import {
 import { HomeZoneDirectoryView } from './HomeZoneDirectoryView';
 import { HOME_COVER_ASPECT_DEFAULT } from './HomeCoverAspectPolicy';
 import {
+  HOME_COVER_MARGIN_CUSTOM_DEFAULT,
+  HOME_COVER_MARGIN_DEFAULT_VP,
+  resolveHomeCoverMarginOverride
+} from './HomeCoverMarginPolicy';
+import {
   applyVideoNotInterested,
   CardRect,
   filterListAfterNotInterested,
@@ -303,6 +308,10 @@ export struct HomeFeedCanvas {
     PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.HOME_COVER_ASPECT_RATIO) @Watch('onCoverAspectRatioChange') homeCoverAspectRatio: string =
     HOME_COVER_ASPECT_DEFAULT;
+  @StorageLink(StorageKeys.HOME_COVER_MARGIN_ENABLED) @Watch('onCoverMarginChange')
+  homeCoverMarginEnabled: boolean = HOME_COVER_MARGIN_CUSTOM_DEFAULT;
+  @StorageLink(StorageKeys.HOME_COVER_MARGIN_VP) @Watch('onCoverMarginChange')
+  homeCoverMarginVp: number = HOME_COVER_MARGIN_DEFAULT_VP;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
@@ -975,7 +984,14 @@ export struct HomeFeedCanvas {
     const mode: string = layoutOverride !== undefined ? layoutOverride : this.layoutMode;
     const basePad: number = this.pagePadVp();
     const listCols: number = mode === 'list' ? HomeLayoutCalc.colsFor('list', this.feedWinWidthVp) : 1;
-    return resolveHomeFeedCardBoxLayout(this.playerInfoBoxStyle, mode, this.feedWinWidthVp, basePad, listCols);
+    return resolveHomeFeedCardBoxLayout(
+      this.playerInfoBoxStyle,
+      mode,
+      this.feedWinWidthVp,
+      basePad,
+      listCols,
+      resolveHomeCoverMarginOverride(this.homeCoverMarginEnabled, this.homeCoverMarginVp)
+    );
   }
 
   private gridOuterPadVp(): number {
@@ -1012,6 +1028,10 @@ export struct HomeFeedCanvas {
     if (!this.morphActive && !this.isBangumiStyle()) {
       this.syncViewportWindow(this.lastScrollY, true);
     }
+  }
+
+  private onCoverMarginChange(): void {
+    this.onCoverAspectRatioChange();
   }
 
   private bangumiColsCount(): number {

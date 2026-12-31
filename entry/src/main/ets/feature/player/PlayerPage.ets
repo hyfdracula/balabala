@@ -24144,6 +24144,7 @@ export struct PlayerPage {
       subComposerOpen: this.subComposerOpen,
       compactSheet: this.isShortCommentViewport(),
       flushBelowVideo: !this.isFullscreen && !this.isWideSplitLayout(),
+      panelBackdrop: !this.isFullscreen,
       expandedCommentIds: this.expandedCommentIds,
       unfoldedAiCommentIds: this.unfoldedAiCommentIds,
       subDialogOpen: this.subDialogOpen,

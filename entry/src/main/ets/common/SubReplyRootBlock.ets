@@ -20,6 +20,7 @@ import {
   resolveSubReplyHeaderPadH
 } from '../feature/player/PlayerInfoBoxStylePolicy';
 import { GLASS_COMMENT_ON_DEFAULT, resolveRegionGlassActive } from './GlassRegionPolicy';
+import { Mat } from './Mat';
 import { StorageKeys } from './StorageKeys';
 import { AiCommentTagBadge } from './AiContentLabel';
 import { CachedAvatarImage } from './CachedAvatarImage';
@@ -66,6 +67,8 @@ export struct SubReplyRootBlock {
   @Prop thumbSize: number = 72;
   @Prop keyPrefix: string = 'subr_';
   @Prop forceGlass: boolean = false;
+  @Prop overridePadH: number = 0;
+  @Prop glassCardRadius: number = 0;
   @Prop canDelete: boolean = false;
   @Prop showDislike: boolean = false;
   @Prop enableTimestamps: boolean = false;
@@ -97,6 +100,9 @@ export struct SubReplyRootBlock {
   }
 
   private resolvedPadH(): number {
+    if (this.overridePadH > 0) {
+      return this.overridePadH;
+    }
     if (isContinuousPlayerInfoBox(this.playerInfoBoxStyle)) {
       return resolveSubReplyHeaderPadH(this.playerInfoBoxStyle, this.commentCardSpacing, this.horizontalPad);
     }
@@ -113,6 +119,10 @@ export struct SubReplyRootBlock {
 
   private isGlassSurface(): boolean {
     return this.forceGlass || resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
+  }
+
+  private usesGlassCard(): boolean {
+    return this.glassCardRadius > 0 && this.isGlassSurface();
   }
 
   private dividerBandColor(): string {
@@ -514,5 +524,9 @@ export struct SubReplyRootBlock {
     }
     .id(this.keyPrefix + 'root_block')
     .width('100%')
+    .borderRadius(this.usesGlassCard() ? this.glassCardRadius : 0)
+    .backgroundColor(this.usesGlassCard() ? Mat.cardBg(true, this.pal) : Color.Transparent)
+    .border(this.usesGlassCard() ? Mat.cardBorder(true, this.pal) : { width: 0, color: Color.Transparent })
+    .clip(this.usesGlassCard())
   }
 }

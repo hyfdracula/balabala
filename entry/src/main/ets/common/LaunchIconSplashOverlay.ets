@@ -9,6 +9,11 @@ import { curves } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { HOME_COVER_ASPECT_DEFAULT } from '../feature/home/HomeCoverAspectPolicy';
+import {
+  HOME_COVER_MARGIN_CUSTOM_DEFAULT,
+  HOME_COVER_MARGIN_DEFAULT_VP,
+  resolveHomeCoverMarginOverride
+} from '../feature/home/HomeCoverMarginPolicy';
 import { PLAYER_INFO_BOX_STYLE_DEFAULT } from '../feature/player/PlayerInfoBoxStylePolicy';
 import { AppIconCatalog } from './AppIconCatalog';
 import { LaunchChoreoBoundEntry, LaunchCoverChoreoCoordinator } from './LaunchCoverChoreoCoordinator';
@@ -307,6 +312,8 @@ export struct LaunchIconSplashOverlay {
   @StorageLink('homeLayout') homeLayout: string = 'grid2';
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT;
   @StorageLink(StorageKeys.HOME_COVER_ASPECT_RATIO) homeCoverAspectRatio: string = HOME_COVER_ASPECT_DEFAULT;
+  @StorageLink(StorageKeys.HOME_COVER_MARGIN_ENABLED) homeCoverMarginEnabled: boolean = HOME_COVER_MARGIN_CUSTOM_DEFAULT;
+  @StorageLink(StorageKeys.HOME_COVER_MARGIN_VP) homeCoverMarginVp: number = HOME_COVER_MARGIN_DEFAULT_VP;
   @StorageLink(StorageKeys.EFFECTIVE_FONT_SCALE) effectiveFontScale: number = 1.0;
   @StorageLink('immersiveCoverOn') immersiveCoverOn: boolean = false;
   @StorageLink(StorageKeys.LAUNCH_SPLASH_ICON_MODE) launchSplashIconMode: string = LAUNCH_SPLASH_ICON_FOLLOW;
@@ -385,7 +392,8 @@ export struct LaunchIconSplashOverlay {
         this.playerInfoBoxStyle,
         this.homeCoverAspectRatio,
         this.effectiveFontScale,
-        this.immersiveCoverOn
+        this.immersiveCoverOn,
+        resolveHomeCoverMarginOverride(this.homeCoverMarginEnabled, this.homeCoverMarginVp)
       );
     }
     return LaunchCoverChoreoCoordinator.getColdStartEntries();

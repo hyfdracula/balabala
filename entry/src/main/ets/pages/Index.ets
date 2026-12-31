@@ -116,6 +116,7 @@ import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { StorageKeys } from '../common/StorageKeys';
 import { homeTabHasSubBar } from '../feature/home/HomeTabsConfig';
+import { resolveHomeCoverMarginOverride } from '../feature/home/HomeCoverMarginPolicy';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, normalizeThemeMode, resolveDark, THEME_AUTO } from '../common/Theme';
 import { decideThemeSwitchAction, shouldFlushDeferredThemeRev, ThemeSwitchAction } from '../common/ThemeAppearance';
 import { Toast } from '../common/Toast';
@@ -469,7 +470,8 @@ struct Index {
           cfg.playerInfoBoxStyle,
           cfg.homeCoverAspectRatio,
           AppStorage.get<number>(StorageKeys.EFFECTIVE_FONT_SCALE) ?? 1.0,
-          cfg.immersiveCoverOn
+          cfg.immersiveCoverOn,
+          resolveHomeCoverMarginOverride(cfg.homeCoverMarginEnabled, cfg.homeCoverMarginVp)
         );
       }
       this.launchSplashIcon = coldSplash;
