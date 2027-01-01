@@ -203,10 +203,13 @@ export class TopBarScrollTracker {
   }
 
   /** 返回值：1 = 隐藏悬浮栏，-1 = 恢复悬浮栏，0 = 保持不变 */
-  onScroll(y: number, viewportH: number, contentH: number, scrollState: ScrollState): number {
-    const act: SubPageTopBarScrollAction = this.inner.onScroll(y, viewportH, contentH, scrollState !== ScrollState.Idle);
+  onScroll(y: number, viewportH: number, contentH: number, scrollState: ScrollState, shellTailVp: number = 0): number {
+    // 同时扣除列表末尾的避让量，滚动范围不变，短页判断仍按无遮挡的视口与内容高度计算。
+    const visibleH: number = Math.max(0, viewportH - shellTailVp);
+    const bodyH: number = Math.max(0, contentH - shellTailVp);
+    const act: SubPageTopBarScrollAction = this.inner.onScroll(y, visibleH, bodyH, scrollState !== ScrollState.Idle);
     if (act === 'hide') {
-      return this.wouldRevealAfterCollapse(viewportH, contentH) ? 0 : 1;
+      return this.wouldRevealAfterCollapse(visibleH, bodyH) ? 0 : 1;
     }
     if (act === 'show') {
       return -1;

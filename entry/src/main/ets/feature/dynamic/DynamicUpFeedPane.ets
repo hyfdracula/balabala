@@ -122,6 +122,7 @@ export interface DynamicUpFeedHostCallbacks {
  */
 @Component
 export struct DynamicUpFeedPane {
+  @Prop shellTailVp: number = 0;
   upMid: number = 0;
   @Prop upName: string = '';
   @Prop upFace: string = '';
@@ -1559,7 +1560,7 @@ export struct DynamicUpFeedPane {
           .padding({ left: this.dynBoxLayout().outerPadH, right: this.dynBoxLayout().outerPadH })
         }
         .width('100%')
-        .padding({ bottom: 18 })
+        .padding({ bottom: 18 + this.shellTailVp })
         .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
           const h: number = Number(n.height);
           if (Number.isFinite(h) && h > 0) {
@@ -1613,7 +1614,7 @@ export struct DynamicUpFeedPane {
               setDockHidden(false);
             }
           } else {
-            const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
+            const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState, this.shellTailVp);
             if (act > 0) {
               if (this.topBarAutoHide) {
                 setTopBarHidden(true);

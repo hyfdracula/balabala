@@ -47,6 +47,7 @@ import {
  */
 @Component
 export struct HomeTabPage {
+  @Prop shellTailVp: number = 0;
   @Consume('stack') stack: NavPathStack;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
@@ -622,6 +623,7 @@ export struct HomeTabPage {
         Swiper(this.tabSwiperCtrl) {
           ForEach(this.homeTabs, (tabId: HomeTabId, tabIdx: number) => {
             HomeChannelPane({
+              shellTailVp: this.shellTailVp,
               tabId: tabId,
               isActive: this.activeTab === tabId,
               isNearActive: shouldPrewarmHomeChannelPane(

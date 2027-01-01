@@ -266,6 +266,7 @@ export class HomePaneBridge {
  */
 @Component({ freezeWhenInactive: true })
 export struct HomeFeedCanvas {
+  @Prop shellTailVp: number = 0;
   tabId: string = 'rcmd';
   initialSubStr: string = 'popular';
   initialSubNum: number = 0;
@@ -3904,7 +3905,7 @@ export struct HomeFeedCanvas {
           }
         }
         .width('100%')
-        .padding({ bottom: 18 })
+        .padding({ bottom: 18 + this.shellTailVp })
         .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
           const h: number = Number(n.height ?? 0);
           if (Number.isFinite(h) && h > 0) {
@@ -3969,7 +3970,7 @@ export struct HomeFeedCanvas {
               setDockHidden(false);
             }
           } else {
-            const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
+            const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState, this.shellTailVp);
             if (act > 0) {
               if (this.topBarAutoHide) {
                 setTopBarHidden(true);
@@ -4068,6 +4069,7 @@ export struct HomeFeedCanvas {
  */
 @Component
 export struct HomeChannelPane {
+  @Prop shellTailVp: number = 0;
   tabId: string = 'rcmd';
   bridge: HomePaneBridge = new HomePaneBridge();
   sharedItemsCache: Map<string, VideoCardItem[]> = new Map<string, VideoCardItem[]>();
@@ -4576,6 +4578,7 @@ export struct HomeChannelPane {
         if (this.isZoneHub()) {
           if (this.activeZoneTid === 0) {
             HomeZoneDirectoryView({
+              shellTailVp: this.shellTailVp,
               isActive: this.isActive,
               onSelectVideoZone: (tid: number) => {
                 AppStorage.setOrCreate('homeZoneTid', tid);
@@ -4593,6 +4596,7 @@ export struct HomeChannelPane {
           } else {
             ForEach([this.activeZoneTid], (tid: number) => {
               HomeFeedCanvas({
+                shellTailVp: this.shellTailVp,
                 tabId: isZoneHotTid(tid)
                   ? HOME_TAB_HOT
                   : (isZoneRankTid(tid)
@@ -4614,6 +4618,7 @@ export struct HomeChannelPane {
           }
         } else if (this.subSpecs.length === 0) {
           HomeFeedCanvas({
+            shellTailVp: this.shellTailVp,
             tabId: this.tabId,
             initialSubStr: this.selectedSubStr,
             initialSubNum: this.selectedSubNum,
@@ -4631,6 +4636,7 @@ export struct HomeChannelPane {
               Stack() {
                 if (isHomeSubIndexMounted(this.mountedSubIdxMask, idx, this.activeSubIdx)) {
                   HomeFeedCanvas({
+                    shellTailVp: this.shellTailVp,
                     tabId: this.tabId,
                     initialSubStr: spec.strId,
                     initialSubNum: spec.numId,

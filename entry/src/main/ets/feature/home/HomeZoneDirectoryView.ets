@@ -328,6 +328,7 @@ struct ZoneFeaturedCard {
  */
 @Component
 export struct HomeZoneDirectoryView {
+  @Prop shellTailVp: number = 0;
   @Prop @Watch('onZoneDirLifecycleChange') isActive: boolean = false;
   onSelectVideoZone: (tid: number) => void = () => {};
   onSelectPgcSeason: (seasonType: number) => void = () => {};
@@ -854,7 +855,7 @@ export struct HomeZoneDirectoryView {
           .border(Mat.cardBorder(this.hdsOn, this.pal))
         }
         .width('100%')
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 20 })
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 20 + this.shellTailVp })
         .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
           const ch: number = Number(newS.height ?? 0);
           if (Number.isFinite(ch) && ch > 0) {
@@ -888,7 +889,7 @@ export struct HomeZoneDirectoryView {
           setShellTabScrolled('0:' + HOME_TAB_ZONE, isSc);
         }
         if (this.isActive && this.shellTab === 0 && (this.topBarAutoHide || this.dockAutoHide)) {
-          const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
+          const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState, this.shellTailVp);
           if (act > 0) {
             if (this.topBarAutoHide) {
               setTopBarHidden(true);

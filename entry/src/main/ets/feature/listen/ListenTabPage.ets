@@ -81,6 +81,7 @@ const MUSIC_HOT_TAGS: string[] = ['纯音乐', '翻唱', '周杰伦', '白噪音
  */
 @Component
 export struct ListenTabPage {
+  @Prop shellTailVp: number = 0;
   @Consume('stack') stack: NavPathStack;
 
   @StorageLink('topInset') topInset: number = 40;
@@ -1105,7 +1106,7 @@ export struct ListenTabPage {
 
   @Builder
   discoverFooterBlock() {
-    Row().width('100%').height(18).hitTestBehavior(HitTestMode.None)
+    Row().width('100%').height(18 + this.shellTailVp).hitTestBehavior(HitTestMode.None)
   }
 
   @Builder
@@ -2409,7 +2410,7 @@ export struct ListenTabPage {
               left: resolvePagePad(this.appliedWinWidthVp),
               right: resolvePagePad(this.appliedWinWidthVp),
               top: 0,
-              bottom: 18
+              bottom: 18 + this.shellTailVp
             })
             .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
               const h: number = Number(n.height ?? 0);
@@ -2435,7 +2436,7 @@ export struct ListenTabPage {
               const y: number = off.yOffset;
               setShellTabScrolled('3', y > 12);
               if (this.shellTab === 3 && (this.topBarAutoHide || this.dockAutoHide)) {
-                const act: number = this.topTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
+                const act: number = this.topTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState, this.shellTailVp);
                 if (act > 0) {
                   if (this.topBarAutoHide) {
                     setTopBarHidden(true);

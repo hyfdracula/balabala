@@ -120,6 +120,7 @@ import {
  */
 @Component
 export struct MineTabPage {
+  @Prop shellTailVp: number = 0;
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
@@ -2756,7 +2757,7 @@ export struct MineTabPage {
           }
           .width('100%')
           .constraintSize(this.appliedWinWidthVp >= 1080 ? { maxWidth: 960 } : {})
-          .padding({ left: this.mineBox().outerPadH, right: this.mineBox().outerPadH, bottom: 22 })
+          .padding({ left: this.mineBox().outerPadH, right: this.mineBox().outerPadH, bottom: 22 + this.shellTailVp })
         }
         .width('100%')
         .height('100%')

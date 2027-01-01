@@ -221,6 +221,7 @@ interface DynSlotCardCallbacks {
 
 @Component
 export struct DynamicTabPage {
+  @Prop shellTailVp: number = 0;
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
@@ -1545,8 +1546,7 @@ export struct DynamicTabPage {
   private followStackMinHeightVp(): number {
     const vh: number = this.scrollViewportH > 160 ? this.scrollViewportH : 760;
     const stackTop: number = this.feedStackTopY > 0 ? this.feedStackTopY : this.estimateHeaderOffsetVp();
-    // scrollViewportH 已扣除主壳底栏，仅保留列表自身的末尾间距。
-    const bottomReserve: number = 18;
+    const bottomReserve: number = 18 + this.shellTailVp;
     const baseMinH: number = Math.max(320, vh - stackTop - bottomReserve);
     if (this.followNeighborTopY > 0) {
       const contentTop: number = FloatingBarSpec.contentTopPad(this.topInset, false);
@@ -5337,6 +5337,7 @@ export struct DynamicTabPage {
           Swiper(this.upSwiperCtrl) {
             LazyForEach(this.upSwiperDs, (pageEntry: DynSwiperPageEntry) => {
               DynamicUpFeedPane({
+                shellTailVp: this.shellTailVp,
                 upMid: pageEntry.mid,
                 upName: pageEntry.uname,
                 upFace: pageEntry.face,
@@ -5502,7 +5503,7 @@ export struct DynamicTabPage {
               })
             }
             .width('100%')
-            .padding({ bottom: 18 })
+            .padding({ bottom: 18 + this.shellTailVp })
             .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
               const h: number = Number(n.height);
               if (Number.isFinite(h) && h > 0) {
@@ -5546,7 +5547,7 @@ export struct DynamicTabPage {
                   setDockHidden(false);
                 }
               } else {
-                const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
+                const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState, this.shellTailVp);
                 if (act > 0) {
                   if (this.topBarAutoHide) {
                     setTopBarHidden(true);

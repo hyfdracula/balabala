@@ -9,7 +9,9 @@ import {
 import {
   isBottomAudioMiniBarOccupying,
   isShellDockAutoCollapsed,
+  resolveShellBottomLayout,
   resolveShellBottomMaskHeightVp,
+  ShellBottomLayout,
   resolveShellTabBottomReserveVp,
   resolveShellViewportBottomInsetVp
 } from '../../common/SafeAreaReservePolicy';
@@ -1291,7 +1293,11 @@ export struct ShellPage {
       : geo.orbSizeVp;
   }
 
-  /** 真实列表与冷启动飞入封面共用同一条可见底边。 */
+  private bottomLayout(): ShellBottomLayout {
+    return resolveShellBottomLayout(this.viewportBottomInsetVp(), this.bottomBarMaskStyle);
+  }
+
+  /** 列表末项与冷启动飞入封面共用同一条无遮挡底边。 */
   private viewportBottomInsetVp(): number {
     const sideRail: boolean = this.isSideRailActive();
     const audio: boolean = this.bottomAudioOccupiesViewport();
@@ -1772,13 +1778,13 @@ export struct ShellPage {
           .hitTestBehavior(HitTestMode.None)
       }
 
-      // 统一约束实际视口，避免无限流在任意位置穿入底栏。页签内部不重复预留底栏高度。
+      // 透明与渐隐底栏下保持完整视口。纯色安全区统一在外层避让，不再给列表重复留白。
       Column() {
         // 主内容区（页签按需懒挂载 + 保活切换，冷启动首帧仅构建当前落地页签，彻底脱离整宽 Tabs TabBar 触控拦截）
         Stack() {
           if (this.visitedHome || this.tabIdx === 0) {
             Column() {
-              HomeTabPage()
+              HomeTabPage({ shellTailVp: this.bottomLayout().scrollEndVp })
             }
             .width('100%')
             .height('100%')
@@ -1787,7 +1793,7 @@ export struct ShellPage {
 
           if (this.visitedDynamic || this.tabIdx === 1) {
             Column() {
-              DynamicTabPage()
+              DynamicTabPage({ shellTailVp: this.bottomLayout().scrollEndVp })
             }
             .width('100%')
             .height('100%')
@@ -1796,7 +1802,7 @@ export struct ShellPage {
 
           if (this.visitedMine || this.tabIdx === 2) {
             Column() {
-              MineTabPage()
+              MineTabPage({ shellTailVp: this.bottomLayout().scrollEndVp })
             }
             .width('100%')
             .height('100%')
@@ -1805,7 +1811,7 @@ export struct ShellPage {
 
           if (this.listenEntryOn && (this.visitedListen || this.tabIdx === 3)) {
             Column() {
-              ListenTabPage()
+              ListenTabPage({ shellTailVp: this.bottomLayout().scrollEndVp })
             }
             .width('100%')
             .height('100%')
@@ -1819,7 +1825,7 @@ export struct ShellPage {
         .translate({ x: this.tabContentShiftX })
         .scale({ x: this.tabContentScale, y: this.tabContentScale })
 
-        ShellBottomSpacer({ insetVp: this.viewportBottomInsetVp() })
+        ShellBottomSpacer({ insetVp: this.bottomLayout().fixedInsetVp })
           .hitTestBehavior(HitTestMode.None)
       }
       .width('100%')

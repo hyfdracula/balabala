@@ -3084,6 +3084,7 @@ import {
   isBottomAudioMiniBarOccupying,
   isValidBottomBarMaskStyle,
   normalizeBottomBarMaskStyle,
+  resolveShellBottomLayout,
   resolveShellBottomMaskHeightVp,
   resolveShellTabBottomReserveVp,
   resolveShellViewportBottomInsetVp,
@@ -19948,7 +19949,7 @@ describe('Suite 87: Home Pull-to-Refresh @Reusable Morph Guard & KeepOld Merge S
     assert.equal(applyCalls.length, 2, 'HomeFeedCanvas must unify both pooled and network keepOld refresh paths');
     assert.equal(canvasSrc.includes('const deferRefreshEnd: boolean = isRefresh && triggerBloom && res.items.length > 0 && this.refreshing;'), true);
     assert.equal(canvasSrc.includes('const deferBgmRefreshEnd: boolean = isRefresh && triggerBloom && list.length > 0 && this.refreshing;'), true);
-    assert.ok(canvasSrc.includes('.padding({ bottom: 18 })'), 'only the list end gap remains within the viewport');
+    assert.ok(canvasSrc.includes('.padding({ bottom: 18 + this.shellTailVp })'), 'floating dock clearance belongs to the scroll content');
   });
 });
 
@@ -70206,7 +70207,7 @@ describe('Home background customization rules and closed-loop wiring (#783)', ()
     const homeShell = read('entry/src/main/ets/feature/shell/ShellPage.ets');
     assert.equal(tabSrc.includes('HomeBackgroundView()'), false);
     assert.ok(homeShell.indexOf('HomeBackgroundView()') > 0);
-    assert.ok(homeShell.indexOf('HomeBackgroundView()') < homeShell.indexOf('HomeTabPage()'));
+    assert.ok(homeShell.indexOf('HomeBackgroundView()') < homeShell.indexOf('HomeTabPage({'));
     assert.match(homeShell, /HomeBackgroundView\(\)\s*\.visibility\(this.tabIdx === 0 [^\n]+\s*\.hitTestBehavior\(HitTestMode.None\)/);
     const canvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
     assert.equal(canvasSrc.includes("StorageKeys.HOME_BG_MODE"), true);
@@ -85176,11 +85177,11 @@ describe('Suite 448: Cross-Issue Synthesis & Sibling Reconciliation (#835 / #850
   it('closes the ListenTabPage sibling dock/audio reserve chain with follow-system height', () => {
     const src = read('entry/src/main/ets/feature/listen/ListenTabPage.ets');
     const shell = read('entry/src/main/ets/feature/shell/ShellPage.ets');
-    assert.ok(shell.includes('ListenTabPage()'));
-    assert.ok(shell.includes('ShellBottomSpacer({ insetVp: this.viewportBottomInsetVp() })'));
+    assert.ok(shell.includes('ListenTabPage({ shellTailVp: this.bottomLayout().scrollEndVp })'));
+    assert.ok(shell.includes('ShellBottomSpacer({ insetVp: this.bottomLayout().fixedInsetVp })'));
     assert.ok(shell.includes('geo.compactViewport, this.dockFollowSystemHeight'));
-    assert.ok(src.includes("Row().width('100%').height(18).hitTestBehavior(HitTestMode.None)"));
-    assert.ok(src.includes('bottom: 18'));
+    assert.ok(src.includes("Row().width('100%').height(18 + this.shellTailVp).hitTestBehavior(HitTestMode.None)"));
+    assert.ok(src.includes('bottom: 18 + this.shellTailVp'));
     assert.equal(src.includes('resolveShellTabBottomReserveVp('), false);
   });
 
@@ -88116,6 +88117,33 @@ describe('Suite 473: Shell and appearance integration (#872 / #873 / #895 / #896
     assert.ok(src('common/SafeAreaReservePolicy.ets').includes('export function resolveShellViewportBottomInsetVp('));
   });
 
+  it('keeps floating dock backgrounds over a full-height feed and clears the final row once (#905)', () => {
+    for (const [w, h] of [[390, 844], [680, 740], [844, 390], [1050, 860], [1280, 960]]) {
+      const compact = resolveDockCompactViewport(w, h, 1, false);
+      const margin = resolveDockBottomMarginVp(30, compact, 12);
+      const orb = resolveDockBaseOrbSizeVp('auto', compact, true);
+      for (const style of ['none', 'gradient', 'solid_safe']) {
+        for (const audio of [false, true]) {
+          for (const hidden of [false, true]) {
+            for (const side of [false, true]) {
+              const reserve = resolveShellViewportBottomInsetVp(30, margin, orb, hidden, side, audio,
+                resolveShellTabBottomReserveVp(30, 94, 18, 0, true, audio), style);
+              const { fixedInsetVp, scrollEndVp } = resolveShellBottomLayout(reserve, style);
+              assert.equal(fixedInsetVp, style === 'solid_safe' ? reserve : 0);
+              assert.equal(scrollEndVp + fixedInsetVp, reserve);
+              const lastRowY = h * 2;
+              const maxScroll = lastRowY + 18 + scrollEndVp - (h - fixedInsetVp);
+              assert.equal(lastRowY - maxScroll, h - reserve - 18);
+            }
+          }
+        }
+      }
+    }
+    assert.deepEqual(resolveShellBottomLayout(98, 'none'), { fixedInsetVp: 0, scrollEndVp: 98 });
+    assert.deepEqual(resolveShellBottomLayout(106, 'solid_safe'), { fixedInsetVp: 106, scrollEndVp: 0 });
+    assert.deepEqual(resolveShellBottomLayout(NaN, 'gradient'), { fixedInsetVp: 0, scrollEndVp: 0 });
+  });
+
   it('clears the exact dock top, audio, side rail, compact windows and solid mask (#872)', () => {
     const height = (offset = 0, system = false, auto = true, always = false, hidden = false, audio = false,
       inset = 30, compact = false, width = 'auto', mask = 'none'): number =>
@@ -88178,6 +88206,9 @@ describe('Suite 473: Shell and appearance integration (#872 / #873 / #895 / #896
       assert.equal(scroll(792), 0);
       assert.equal(scroll(871), 0);
       assert.equal(scroll(872), 1);
+      // 同样高度的遮挡改到列表末尾后，仍按可阅读区域判断短页显隐，避免来回跳动。
+      assert.equal(new TopBarScrollTracker().onScroll(64, 800, 871 + 98, 1, 98), 0);
+      assert.equal(new TopBarScrollTracker().onScroll(64, 800, 872 + 98, 1, 98), 1);
       assert.equal(scroll(760), -1);
       AppStorage.setOrCreate(StorageKeys.AUDIO_ACTIVE, true);
       assert.equal(scroll(792, 636), 1);
@@ -88199,20 +88230,25 @@ describe('Suite 473: Shell and appearance integration (#872 / #873 / #895 / #896
     }
   });
 
-  it('reserves the viewport once above all shell tabs, outside each scroll container (#872)', () => {
+  it('routes dock clearance once to either the solid viewport or the scroll tail on all shell tabs (#872 / #905)', () => {
     const shell = src('feature/shell/ShellPage.ets');
     const spacer = shell.indexOf('ShellBottomSpacer({');
     const weight = shell.lastIndexOf('.layoutWeight(1)', spacer);
     for (const tab of ['HomeTabPage', 'DynamicTabPage', 'MineTabPage', 'ListenTabPage']) {
-      const pos = shell.indexOf(tab + '()');
+      const pos = shell.indexOf(tab + '({ shellTailVp: this.bottomLayout().scrollEndVp })');
       assert.ok(pos > 0 && pos < weight && weight < spacer, tab);
     }
     assert.equal(shell.lastIndexOf('ShellBottomSpacer({'), spacer);
     assert.ok(shell.slice(weight, spacer).includes('.clip(true)'));
+    assert.ok(shell.includes('resolveShellBottomLayout(this.viewportBottomInsetVp(), this.bottomBarMaskStyle)'));
+    assert.ok(src('feature/home/HomeTabPage.ets').includes('shellTailVp: this.shellTailVp'));
+    assert.equal(src('feature/home/HomeFeedCanvas.ets').match(/shellTailVp: this\.shellTailVp/g)?.length, 4);
+    assert.ok(src('feature/dynamic/DynamicTabPage.ets').includes('shellTailVp: this.shellTailVp'));
     for (const file of ['home/HomeFeedCanvas', 'home/HomeZoneDirectoryView', 'dynamic/DynamicTabPage',
       'dynamic/DynamicUpFeedPane', 'mine/MineTabPage', 'listen/ListenTabPage']) {
       const page = src('feature/' + file + '.ets');
       assert.doesNotMatch(page, /ShellBottomSpacer\(|resolveDockContentReserveVp\(|bottomSafePadding\(/, file);
+      assert.match(page, /bottom: (?:18|20|22) \+ this\.shellTailVp/, file);
     }
   });
 
@@ -88220,7 +88256,7 @@ describe('Suite 473: Shell and appearance integration (#872 / #873 / #895 / #896
     const shell = src('feature/shell/ShellPage.ets');
     const coord = src('common/LaunchCoverChoreoCoordinator.ets');
     assert.ok(shell.includes('setColdStartBottomInset(this.viewportBottomInsetVp())'));
-    assert.ok(shell.includes('ShellBottomSpacer({ insetVp: this.viewportBottomInsetVp() })'));
+    assert.ok(shell.includes('ShellBottomSpacer({ insetVp: this.bottomLayout().fixedInsetVp })'));
     assert.ok(coord.includes('rawSlots, resolvedUris.length, vp.contentBottomVp'));
     assert.ok(coord.includes('trimLaunchCoverSlotsToReadyCount(rawSlots, uris.length)'));
     for (const mode of ['grid2', 'grid3', 'large', 'list']) {

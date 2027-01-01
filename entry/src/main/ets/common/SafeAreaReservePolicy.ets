@@ -38,7 +38,7 @@ export const BOTTOM_BAR_MASK_STYLES: BottomBarMaskStyleMeta[] = [
     shortLabel: '无遮罩',
     powerTag: '零功耗',
     powerTone: 'low',
-    desc: '不额外绘制底色，底栏隐藏时列表可延伸至屏幕底部（默认）'
+    desc: '列表延伸到悬浮底栏后方，不额外绘制底色，末项可滚到底栏上方（默认）'
   },
   {
     id: 'gradient',
@@ -183,7 +183,7 @@ function shellObstructionTopVp(
   return margin + orb + (audio ? AUDIO_MINI_BAR_GAP_VP + AUDIO_MINI_BAR_HEIGHT_VP : 0);
 }
 
-/** 视口只避让当前可见控件。侧栏沿用手势安全区，实色遮罩额外避让其不透明上沿。 */
+/** 底部控件遮挡的高度。侧栏沿用手势安全区，实色遮罩额外计入其不透明上沿。 */
 export function resolveShellViewportBottomInsetVp(
   bottomInset: number,
   dockBottomMarginVp: number,
@@ -200,6 +200,18 @@ export function resolveShellViewportBottomInsetVp(
   const inset: number = Number.isFinite(bottomInset) ? Math.max(0, bottomInset) : 20;
   const top: number = shellObstructionTopVp(inset, dockBottomMarginVp, orbSizeVp, dockCollapsed, audioBottomBarActive);
   return top > 0 && maskStyle === 'solid_safe' ? Math.ceil(top) + 8 : top;
+}
+
+export interface ShellBottomLayout {
+  fixedInsetVp: number;
+  scrollEndVp: number;
+}
+
+/** 只有纯色安全区需要截断视口。透明和渐隐模式让内容在底栏后滚动，避让量只加在列表末尾。 */
+export function resolveShellBottomLayout(obstructionVp: number, maskStyle: string): ShellBottomLayout {
+  const height: number = Number.isFinite(obstructionVp) ? Math.max(0, obstructionVp) : 0;
+  const fixed: boolean = maskStyle === 'solid_safe';
+  return { fixedInsetVp: fixed ? height : 0, scrollEndVp: fixed ? 0 : height };
 }
 
 /**
