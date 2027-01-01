@@ -117,6 +117,7 @@ export struct SettingsWechatSharePage {
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private anchorScrolled: boolean = false;
@@ -284,6 +285,7 @@ export struct SettingsWechatSharePage {
     SettingsHeader({
       title: '微信链接分享卡片',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => {
         this.stack.pop();
       }
@@ -795,6 +797,12 @@ export struct SettingsWechatSharePage {
         .height('100%')
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
+        .onDidScroll(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
+        .onScrollStop(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
         .edgeEffect(EdgeEffect.Spring)
       }
       .width('100%')

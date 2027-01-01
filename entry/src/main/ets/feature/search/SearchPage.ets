@@ -7,8 +7,6 @@ import {
   FloatingBarSpec,
   FloatingTextPill,
   GlassSymbolButton,
-  TOP_BAR_MASK_DEFAULT,
-  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
@@ -165,7 +163,6 @@ export struct SearchPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('hideSearchDiscover') @Watch('onSearchDisplayPrefChange') hideDiscover: boolean = false;
   @StorageLink('hideSearchHot') @Watch('onSearchDisplayPrefChange') hideHot: boolean = false;
   @StorageLink(StorageKeys.SEARCH_LANDING_ORDER_KEY) @Watch('onSearchLandingOrderKeyChange') searchLandingOrderKey: string =
@@ -3314,7 +3311,7 @@ export struct SearchPage {
     return FloatingBarSpec.titleH(this.topInset, false);
   }
 
-  /** 搜索结果列表顶部起始留白（静止时贴合悬浮液态玻璃栏下方，上滑时无缝穿透全部标签与状态栏） */
+  /** 搜索结果列表顶部起始留白（随当前筛选行数调整，滚动时作为标题防叠字边界） */
   private resultTopPad(): number {
     if (this.activeTab === 'video') {
       return this.topInset + (this.filterBarOpen ? 144 : 100);
@@ -3328,16 +3325,15 @@ export struct SearchPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.isResultImmersiveActive() || this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: this.searchTitleH(),
-          topInset: this.topInset,
-          doubleRow: this.searched && (this.activeTab === 'video' || this.activeTab === 'article'),
-          immersive: this.isResultImmersiveActive()
-        })
-          .zIndex(0)
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: this.searchTitleH(),
+        titleContentTopVp: this.searched ? this.resultTopPad() : FloatingBarSpec.contentTopPad(this.topInset, false),
+        topInset: this.topInset,
+        doubleRow: this.searched && (this.activeTab === 'video' || this.activeTab === 'article'),
+        immersive: this.isResultImmersiveActive()
+      })
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
 
       Column({ space: 8 }) {
       Row({ space: 8 }) {

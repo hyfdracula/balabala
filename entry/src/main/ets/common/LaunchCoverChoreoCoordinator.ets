@@ -24,6 +24,7 @@ export interface LaunchChoreoBoundEntry {
 interface PendingColdStartViewport {
   winWidthVp: number;
   winHeightVp: number;
+  contentBottomVp: number;
   topInsetVp: number;
   layoutMode: string;
   infoBoxStyle: string;
@@ -67,6 +68,7 @@ export class LaunchCoverChoreoCoordinator {
     LaunchCoverChoreoCoordinator.pendingViewport = {
       winWidthVp: winWidthVp,
       winHeightVp: winHeightVp,
+      contentBottomVp: winHeightVp,
       topInsetVp: topInsetVp,
       layoutMode: layoutMode,
       infoBoxStyle: infoBoxStyle,
@@ -79,6 +81,14 @@ export class LaunchCoverChoreoCoordinator {
       LaunchCoverChoreoCoordinator.watchdogTimer = -1;
       LaunchCoverChoreoCoordinator.revealAllAndReset();
     }, 2600);
+  }
+
+  /** 页签挂载前由主壳提供可见底边，设置页独立预览仍按完整窗口计算。 */
+  static setColdStartBottomInset(insetVp: number): void {
+    const vp: PendingColdStartViewport | null = LaunchCoverChoreoCoordinator.pendingViewport;
+    if (vp !== null && LaunchCoverChoreoCoordinator.awaitingColdStartFeed && Number.isFinite(insetVp)) {
+      vp.contentBottomVp = Math.max(0, vp.winHeightVp - Math.max(0, insetVp));
+    }
   }
 
   static isAwaitingColdStartFeed(): boolean {
@@ -137,7 +147,9 @@ export class LaunchCoverChoreoCoordinator {
       resolvedUris.push(uri);
     }
 
-    const finalSlots: LaunchCoverTargetSlot[] = trimLaunchCoverSlotsToReadyCount(rawSlots, resolvedUris.length);
+    const finalSlots: LaunchCoverTargetSlot[] = trimLaunchCoverSlotsToReadyCount(
+      rawSlots, resolvedUris.length, vp.contentBottomVp
+    );
     if (finalSlots.length < MIN_LAUNCH_CHOREO_COVERS) {
       LaunchCoverChoreoCoordinator.revealAllAndReset();
       return;

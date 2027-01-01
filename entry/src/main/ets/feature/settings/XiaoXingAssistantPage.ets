@@ -87,6 +87,7 @@ export struct XiaoXingAssistantPage {
   @State private quickPrompts: string[] = DEFAULT_XIAOXING_QUICK_PROMPTS.slice();
   @State private entered: boolean = true;
 
+  @State private headerScrolled: boolean = false;
   private listScroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scrollTimer: number = -1;
@@ -349,8 +350,10 @@ export struct XiaoXingAssistantPage {
         topInset: this.topInset,
         doubleRow: false,
         immersive: false,
-        stickyScrolled: true
+        titleContentTopVp: FloatingBarSpec.contentTopPad(this.topInset, false),
+        stickyScrolled: this.headerScrolled
       })
+        .hitTestBehavior(HitTestMode.None)
 
       Row({ space: 8 }) {
         GlassSymbolButton({
@@ -819,6 +822,12 @@ export struct XiaoXingAssistantPage {
           .width('100%')
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .onDidScroll(() => {
+            this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.listScroller, this.headerScrolled);
+          })
+          .onScrollStop(() => {
+            this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.listScroller, this.headerScrolled);
+          })
           .onWillScroll((_xOffset: number, _yOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): OffsetResult | void => {
             if (shouldBlockSelectableTextMouseScroll(scrollSource)) {
               return { xOffset: 0, yOffset: 0 };

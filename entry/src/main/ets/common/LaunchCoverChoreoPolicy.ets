@@ -390,9 +390,19 @@ export function computeLaunchCoverTargetSlots(input: LaunchCoverTargetInput): La
 /** 当实际命中的本地缓存封面少于理想槽位数时，按多列整行优先裁剪目标槽位 */
 export function trimLaunchCoverSlotsToReadyCount(
   slots: LaunchCoverTargetSlot[],
-  readyCount: number
+  readyCount: number,
+  contentBottomVp?: number
 ): LaunchCoverTargetSlot[] {
-  const cap: number = Math.min(slots.length, Math.max(0, Math.floor(readyCount)));
+  let cap: number = Math.min(slots.length, Math.max(0, Math.floor(readyCount)));
+  // 全屏动画层没有列表的裁剪边界，仅交接能完整落入视口的封面，避免落位时穿过底栏再突然截断。
+  if (contentBottomVp !== undefined && Number.isFinite(contentBottomVp)) {
+    for (let i = 0; i < cap; i++) {
+      if (slots[i].y + slots[i].h > contentBottomVp) {
+        cap = i;
+        break;
+      }
+    }
+  }
   if (cap < MIN_LAUNCH_CHOREO_COVERS) {
     return [];
   }

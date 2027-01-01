@@ -3,6 +3,7 @@ import { ClipboardAuthorizedReadResult, ClipboardLinkDetector } from './Clipboar
 import { resolveClipboardBannerBottomVp } from './ClipboardLinkRules';
 import { DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT, DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT } from './DockConfig';
 import { Haptics } from './Haptics';
+import { isBottomAudioMiniBarOccupying } from './SafeAreaReservePolicy';
 import { StorageKeys } from './StorageKeys';
 import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
 import { currentThemePalette } from './ThemeAppearance';
@@ -32,6 +33,9 @@ export struct ClipboardLinkBanner {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('bottomInset') bottomInset: number = 0;
   @StorageLink('dockWidth') dockWidth: string = 'standard';
+  @StorageLink(StorageKeys.SHELL_TAB) shellTab: number = 0;
+  @StorageLink(StorageKeys.DOCK_ALWAYS_SHOW) dockAlwaysShow: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = 0;
@@ -51,8 +55,10 @@ export struct ClipboardLinkBanner {
       dockWidth: this.dockWidth,
       dockAutoHide: this.dockAutoHide,
       dockHidden: this.dockHidden,
+      dockAlwaysShow: this.dockAlwaysShow,
+      shellTab: this.shellTab,
       sideRailActive: isShellSideRailActive(this.tabletNavMode, this.winWidthVp),
-      audioBottomBarActive: this.audioActive && !this.audioMiniRightMode,
+      audioBottomBarActive: isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode),
       effectiveUiScale: this.effectiveUiScale,
       dockFollowSystemScale: this.dockFollowSystemScale,
       dockFollowSystemHeight: this.dockFollowSystemHeight

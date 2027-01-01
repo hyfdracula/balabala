@@ -7,7 +7,6 @@ import { HOME_NEIGHBOR_PREWARM_DELAY_MS } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { resolveTabReselectDecision } from '../../common/TabReselectRefreshPolicy';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
 import { BangumiCardItem, VideoCardItem } from '../../common/Types';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -15,7 +14,6 @@ import { setDockHidden, setTopBarHidden } from '../shell/ShellTopBar';
 import { resolveHomeFeedOuterPadH } from '../player/PlayerInfoBoxStylePolicy';
 import { HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 import { HomePaneBridge, HomeChannelPane } from './HomeFeedCanvas';
-import { HomeBackgroundView } from './HomeBackgroundView';
 import {
   HOME_COVER_MARGIN_CUSTOM_DEFAULT,
   HOME_COVER_MARGIN_DEFAULT_VP,
@@ -620,7 +618,6 @@ export struct HomeTabPage {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      HomeBackgroundView()
       ForEach([this.swiperEpochKey], (_epoch: string) => {
         Swiper(this.tabSwiperCtrl) {
           ForEach(this.homeTabs, (tabId: HomeTabId, tabIdx: number) => {
@@ -782,7 +779,6 @@ export struct HomeTabPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Tokens.bg)
     .onVisibleAreaChange([0.0, 0.5], (isExpanding: boolean, currentRatio: number) => {
       if (isExpanding && currentRatio >= 0.5) {
         this.consumePendingEnterPreview();

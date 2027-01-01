@@ -3,7 +3,7 @@ import { RichTextSegment } from './CommentLinkHelper';
 
 /**
  * 全站高频滚动流畅度策略与纯计算规则（零 HarmonyOS SDK / ArkUI 依赖，支持 Node 秒级单测）：
- * - 统一规范评论缩略图、首页/推荐视频封面与动态流多形态图片的解码尺寸上限（sourceSize），消除超大位图同步/高频解码开销；
+ * - 提供缩略图尺寸预算。仅方形头像等已知原始比例的资源可以将预算传给 sourceSize；
  * - 提供富文本纯文本快路径分类，跳过无表情/无链接/无时间轴条目的 ForEach + Span + 11 段键值拼接；
  * - 提供动态页瀑布流可视窗渐进单步推进算法，避免甩滑单帧连续构造 4~5 张重型动态卡引发掉帧；
  * - 提供首页滚动中快照落盘延后判定与播放页简介滚动通知节流规则。
@@ -31,30 +31,9 @@ export function resolveCommentThumbSourceSize(thumbSizeVp: number): ImageDecodeS
   return { width: px, height: px };
 }
 
-export function resolveFeedCoverSourceSize(
-  layoutMode: string,
-  columns: number,
-  largeCover: boolean,
-  compactList: boolean
-): ImageDecodeSize {
-  if (largeCover || layoutMode === 'large') {
-    return { width: 720, height: 420 };
-  }
-  if (layoutMode === 'list' || columns === 1) {
-    return compactList ? { width: 324, height: 204 } : { width: 444, height: 276 };
-  }
-  if (layoutMode === 'grid3' || columns >= 3) {
-    return { width: 360, height: 240 };
-  }
-  return { width: 520, height: 320 };
-}
-
 /**
- * 按固定显示宽高比推导解码尺寸。
- * HarmonyOS Image.sourceSize 会把位图按给定 width×height 直接解码，不会自动保持图源宽高比；
- * 若解码比例与显示容器比例不一致，图片会在解码阶段被拉伸变形（#848）。
- * 因此只有容器比例固定且与这里比例一致的场景才允许声明 sourceSize；
- * 未知原始比例的单图（single_card / single_large）必须仅依赖 autoResize(true) 按显示区等比降采样。
+ * HarmonyOS Image.sourceSize 会直接按目标宽高解码。即使目标与容器等比，也会拉伸比例不同的原图。
+ * 封面、章节图和用户图片统一用 autoResize(true) 等比降采样，再由 ImageFit.Cover 裁剪（#848、#873）。
  */
 function aspectLockedDecodeSize(widthPx: number, aspectRatio: number): ImageDecodeSize {
   const safeAspect: number = (Number.isFinite(aspectRatio) && aspectRatio > 0) ? aspectRatio : 1;

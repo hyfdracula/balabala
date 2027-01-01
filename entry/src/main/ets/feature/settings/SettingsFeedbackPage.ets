@@ -98,6 +98,7 @@ export struct SettingsFeedbackPage {
   @State private logPreviewText: string = '';
   @State private entered: boolean = true;
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -446,6 +447,7 @@ export struct SettingsFeedbackPage {
     SettingsHeader({
       title: '问题反馈与建议',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => {
         this.stack.pop();
       }
@@ -1468,6 +1470,12 @@ export struct SettingsFeedbackPage {
         .height('100%')
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
+        .onDidScroll(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
+        .onScrollStop(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
         .edgeEffect(EdgeEffect.Spring)
 
         // 独立 0x0 锚点隔离两个半模态弹窗，避免同节点互相覆盖

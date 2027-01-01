@@ -5648,16 +5648,13 @@ export struct SettingsPlayerPage {
       .height('100%')
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
       .onDidScroll(() => {
-        try {
-          const isSc: boolean = this.scroller.currentOffset().yOffset > 12;
-          if (isSc !== this.headerScrolled) {
-            this.headerScrolled = isSc;
-          }
-        } catch (_e) {
-        }
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
       })
+      .onScrollStop(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
       .bindSheet($$this.sheetOpen, this.playerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
         this.sheetOpen = false;

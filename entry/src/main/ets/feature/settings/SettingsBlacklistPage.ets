@@ -141,6 +141,7 @@ export struct SettingsBlacklistPage {
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -766,6 +767,7 @@ export struct SettingsBlacklistPage {
     SettingsHeader({
       title: '黑白名单与 UP 备注',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => { this.stack.pop(); }
     })
   }
@@ -1764,6 +1766,12 @@ export struct SettingsBlacklistPage {
         .height('100%')
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
+        .onDidScroll(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
+        .onScrollStop(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
         .edgeEffect(EdgeEffect.Spring)
 
         // 独立 0x0 锚点承载编辑/添加拉黑备注半模态，避免多弹窗互相覆盖

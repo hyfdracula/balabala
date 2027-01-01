@@ -5,7 +5,7 @@ import {
   BottomBarBackdrop,
   BottomBarMaskStyle
 } from '../../common/Chrome';
-import { resolveSubPageAudioBottomMaskHeightVp } from '../../common/SafeAreaReservePolicy';
+import { isShellDockAutoCollapsed, resolveSubPageAudioBottomMaskHeightVp } from '../../common/SafeAreaReservePolicy';
 import {
   DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
@@ -101,6 +101,8 @@ export struct AudioMiniBar {
   @StorageLink('playerFullscreenActive') @Watch('onMiniContextChanged') playerFullscreenActive: boolean = false;
   @StorageLink('bigImg') @Watch('onMiniContextChanged') bigImg: string = '';
   @StorageLink('dockWidth') @Watch('onDockLayoutChanged') dockWidth: string = 'auto';
+  @StorageLink(StorageKeys.SHELL_TAB) @Watch('onDockLayoutChanged') shellTab: number = 0;
+  @StorageLink(StorageKeys.DOCK_ALWAYS_SHOW) @Watch('onDockLayoutChanged') dockAlwaysShow: boolean = false;
   @StorageLink('dockAutoHide') @Watch('onDockLayoutChanged') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') @Watch('onDockLayoutChanged') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) @Watch('onDockLayoutChanged') dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
@@ -443,7 +445,7 @@ export struct AudioMiniBar {
       this.effectiveUiScale,
       this.dockFollowSystemScale
     );
-    if (this.navStackDepth > 0 || (this.dockAutoHide && this.dockHidden) ||
+    if (this.navStackDepth > 0 || isShellDockAutoCollapsed(this.dockAutoHide, this.dockAlwaysShow, this.dockHidden, this.shellTab) ||
       isShellSideRailActive(this.tabletNavMode, this.winWidthVp)) {
       return Math.max(10, this.bottomInset + 10);
     }
@@ -496,7 +498,7 @@ export struct AudioMiniBar {
   }
 
   private miniSafeMinBottom(): number {
-    if (this.navStackDepth > 0 || (this.dockAutoHide && this.dockHidden)) {
+    if (this.navStackDepth > 0 || isShellDockAutoCollapsed(this.dockAutoHide, this.dockAlwaysShow, this.dockHidden, this.shellTab)) {
       return Math.max(18, this.bottomInset + 18);
     }
     return this.resolvedBottomOffset() + 8;

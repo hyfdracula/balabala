@@ -4,8 +4,6 @@ import {
   FloatingTitlePill,
   GlassSymbolButton,
   SubPageBottomSpacer,
-  TOP_BAR_MASK_DEFAULT,
-  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import {
@@ -49,7 +47,7 @@ export interface PickOption {
 }
 
 /**
- * 设置类二级/三级页完全悬浮零遮罩标题栏（配合 NavDestination.title(..., BarStyle.STACK) 使用）：
+ * 设置类二级/三级页悬浮标题栏（配合 NavDestination.title(..., BarStyle.STACK) 使用）：
  * - 左：独立悬浮圆形返回钮；中左：独立悬浮液态玻璃标题胶囊；右：可选独立悬浮搜索圆钮；
  * - 支持内联展开液态玻璃搜索胶囊（位于标题栏作用域内，享受原生沉浸光感折射）。
  */
@@ -80,8 +78,6 @@ export struct SettingsHeader {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
-  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('accentRev') accentRev: number = 0;
 
   @State private hdrEntered: boolean = true;
@@ -157,17 +153,16 @@ export struct SettingsHeader {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, false),
-          topInset: this.topInset,
-          doubleRow: false,
-          immersive: false,
-          stickyScrolled: this.scrolled
-        })
-          .zIndex(0)
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, false),
+        titleContentTopVp: FloatingBarSpec.contentTopPad(this.topInset, false),
+        topInset: this.topInset,
+        doubleRow: false,
+        immersive: false,
+        stickyScrolled: this.scrolled
+      })
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
 
       Row({ space: 10 }) {
       // 返回圆钮（-64vp, 160ms）

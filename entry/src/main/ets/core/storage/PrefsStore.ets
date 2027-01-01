@@ -476,7 +476,8 @@ import {
   THEME_AUTO,
   applyAccentColor,
   applyPureBlackDark,
-  normalizeThemeMode
+  normalizeThemeMode,
+  requestThemeSwitch
 } from '../../common/Theme';
 import {
   DEFAULT_SPONSOR_SERVER,
@@ -6440,7 +6441,7 @@ export class PrefsStore {
     const prevMode: string = normalizeThemeMode(prev.themeMode);
     const nextMode: string = normalizeThemeMode(next.themeMode);
     if (nextMode !== prevMode) {
-      AppStorage.setOrCreate('themeReq', nextMode + '|' + Date.now());
+      requestThemeSwitch(nextMode);
     }
   }
 

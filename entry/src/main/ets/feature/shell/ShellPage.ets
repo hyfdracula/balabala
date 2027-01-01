@@ -3,11 +3,15 @@ import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
 import {
   BOTTOM_BAR_MASK_DEFAULT,
   BottomBarBackdrop,
-  BottomBarMaskStyle
+  BottomBarMaskStyle,
+  ShellBottomSpacer
 } from '../../common/Chrome';
 import {
   isBottomAudioMiniBarOccupying,
-  resolveShellBottomMaskHeightVp
+  isShellDockAutoCollapsed,
+  resolveShellBottomMaskHeightVp,
+  resolveShellTabBottomReserveVp,
+  resolveShellViewportBottomInsetVp
 } from '../../common/SafeAreaReservePolicy';
 import {
   DOCK_ACTIVE_BG_DEFAULT,
@@ -36,6 +40,7 @@ import {
   isDockSpacerToken,
   isDockValidItemId,
   parseDockKeyList,
+  resolveDockBaseOrbSizeVp,
   resolveDockBottomMarginVp,
   resolveDockCollapseTranslateYVp,
   resolveDockGeometry,
@@ -64,6 +69,7 @@ import {
   resolveSideRailItems
 } from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
+import { LaunchCoverChoreoCoordinator } from '../../common/LaunchCoverChoreoCoordinator';
 import { HeroTransition } from '../../common/HeroTransition';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
@@ -83,6 +89,7 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { DynamicTabPage } from '../dynamic/DynamicTabPage';
 import { DynamicUnreadCoordinator } from '../dynamic/DynamicUnreadCoordinator';
+import { HomeBackgroundView } from '../home/HomeBackgroundView';
 import { HomeTabPage } from '../home/HomeTabPage';
 import { ListenTabPage } from '../listen/ListenTabPage';
 import { MineTabPage } from '../mine/MineTabPage';
@@ -269,9 +276,9 @@ export struct ShellPage {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('dockWidth') dockWidth: string = 'auto';
   @StorageLink('dockLayout') @Watch('onDockSlotsChanged') dockLayout: string = 'center';
-  @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink(StorageKeys.DOCK_AUTO_HIDE) dockAutoHide: boolean = false;
   @StorageLink(StorageKeys.DOCK_ALWAYS_SHOW) dockAlwaysShow: boolean = false;
-  @StorageLink('dockHidden') dockHidden: boolean = false;
+  @StorageLink(StorageKeys.DOCK_HIDDEN) dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
@@ -471,6 +478,9 @@ export struct ShellPage {
     }
     this.shellDisappeared = false;
     this.markTabVisited(this.tabIdx);
+    if (this.tabIdx === 0 && LaunchCoverChoreoCoordinator.isAwaitingColdStartFeed()) {
+      LaunchCoverChoreoCoordinator.setColdStartBottomInset(this.viewportBottomInsetVp());
+    }
     this.lastDockSlotSig = this.resolvedDockSlots().join(',');
     this.armDockPositionAnimSoon();
     this.armDynamicUnreadPolling();
@@ -1266,8 +1276,32 @@ export struct ShellPage {
   }
 
   private isDockCollapsed(): boolean {
-    return (this.tabIdx === 0 || this.tabIdx === 1 || this.tabIdx === 3) &&
-      !this.dockAlwaysShow && this.dockAutoHide && this.dockHidden;
+    return isShellDockAutoCollapsed(this.dockAutoHide, this.dockAlwaysShow, this.dockHidden, this.tabIdx);
+  }
+
+  private bottomAudioOccupiesViewport(): boolean {
+    return isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode);
+  }
+
+  private reservedOrbSizeVp(): number {
+    const geo: DockGeometryMetrics = this.dockGeometry();
+    // 自定义多槽位会压缩圆钮，但 AudioMiniBar 仍以基础高度定位。
+    return this.bottomAudioOccupiesViewport()
+      ? Math.max(geo.orbSizeVp, resolveDockBaseOrbSizeVp(this.dockWidth, geo.compactViewport, this.dockFollowSystemHeight))
+      : geo.orbSizeVp;
+  }
+
+  /** 真实列表与冷启动飞入封面共用同一条可见底边。 */
+  private viewportBottomInsetVp(): number {
+    const sideRail: boolean = this.isSideRailActive();
+    const audio: boolean = this.bottomAudioOccupiesViewport();
+    const sideReserve: number = sideRail
+      ? resolveShellTabBottomReserveVp(this.bottomInset, Tokens.dockReserve, this.tabIdx === 2 ? 22 : 18, 0, true, audio)
+      : 0;
+    return resolveShellViewportBottomInsetVp(
+      this.bottomInset, this.dockBottomMargin(), this.reservedOrbSizeVp(), this.isDockCollapsed(),
+      sideRail, audio, sideReserve, this.bottomBarMaskStyle
+    );
   }
 
   private effectiveShellNavMode(): TabletNavMode {
@@ -1731,49 +1765,65 @@ export struct ShellPage {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      // 主内容区（页签按需懒挂载 + 保活切换，冷启动首帧仅构建当前落地页签，彻底脱离整宽 Tabs TabBar 触控拦截）
-      Stack() {
-        if (this.visitedHome || this.tabIdx === 0) {
-          Column() {
-            HomeTabPage()
-          }
-          .width('100%')
-          .height('100%')
+      // 背景始终按全屏裁剪，底栏显隐只调整滚动内容，避免壁纸二次缩放。
+      if (this.visitedHome || this.tabIdx === 0) {
+        HomeBackgroundView()
           .visibility(this.tabIdx === 0 ? Visibility.Visible : Visibility.None)
-        }
+          .hitTestBehavior(HitTestMode.None)
+      }
 
-        if (this.visitedDynamic || this.tabIdx === 1) {
-          Column() {
-            DynamicTabPage()
+      // 统一约束实际视口，避免无限流在任意位置穿入底栏。页签内部不重复预留底栏高度。
+      Column() {
+        // 主内容区（页签按需懒挂载 + 保活切换，冷启动首帧仅构建当前落地页签，彻底脱离整宽 Tabs TabBar 触控拦截）
+        Stack() {
+          if (this.visitedHome || this.tabIdx === 0) {
+            Column() {
+              HomeTabPage()
+            }
+            .width('100%')
+            .height('100%')
+            .visibility(this.tabIdx === 0 ? Visibility.Visible : Visibility.None)
           }
-          .width('100%')
-          .height('100%')
-          .visibility(this.tabIdx === 1 ? Visibility.Visible : Visibility.None)
-        }
 
-        if (this.visitedMine || this.tabIdx === 2) {
-          Column() {
-            MineTabPage()
+          if (this.visitedDynamic || this.tabIdx === 1) {
+            Column() {
+              DynamicTabPage()
+            }
+            .width('100%')
+            .height('100%')
+            .visibility(this.tabIdx === 1 ? Visibility.Visible : Visibility.None)
           }
-          .width('100%')
-          .height('100%')
-          .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
-        }
 
-        if (this.listenEntryOn && (this.visitedListen || this.tabIdx === 3)) {
-          Column() {
-            ListenTabPage()
+          if (this.visitedMine || this.tabIdx === 2) {
+            Column() {
+              MineTabPage()
+            }
+            .width('100%')
+            .height('100%')
+            .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
           }
-          .width('100%')
-          .height('100%')
-          .visibility(this.tabIdx === 3 ? Visibility.Visible : Visibility.None)
+
+          if (this.listenEntryOn && (this.visitedListen || this.tabIdx === 3)) {
+            Column() {
+              ListenTabPage()
+            }
+            .width('100%')
+            .height('100%')
+            .visibility(this.tabIdx === 3 ? Visibility.Visible : Visibility.None)
+          }
         }
+        .width('100%')
+        .layoutWeight(1)
+        .clip(true)
+        .opacity(this.tabContentOpacity)
+        .translate({ x: this.tabContentShiftX })
+        .scale({ x: this.tabContentScale, y: this.tabContentScale })
+
+        ShellBottomSpacer({ insetVp: this.viewportBottomInsetVp() })
+          .hitTestBehavior(HitTestMode.None)
       }
       .width('100%')
       .height('100%')
-      .opacity(this.tabContentOpacity)
-      .translate({ x: this.tabContentShiftX })
-      .scale({ x: this.tabContentScale, y: this.tabContentScale })
 
       // 底部栏与安全区遮罩（位于主内容之上、悬浮底栏与音频条之下，HitTestMode.None 零触控拦截）
       if (this.bottomBarMaskStyle !== 'none') {
@@ -1782,10 +1832,10 @@ export struct ShellPage {
             this.bottomBarMaskStyle,
             this.bottomInset,
             this.dockBottomMargin(),
-            this.orbSize(),
+            this.reservedOrbSizeVp(),
             this.isDockCollapsed(),
             this.isSideRailActive(),
-            isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode)
+            this.bottomAudioOccupiesViewport()
           )
         })
           .id('shell_bottom_bar_backdrop')

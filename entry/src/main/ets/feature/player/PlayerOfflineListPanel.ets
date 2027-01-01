@@ -6,8 +6,7 @@ import {
   GLASS_STRENGTH_DEFAULT,
   Mat,
   PLAYER_GLASS_TIER_DEFAULT,
-  PlayerGlassTier,
-  normalizeTopBarMaskStyle
+  PlayerGlassTier
 } from '../../common/Mat';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -291,10 +290,6 @@ export struct PlayerOfflineListPanel {
 
   private contentTopPadVp(): number {
     return resolveOfflineListContentTopPadVp(this.immersive, this.headerTopPad);
-  }
-
-  private hasTopBarMask(): boolean {
-    return normalizeTopBarMaskStyle(this.topBarMaskStyle) !== 'none';
   }
 
   private loopIcon(): Resource {
@@ -900,24 +895,23 @@ export struct PlayerOfflineListPanel {
         Stack({ alignContent: Alignment.Top }) {
           this.listBody()
 
-          if (this.hasTopBarMask()) {
-            TopGradientBlurBackdrop({
-              maskHeightVp: resolvePlayerPanelTopMaskSpec(
-                this.topBarMaskStyle,
-                this.headerHeightVp(),
-                false,
-                this.wideSplit,
-                this.topInset,
-                false
-              ).maskHeightVp,
-              topInset: this.wideSplit ? this.topInset : 0,
-              doubleRow: false,
-              immersive: false,
-              edgeOnly: false
-            })
-              .zIndex(2)
-              .hitTestBehavior(HitTestMode.None)
-          }
+          TopGradientBlurBackdrop({
+            titleContentTopVp: this.contentTopPadVp(),
+            maskHeightVp: resolvePlayerPanelTopMaskSpec(
+              this.topBarMaskStyle,
+              this.headerHeightVp(),
+              false,
+              this.wideSplit,
+              this.topInset,
+              false
+            ).maskHeightVp,
+            topInset: this.wideSplit ? this.topInset : 0,
+            doubleRow: false,
+            immersive: false,
+            edgeOnly: false
+          })
+            .zIndex(2)
+            .hitTestBehavior(HitTestMode.None)
 
           Tabs({ barPosition: BarPosition.End }) {
             TabContent() {

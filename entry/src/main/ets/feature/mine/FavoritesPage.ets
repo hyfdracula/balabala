@@ -10,8 +10,6 @@ import {
   FloatingTextPill,
   FloatingTitlePill,
   GlassSymbolButton,
-  TOP_BAR_MASK_DEFAULT,
-  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
@@ -95,7 +93,6 @@ export struct FavoritesPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
@@ -1005,16 +1002,15 @@ export struct FavoritesPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: this.favTitleH(),
-          topInset: this.topInset,
-          doubleRow: true,
-          immersive: false
-        })
-          .zIndex(0)
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: this.favTitleH(),
+        titleContentTopVp: this.favContentTopPad(),
+        topInset: this.topInset,
+        doubleRow: true,
+        immersive: false
+      })
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
 
       Column({ space: 8 }) {
         // 第一行：悬浮返回圆钮 + 我的收藏标题胶囊 + 右侧悬浮新建玻璃胶囊

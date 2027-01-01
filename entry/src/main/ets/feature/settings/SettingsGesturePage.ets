@@ -245,6 +245,7 @@ export struct SettingsGesturePage {
   @State private highlightAnchor: string = '';
   @State private entered: boolean = true;
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -640,6 +641,7 @@ export struct SettingsGesturePage {
     SettingsHeader({
       title: '手势操控',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => { this.stack.pop(); }
     })
   }
@@ -1541,6 +1543,12 @@ export struct SettingsGesturePage {
       .height('100%')
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
+      .onDidScroll(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
+      .onScrollStop(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
       .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
       .bindSheet($$this.sheetOpen, this.gestureSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {

@@ -5,8 +5,6 @@ import {
   FloatingTextPill,
   FloatingTitlePill,
   GlassSymbolButton,
-  TOP_BAR_MASK_DEFAULT,
-  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
@@ -62,7 +60,6 @@ export struct WatchLaterPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChange') watchLaterRev: number = 0;
@@ -253,16 +250,15 @@ export struct WatchLaterPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: this.watchLaterTitleH(),
-          topInset: this.topInset,
-          doubleRow: this.hasWatchLaterControls(),
-          immersive: false
-        })
-          .zIndex(0)
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: this.watchLaterTitleH(),
+        titleContentTopVp: this.watchLaterContentTopPad(),
+        topInset: this.topInset,
+        doubleRow: this.hasWatchLaterControls(),
+        immersive: false
+      })
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
 
       Column({ space: 8 }) {
         // 第一行：悬浮返回圆钮 + 稍后再看标题胶囊 + 右侧悬浮全部连播玻璃胶囊

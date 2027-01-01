@@ -1,8 +1,7 @@
 import { ComponentContent } from '@kit.ArkUI';
 import { resolvePagePad } from '../../common/Adaptive';
 import { computeVariableViewportWindow, ViewportWindowSlice } from '../../common/ArrayDataSource';
-import { EmptyStateView, FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
-import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
+import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import {
   FloatingRefreshController,
   FloatingRefreshOverlay,
@@ -23,11 +22,6 @@ import {
 } from '../../common/PullRefreshIndicatorPolicy';
 import { resolveDynamicMediaSourceSize, stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
-import {
-  TABLET_NAV_MODE_BOTTOM,
-  isShellSideRailActive,
-  resolveSideRailContentBottomReserveVp
-} from '../../common/TabletNavPolicy';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
@@ -168,7 +162,6 @@ export struct DynamicUpFeedPane {
   @Consume('dynLiveUpsRev') liveUpsRev: number;
 
   @StorageLink('topInset') topInset: number = 40;
-  @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -178,8 +171,6 @@ export struct DynamicUpFeedPane {
   @StorageLink('dynShowUpBar') dynShowUpBar: boolean = true;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
-  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
-  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   @State private filterType: string = 'all';
@@ -1568,16 +1559,9 @@ export struct DynamicUpFeedPane {
           .width('100%')
           .alignItems(HorizontalAlign.Center)
           .padding({ left: this.dynBoxLayout().outerPadH, right: this.dynBoxLayout().outerPadH })
-
-          ShellBottomSpacer({
-            baseReserveVp: isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
-              ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
-              : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp),
-            baseExtraVp: 18,
-            winWidthVp: this.winWidthVp
-          })
         }
         .width('100%')
+        .padding({ bottom: 18 })
         .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
           const h: number = Number(n.height);
           if (Number.isFinite(h) && h > 0) {

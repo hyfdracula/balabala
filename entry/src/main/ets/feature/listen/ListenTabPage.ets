@@ -7,21 +7,6 @@ import {
   resolvePagePad
 } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
-import {
-  DOCK_BOTTOM_OFFSET_DEFAULT,
-  DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
-  resolveDockContentReserveVp
-} from '../../common/DockConfig';
-import {
-  AUDIO_MINI_BAR_SHELL_EXTRA_VP,
-  isBottomAudioMiniBarOccupying,
-  resolveShellTabBottomReserveVp
-} from '../../common/SafeAreaReservePolicy';
-import {
-  TABLET_NAV_MODE_BOTTOM,
-  isShellSideRailActive,
-  resolveSideRailContentBottomReserveVp
-} from '../../common/TabletNavPolicy';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -111,9 +96,6 @@ export struct ListenTabPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
-  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
-  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
-  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('authRev') @Watch('onAuthRev') authRev: number = 0;
   @StorageLink(StorageKeys.MINE_ASSETS_TICK) @Watch('onMineAssetsTick') mineAssetsTick: number = 0;
   @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChanged') watchLaterRev: number = 0;
@@ -131,8 +113,6 @@ export struct ListenTabPage {
   @StorageLink('listenSearchFocusTick') @Watch('onSearchTrigger') listenSearchFocusTick: number = 0;
 
   @StorageLink('audioActive') audioActive: boolean = false;
-  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
-  @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
   @StorageLink('audioPlaying') audioPlaying: boolean = false;
   @StorageLink('audioTrackKey') audioTrackKey: string = '';
   @StorageLink('audioTitle') audioTitle: string = '';
@@ -655,36 +635,6 @@ export struct ListenTabPage {
     return this.audioActive && this.audioTrackKey === key;
   }
 
-  private bottomSafePadding(): number {
-    const audioOcc: boolean = isBottomAudioMiniBarOccupying(
-      this.audioActive,
-      this.audioPlayerSheetOpen,
-      this.audioMiniRightMode
-    );
-    const extra: number = audioOcc ? AUDIO_MINI_BAR_SHELL_EXTRA_VP : 18;
-    if (isShellSideRailActive(this.tabletNavMode, this.winWidthVp)) {
-      const sideBase: number = resolveSideRailContentBottomReserveVp(this.bottomInset, extra);
-      return audioOcc
-        ? Math.max(sideBase, resolveShellTabBottomReserveVp(
-          this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp, true, true, false,
-          this.dockFollowSystemHeight
-        ))
-        : sideBase;
-    }
-    const dockBase: number = resolveDockContentReserveVp(
-      this.bottomInset,
-      Tokens.dockReserve,
-      extra,
-      this.dockBottomOffsetVp
-    );
-    return audioOcc
-      ? Math.max(dockBase, resolveShellTabBottomReserveVp(
-        this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp, false, true, false,
-        this.dockFollowSystemHeight
-      ))
-      : dockBase;
-  }
-
   private sleepPillText(): string {
     if (this.audioSleepMode === -1) {
       return '播完本曲停';
@@ -1155,7 +1105,7 @@ export struct ListenTabPage {
 
   @Builder
   discoverFooterBlock() {
-    Blank().height(this.bottomSafePadding())
+    Row().width('100%').height(18).hitTestBehavior(HitTestMode.None)
   }
 
   @Builder
@@ -2459,7 +2409,7 @@ export struct ListenTabPage {
               left: resolvePagePad(this.appliedWinWidthVp),
               right: resolvePagePad(this.appliedWinWidthVp),
               top: 0,
-              bottom: this.bottomSafePadding()
+              bottom: 18
             })
             .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
               const h: number = Number(n.height ?? 0);

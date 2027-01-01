@@ -80,6 +80,8 @@ export struct SettingsSimpleModePage {
   @State private mineModules: string[] = PrefsStore.settings().mineModules.slice();
   @State private hideMessageEntry: boolean = PrefsStore.settings().hideMessageEntry;
   @State private entered: boolean = true;
+  @State private headerScrolled: boolean = false;
+  private scroller: Scroller = new Scroller();
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -307,6 +309,7 @@ export struct SettingsSimpleModePage {
     SettingsHeader({
       title: '简洁模式显示项',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => {
         this.stack.pop();
       }
@@ -315,7 +318,7 @@ export struct SettingsSimpleModePage {
 
   build() {
     NavDestination() {
-      Scroll() {
+      Scroll(this.scroller) {
         Column() {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
@@ -504,6 +507,12 @@ export struct SettingsSimpleModePage {
       .height('100%')
       .backgroundColor(Tokens.bg)
       .scrollBar(BarState.Off)
+      .onDidScroll(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
+      .onScrollStop(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },

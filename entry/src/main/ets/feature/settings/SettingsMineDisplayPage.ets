@@ -72,6 +72,7 @@ export struct SettingsMineDisplayPage {
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -256,6 +257,7 @@ export struct SettingsMineDisplayPage {
     SettingsHeader({
       title: '我的页显示设置',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => { this.stack.pop(); }
     })
   }
@@ -555,6 +557,12 @@ export struct SettingsMineDisplayPage {
       .align(Alignment.Top)
       .backgroundColor(Tokens.bg)
       .scrollBar(BarState.Off)
+      .onDidScroll(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
+      .onScrollStop(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
       .edgeEffect(EdgeEffect.Spring)
     }
     .title(

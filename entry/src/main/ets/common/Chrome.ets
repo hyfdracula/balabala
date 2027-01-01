@@ -1,5 +1,4 @@
 import { resolvePagePad } from './Adaptive';
-import { DOCK_BOTTOM_OFFSET_DEFAULT, DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT } from './DockConfig';
 import { Haptics } from './Haptics';
 import {
   FLOATING_GLASS_INVERT_DEFAULT,
@@ -22,12 +21,10 @@ import {
   bottomMaskTopLineColor,
   isBottomAudioMiniBarOccupying,
   normalizeBottomBarMaskStyle,
-  resolveShellTabBottomReserveVp,
   resolveSubPageBottomReserveVp
 } from './SafeAreaReservePolicy';
 import { StorageKeys } from './StorageKeys';
-import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
-import { currentThemePalette } from './ThemeAppearance';
+import { currentThemePalette, resolveAppearanceThemeBg } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
 
 export { TopBarMaskStyle, TOP_BAR_MASK_DEFAULT, normalizeTopBarMaskStyle } from './Mat';
@@ -35,7 +32,7 @@ export { BottomBarMaskStyle, BOTTOM_BAR_MASK_DEFAULT, normalizeBottomBarMaskStyl
 
 /**
  * 全站悬浮顶栏几何与导航配置单一真源：
- * - Navigation / NavDestination 采用 BarStyle.STACK + Color.Transparent，彻底零遮罩、内容全屏穿透至状态栏下方；
+ * - Navigation / NavDestination 采用 BarStyle.STACK + Color.Transparent，悬浮栏独立保护滚动内容上方的标题区；
  * - 顶栏内全部圆钮与标题胶囊均落于原生标题栏作用域内，100% 激活 API 26 硬件 ImmersiveMaterial 液态折射光感。
  */
 export class FloatingBarSpec {
@@ -55,9 +52,22 @@ export class FloatingBarSpec {
     return FloatingBarSpec.BUILDER_ADDS_TOP_INSET ? (topInset + 6) : 6;
   }
 
-  /** 滚动内容区顶部留白（静止时位于悬浮胶囊正下方 ~8vp，上滑时无缝穿透悬浮胶囊与状态栏背后） */
+  /** 滚动内容区顶部留白（静止时位于悬浮胶囊正下方约 8vp，也是滚动时标题底衬的淡出终点） */
   static contentTopPad(topInset: number, doubleRow: boolean = false): number {
     return topInset + (doubleRow ? 94 : 56);
+  }
+
+  /** 回弹时回到透明状态。路由切换时 Scroller 可能尚未挂载，此时维持原状态。 */
+  static titleScrolledAt(y: number, previous: boolean): boolean {
+    return Number.isFinite(y) ? y > 12 : previous;
+  }
+
+  static readTitleScrolled(scroller: Scroller, previous: boolean): boolean {
+    try {
+      return FloatingBarSpec.titleScrolledAt(scroller.currentOffset().yOffset, previous);
+    } catch (_e) {
+      return previous;
+    }
   }
 
   /** 标准无遮罩叠层标题栏配置 */
@@ -230,6 +240,23 @@ export class FloatingBarSpec {
       return [['#EB0B0D12', 0.0], ['#B50B0D12', 0.44], ['#470B0D12', 0.76], ['#000B0D12', 1.0]];
     }
     return [['#ECF4F6F9', 0.0], ['#B8F4F6F9', 0.44], ['#4DF4F6F9', 0.76], ['#00F4F6F9', 1.0]];
+  }
+
+  /** 默认样式仅保护标题文字，末端 8vp 羽化。多行筛选条、分栏面板按各自的实际内容起点计算。 */
+  static topMaskScrollSafetyColors(
+    themeDark: boolean,
+    pureBlackDark: boolean,
+    topInset: number = 40,
+    doubleRow: boolean = false,
+    contentTopVp: number = 0
+  ): Array<[ResourceColor, number]> {
+    const inset: number = Number.isFinite(topInset) ? Math.max(0, topInset) : 40;
+    const total: number = Number.isFinite(contentTopVp) && contentTopVp > 0
+      ? contentTopVp : FloatingBarSpec.contentTopPad(inset, doubleRow);
+    const fadeStart: number = Math.max(0.5, Math.min(0.96, 1 - 8 / total));
+    const rgb: string = resolveAppearanceThemeBg(themeDark, pureBlackDark).substring(1);
+    const opaque: string = '#FF' + rgb;
+    return [[opaque, 0], [opaque, fadeStart], ['#00' + rgb, 1]];
   }
 
   /** 样式 3（浓雾玻璃遮罩）：高度覆盖胶囊下方 +6vp；边缘过渡态（edgeOnly）严格贴合目标高度 */
@@ -447,10 +474,11 @@ export class FloatingBarSpec {
     topInset: number,
     doubleRow: boolean,
     maskHeightVp: number,
-    edgeOnly: boolean = false
+    edgeOnly: boolean = false,
+    titleContentTopVp: number = 0
   ): number {
     if (style === 'none') {
-      return 0;
+      return !edgeOnly && Number.isFinite(titleContentTopVp) ? Math.max(0, titleContentTopVp) : 0;
     }
     const safeH: number = Math.max(36, maskHeightVp);
     if (style === 'dense_fog') {
@@ -467,9 +495,10 @@ export class FloatingBarSpec {
 }
 
 /**
- * 全站统一顶部栏遮罩背景（由 topBarMaskStyle 驱动 6 种样式）：
- * - none: 零遮罩全透明；
+ * 全站统一顶部栏遮罩背景（由 topBarMaskStyle 驱动 7 种样式）：
+ * - none: 默认透明，滚动内容进入悬浮标题区时增加与主题背景同色的无模糊底衬；
  * - gradient: 零模糊 4 段纯色平滑渐隐；
+ * - solid_safe: 纯色安全区，附底边细分隔线；
  * - dense_fog: 覆盖胶囊 +6vp 浓雾玻璃遮罩；
  * - compact_glass: 紧贴胶囊底边紧凑单层柔焦；
  * - feathered: 双层渐进羽化模糊（OFFSCREEN + DST_IN 离屏渐隐 + 5 段轻渐变，完整保留现行实现）；
@@ -484,6 +513,8 @@ export struct TopGradientBlurBackdrop {
   @Prop immersive: boolean = false;
   @Prop forceFeathered: boolean = false;
   @Prop stickyScrolled: boolean = true;
+  // 只有悬浮标题传入内容起点。普通装饰层及收起的标题保持零高度。
+  @Prop titleContentTopVp: number = 0;
   @Prop edgeOnly: boolean = false;
   @Prop suppressHeavyBlur: boolean = false;
 
@@ -538,13 +569,26 @@ export struct TopGradientBlurBackdrop {
 
   private resolvedBackdropHeight(): number {
     return FloatingBarSpec.resolveBackdropHeightVp(
-      this.effectiveStyle(), this.topInset, this.doubleRow, this.maskHeightVp, this.edgeOnly
+      this.effectiveStyle(), this.topInset, this.doubleRow, this.maskHeightVp, this.edgeOnly, this.titleContentTopVp
     );
   }
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.effectiveStyle() === 'gradient') {
+      if (this.effectiveStyle() === 'none' && this.resolvedBackdropHeight() > 0) {
+        Row()
+          .width('100%')
+          .height('100%')
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: FloatingBarSpec.topMaskScrollSafetyColors(
+              this.themeDark, this.pureBlackDark, this.topInset, this.doubleRow, this.titleContentTopVp
+            )
+          })
+          .opacity(this.stickyScrolled ? 1 : 0)
+          .animation(Motion.fadeOpts(180, this.animationSpeed))
+          .hitTestBehavior(HitTestMode.None)
+      } else if (this.effectiveStyle() === 'gradient') {
         // 样式 2：纯色平滑渐隐（零模糊省电）
         Row()
           .width('100%')
@@ -744,51 +788,15 @@ export struct BottomBarBackdrop {
   }
 }
 
-/**
- * 主壳四页签通用底部避让留白叶子组件：
- * 独立订阅 bottomInset / dockBottomOffsetVp / tabletNavMode / audioActive / audioMiniRightMode，
- * 在不触发重型列表画布全树重绘的前提下，确保滚至末尾时内容完全避开底栏与底部迷你音频条。
- */
+/** 主壳滚动视口外的固定行。用 Row 保持明确高度，避免 Blank 吞掉加权内容区。 */
 @Component
 export struct ShellBottomSpacer {
-  @Prop baseReserveVp: number = 0;
-  @Prop baseExtraVp: number = 18;
-  @Prop winWidthVp: number = 390;
-
-  @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
-  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT;
-  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
-  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
-  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
-  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
-
-  private resolvedHeightVp(): number {
-    const audioOcc: boolean = isBottomAudioMiniBarOccupying(
-      this.audioActive,
-      this.audioPlayerSheetOpen,
-      this.audioMiniRightMode
-    );
-    if (!audioOcc && this.baseReserveVp > 0) {
-      return this.baseReserveVp;
-    }
-    const target: number = resolveShellTabBottomReserveVp(
-      this.bottomInset,
-      Tokens.dockReserve,
-      this.baseExtraVp,
-      this.dockBottomOffsetVp,
-      isShellSideRailActive(this.tabletNavMode, this.winWidthVp),
-      audioOcc,
-      false,
-      this.dockFollowSystemHeight
-    );
-    return this.baseReserveVp > 0 ? Math.max(this.baseReserveVp, target) : target;
-  }
+  @Prop insetVp: number = 0;
 
   build() {
     Row()
       .width('100%')
-      .height(this.resolvedHeightVp())
+      .height(this.insetVp)
       .hitTestBehavior(HitTestMode.None)
   }
 }
@@ -1201,7 +1209,6 @@ export struct SubPageHeader {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('windowRotating') windowRotating: boolean = false;
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
@@ -1252,20 +1259,19 @@ export struct SubPageHeader {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, false),
-          topInset: this.topInset,
-          doubleRow: false,
-          immersive: false,
-          stickyScrolled: this.scrolled
-        })
-          .zIndex(0)
-          .animation(null)
-          .opacity(this.collapsed ? 0 : 1)
-          .animation(this.collapseAnim())
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, false),
+        titleContentTopVp: FloatingBarSpec.contentTopPad(this.topInset, false),
+        topInset: this.topInset,
+        doubleRow: false,
+        immersive: false,
+        stickyScrolled: this.scrolled
+      })
+        .zIndex(0)
+        .animation(null)
+        .opacity(this.collapsed ? 0 : 1)
+        .animation(this.collapseAnim())
+        .hitTestBehavior(HitTestMode.None)
 
       Row({ space: 10 }) {
       // 返回圆钮（横扫最晚落位：-64vp, 160ms）

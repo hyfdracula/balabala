@@ -107,6 +107,7 @@ export struct SettingsWebDavPage {
   @State private highlightAnchor: string = '';
 
   private pendingWebDavBody: string = '';
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -832,6 +833,7 @@ export struct SettingsWebDavPage {
     SettingsHeader({
       title: '设置备份与多设备同步',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => { this.stack.pop(); }
     })
   }
@@ -1651,6 +1653,12 @@ export struct SettingsWebDavPage {
         .height('100%')
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
+        .onDidScroll(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
+        .onScrollStop(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
         .edgeEffect(EdgeEffect.Spring)
 
         Row()

@@ -29,11 +29,7 @@ import {
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
-import {
-  ImageDecodeSize,
-  resolveFeedCoverSourceSize,
-  shouldSyncLoadFeedCardCover
-} from '../../common/ScrollPerfRules';
+import { shouldSyncLoadFeedCardCover } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -1178,16 +1174,6 @@ export struct MorphVideoCard {
     })
   }
 
-  private coverSourceSize(): ImageDecodeSize {
-    const rect: CardRect = this.currentRect();
-    return resolveFeedCoverSourceSize(
-      this.layoutMode,
-      rect.cols,
-      this.layoutMode === 'large',
-      this.feedWinWidthVp < 380
-    );
-  }
-
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       // 中间独立绽放容器专门承载条目入场 opacity/scale/translate 动画，与内层卡片 clickEffect 触控回弹彻底隔离（#678 同款全仓收口）
@@ -1201,7 +1187,6 @@ export struct MorphVideoCard {
             .height('100%')
             .objectFit(ImageFit.Cover)
             .autoResize(true)
-            .sourceSize(this.coverSourceSize())
             .draggable(false)
             .syncLoad(this.shouldSyncLoadCover())
             .opacity((this.coverVisible && !this.choreoCoverHidden) ? 1 : 0)

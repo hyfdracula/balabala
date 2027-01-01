@@ -375,6 +375,7 @@ import {
   resolveListenTopBarLayout,
   resolveMineTopBarLayout
 } from '../entry/src/main/ets/feature/shell/ShellTopBarLayoutPolicy.ets';
+import { TopBarScrollTracker } from '../entry/src/main/ets/feature/shell/ShellTopBar.ets';
 import {
   countDisabledGlassRegions,
   countEnabledGlassRegions,
@@ -514,7 +515,9 @@ import {
   UP_SPACE_IP_POSITIVE_CACHE_TTL_MS
 } from '../entry/src/main/ets/common/UpSpaceIpRules.ets';
 import {
-  evaluateSettingsSwitchChange
+  evaluatePureBlackDarkToggle,
+  evaluateSettingsSwitchChange,
+  pureBlackDarkToggleSubtitle
 } from '../entry/src/main/ets/feature/settings/SettingsSwitchRules.ets';
 import {
   PLAYER_INSTANCE_HANDOFF_TTL_MS,
@@ -3049,6 +3052,7 @@ import {
   resolvePlayerWindowAutoFullscreen
 } from '../entry/src/main/ets/feature/player/PlayerAutoRotateRules.ets';
 import { FloatingBarSpec } from '../entry/src/main/ets/common/Chrome.ets';
+import { requestThemeSwitch, resolveDark } from '../entry/src/main/ets/common/Theme.ets';
 import {
   TOP_BAR_MASK_DEFAULT,
   TOP_BAR_MASK_STYLES,
@@ -3069,6 +3073,8 @@ import {
   normalizeBottomBarMaskStyle,
   resolveShellBottomMaskHeightVp,
   resolveShellTabBottomReserveVp,
+  resolveShellViewportBottomInsetVp,
+  isShellDockAutoCollapsed,
   resolveSubPageAudioBottomMaskHeightVp,
   resolveSubPageBottomReserveVp
 } from '../entry/src/main/ets/common/SafeAreaReservePolicy.ets';
@@ -4372,7 +4378,6 @@ import {
   TOUCH_PREWARM_CONFIRM_DELAY_MS,
   resolveCommentThumbSourceSize,
   resolveDynamicMediaSourceSize,
-  resolveFeedCoverSourceSize,
   resolveHomeLayoutColumns,
   resolveHomeWindowOverscanVp,
   resolveInitialColdStartWindowEnd,
@@ -19432,10 +19437,11 @@ describe('Suite 85: Bottom Dock Vertical Height Customization, Safe Floor & Rese
     assert.equal(toastSrc.includes('StorageKeys.DOCK_BOTTOM_OFFSET_VP'), true);
     assert.equal(pipSrc.includes('StorageKeys.DOCK_BOTTOM_OFFSET_VP'), true);
 
-    assert.equal(homeSrc.includes('resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp)'), true);
-    assert.equal(dynSrc.includes('resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp)'), true);
-    assert.equal(mineSrc.includes('resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 22, this.dockBottomOffsetVp)'), true);
-    assert.equal(listenSrc.includes('resolveDockContentReserveVp('), true);
+    for (const page of [homeSrc, dynSrc, mineSrc, listenSrc]) {
+      assert.equal(page.includes('resolveDockContentReserveVp('), false, 'shell owns the dock offset for all four tabs');
+    }
+    assert.ok(shellSrc.includes('this.bottomInset, this.dockBottomMargin(), this.reservedOrbSizeVp(), this.isDockCollapsed()'));
+    assert.ok(shellSrc.includes('Tokens.dockReserve, this.tabIdx === 2 ? 22 : 18'));
 
     assert.equal(appearSrc.includes(".id('settings_appearance_dock_bottom_offset_row')"), true);
     assert.equal(appearSrc.includes(".id('dock_offset_sheet_slider')"), true);
@@ -19721,7 +19727,7 @@ describe('Suite 87: Home Pull-to-Refresh @Reusable Morph Guard & KeepOld Merge S
     assert.equal(applyCalls.length, 2, 'HomeFeedCanvas must unify both pooled and network keepOld refresh paths');
     assert.equal(canvasSrc.includes('const deferRefreshEnd: boolean = isRefresh && triggerBloom && res.items.length > 0 && this.refreshing;'), true);
     assert.equal(canvasSrc.includes('const deferBgmRefreshEnd: boolean = isRefresh && triggerBloom && list.length > 0 && this.refreshing;'), true);
-    assert.equal(canvasSrc.includes('resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp)'), true);
+    assert.ok(canvasSrc.includes('.padding({ bottom: 18 })'), 'only the list end gap remains within the viewport');
   });
 });
 
@@ -58148,11 +58154,12 @@ describe('Suite 298: Safe-Area AudioMiniBar Bottom Reserve, Top/Bottom Solid Saf
 
     assert.equal(shellSrc.includes(".id('shell_bottom_bar_backdrop')"), true);
     assert.equal(audioBarSrc.includes(".id('audio_mini_subpage_bottom_backdrop')"), true);
-    assert.equal(homeSrc.includes('ShellBottomSpacer({'), true);
-    assert.equal(dynSrc.includes('ShellBottomSpacer({'), true);
-    assert.equal(dynPaneSrc.includes('ShellBottomSpacer({'), true);
-    assert.equal(mineSrc.includes('ShellBottomSpacer({'), true);
-    assert.equal(listenSrc.includes('resolveShellTabBottomReserveVp('), true);
+    assert.ok(shellSrc.includes('ShellBottomSpacer({'));
+    assert.ok(shellSrc.includes('resolveShellViewportBottomInsetVp('));
+    assert.ok(shellSrc.includes('resolveShellTabBottomReserveVp('));
+    for (const tab of [homeSrc, dynSrc, dynPaneSrc, mineSrc, listenSrc]) {
+      assert.equal(tab.includes('ShellBottomSpacer({'), false, 'never count the shared inset twice');
+    }
 
     // Whole-repo sibling sub-pages upgraded for AudioMiniBar bottom reserve
     assert.equal(msgSrc.includes('resolveSubPageBottomReserveVp('), true);
@@ -65542,11 +65549,6 @@ describe('Suite 344: Global Scroll Smoothness across Home / Related / Comments /
     assert.deepEqual(resolveCommentThumbSourceSize(24), { width: 192, height: 192 });
     assert.deepEqual(resolveCommentThumbSourceSize(200), { width: 320, height: 320 });
 
-    assert.deepEqual(resolveFeedCoverSourceSize('large', 1, true, false), { width: 720, height: 420 });
-    assert.deepEqual(resolveFeedCoverSourceSize('list', 1, false, true), { width: 324, height: 204 });
-    assert.deepEqual(resolveFeedCoverSourceSize('grid3', 3, false, false), { width: 360, height: 240 });
-    assert.deepEqual(resolveFeedCoverSourceSize('grid2', 2, false, false), { width: 520, height: 320 });
-
     assert.deepEqual(resolveDynamicMediaSourceSize('avatar_strip'), { width: 128, height: 128 });
     assert.deepEqual(resolveDynamicMediaSourceSize('list_thumb'), { width: 320, height: 191 });
     assert.deepEqual(resolveDynamicMediaSourceSize('single_dense'), { width: 380, height: 304 });
@@ -69604,7 +69606,11 @@ describe('Home background customization rules and closed-loop wiring (#783)', ()
     const indexSrc = read('entry/src/main/ets/pages/Index.ets');
     assert.equal(indexSrc.includes("name === 'settings_home_background'"), true);
     const tabSrc = read('entry/src/main/ets/feature/home/HomeTabPage.ets');
-    assert.equal(tabSrc.includes('HomeBackgroundView()'), true);
+    const homeShell = read('entry/src/main/ets/feature/shell/ShellPage.ets');
+    assert.equal(tabSrc.includes('HomeBackgroundView()'), false);
+    assert.ok(homeShell.indexOf('HomeBackgroundView()') > 0);
+    assert.ok(homeShell.indexOf('HomeBackgroundView()') < homeShell.indexOf('HomeTabPage()'));
+    assert.match(homeShell, /HomeBackgroundView\(\)\s*\.visibility\(this.tabIdx === 0 [^\n]+\s*\.hitTestBehavior\(HitTestMode.None\)/);
     const canvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
     assert.equal(canvasSrc.includes("StorageKeys.HOME_BG_MODE"), true);
     assert.equal(canvasSrc.includes("this.homeBgMode !== 'off'"), true);
@@ -73506,10 +73512,12 @@ describe('Suite 386: Global Scroll Smoothness, History Switch Live-Snap & Hero P
     assert.equal(byName.get('TouchPrewarmGuard.ets')!.includes('shouldFlushTouchPrewarmOnUp('), true);
     assert.equal(byName.get('MorphVideoCard.ets')!.includes('TouchPrewarmGuard'), true);
     assert.equal(byName.get('MorphVideoCard.ets')!.includes('PlayPreloadCache.warmOnTouch('), false);
-    assert.equal(byName.get('MorphVideoCard.ets')!.includes('resolveFeedCoverSourceSize('), true);
+    assert.equal(byName.get('MorphVideoCard.ets')!.includes('resolveFeedCoverSourceSize('), false);
+    assert.equal(byName.get('MorphVideoCard.ets')!.includes('.autoResize(true)'), true);
     assert.equal(byName.get('VideoCardView.ets')!.includes('TouchPrewarmGuard'), true);
     assert.equal(byName.get('VideoCardView.ets')!.includes('PlayPreloadCache.warmOnTouch('), false);
-    assert.equal(byName.get('VideoCardView.ets')!.includes('resolveFeedCoverSourceSize('), true);
+    assert.equal(byName.get('VideoCardView.ets')!.includes('resolveFeedCoverSourceSize('), false);
+    assert.equal(byName.get('VideoCardView.ets')!.includes('.autoResize(true)'), true);
     assert.equal(byName.get('HomeFeedCanvas.ets')!.includes('resolveHomeWindowOverscanVp('), true);
     assert.equal(byName.get('HomeFeedCanvas.ets')!.includes('shouldRunHomeWindowSyncOnScroll('), true);
     assert.equal(byName.get('PrefsStore.ets')!.includes('shouldDeferPrefsFlushForBusyUi('), true);
@@ -74965,8 +74973,6 @@ describe('Suite 394: Post-v1.8.17 Deep Smoothness & Frame-Drop Elimination (#822
     assert.equal(resolveHomeLayoutColumns('large'), 1);
     assert.equal(resolveHomeLayoutColumns('grid2'), 2);
     assert.equal(resolveHomeLayoutColumns('grid3'), 3);
-    assert.deepEqual(resolveFeedCoverSourceSize('grid2', resolveHomeLayoutColumns('grid2'), false, false), { width: 520, height: 320 });
-    assert.deepEqual(resolveFeedCoverSourceSize('grid3', resolveHomeLayoutColumns('grid3'), false, false), { width: 360, height: 240 });
 
     // With dividerAfterIdx = 20 (post pull-to-refresh under keepOldRcmdOnRefresh + homeRefreshDivider),
     // scrolling inside the overscan buffer must early-return changed=false (hysteresis intact)
@@ -75149,8 +75155,10 @@ describe('Suite 394: Post-v1.8.17 Deep Smoothness & Frame-Drop Elimination (#822
     assert.equal(homeCanvasSrc.includes('if (this.paneMounted)'), true);
 
     const morphSrc = read('entry/src/main/ets/feature/home/MorphVideoCard.ets');
-    assert.equal(morphSrc.includes('private coverSourceSize(): ImageDecodeSize'), true);
-    assert.equal(morphSrc.includes('resolveFeedCoverSourceSize('), true);
+    assert.equal(morphSrc.includes('private coverSourceSize(): ImageDecodeSize'), false);
+    assert.equal(morphSrc.includes('.sourceSize(this.coverSourceSize())'), false);
+    assert.equal(morphSrc.includes('resolveFeedCoverSourceSize('), false);
+    assert.equal(morphSrc.includes('.autoResize(true)'), true);
     assert.equal(morphSrc.includes('shouldSyncLoadFeedCardCover()'), true);
 
     const dynCardSrc = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
@@ -79102,7 +79110,8 @@ describe('Suite 416: Home Zone Directory Bottom Reserve, Non-Overlapping Sub-Bar
 
     assert.equal(zoneDirSrc.includes('.align(Alignment.Top)'), true,
       'HomeZoneDirectoryView Scroll must align to Alignment.Top to prevent tall/wide screens centering content into dock');
-    assert.equal(zoneDirSrc.includes('ShellBottomSpacer({ baseExtraVp: 20, winWidthVp: this.winWidthVp })'), true);
+    assert.ok(zoneDirSrc.includes('right: resolvePagePad(this.winWidthVp), bottom: 20'));
+    assert.equal(zoneDirSrc.includes('ShellBottomSpacer('), false);
 
     assert.equal(segSrc.includes('resolveSegmentScrollEdgeState('), true);
     assert.equal(segSrc.includes('.fadingEdge('), true,
@@ -79433,7 +79442,8 @@ describe('Suite 418: PC / Freeform Window Immersion, Independent UI Scale, Fulls
     assert.ok(appearanceSrc.includes("id('pc_ui_scale_sheet_reset_btn')"));
 
     const morphSrc = readText('entry/src/main/ets/feature/home/MorphVideoCard.ets');
-    assert.ok(morphSrc.includes('.sourceSize(this.coverSourceSize())'));
+    assert.equal(morphSrc.includes('.sourceSize(this.coverSourceSize())'), false);
+    assert.ok(morphSrc.includes('.autoResize(true)'));
     assert.ok(morphSrc.includes('shouldUseLightweightFeedCardShadow'));
 
     const feedSrc = readText('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
@@ -79565,7 +79575,8 @@ describe('Suite 419: Cross-Issue Synthesis & Sibling Reconciliation (#779 / #785
     assert.equal(feedSrc.includes('pendingEnsureLoad'), true);
     assert.equal(topBarSrc.includes('@StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp'), true);
     assert.equal(topBarSrc.includes('sizePreset: this.subBarSizePreset()'), true);
-    assert.equal(morphSrc.includes('.sourceSize(this.coverSourceSize())'), true);
+    assert.equal(morphSrc.includes('.sourceSize(this.coverSourceSize())'), false);
+    assert.ok(morphSrc.includes('.autoResize(true)'));
     assert.equal(morphSrc.includes('shouldUseLightweightFeedCardShadow(this.freeWindowMode)'), true);
   });
 
@@ -84226,7 +84237,7 @@ describe('Suite 445: Bottom Dock Follow-System Height Alignment (#850)', () => {
     assert.equal(clipboardBannerSrc.includes('StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT'), true);
     assert.equal(clipboardRulesSrc.includes('resolveDockBaseOrbSizeVp('), true);
     assert.equal(heroSrc.includes('StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT'), true);
-    assert.equal(chromeSrc.includes('StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT'), true);
+    assert.ok(shellSrc.includes('resolveDockBaseOrbSizeVp(this.dockWidth, geo.compactViewport, this.dockFollowSystemHeight)'));
     assert.equal(reserveSrc.includes('dockFollowSystemHeight: boolean = DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT'), true);
     assert.equal(reserveSrc.includes("resolveDockBaseOrbSizeVp('auto', compactViewport, dockFollowSystemHeight)"), true);
 
@@ -84426,9 +84437,13 @@ describe('Suite 448: Cross-Issue Synthesis & Sibling Reconciliation (#835 / #850
 
   it('closes the ListenTabPage sibling dock/audio reserve chain with follow-system height', () => {
     const src = read('entry/src/main/ets/feature/listen/ListenTabPage.ets');
-    assert.equal(src.includes('@StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_HEIGHT) dockFollowSystemHeight'), true);
-    assert.equal(src.includes('this.dockFollowSystemHeight'), true);
-    assert.equal(src.includes('resolveShellTabBottomReserveVp('), true);
+    const shell = read('entry/src/main/ets/feature/shell/ShellPage.ets');
+    assert.ok(shell.includes('ListenTabPage()'));
+    assert.ok(shell.includes('ShellBottomSpacer({ insetVp: this.viewportBottomInsetVp() })'));
+    assert.ok(shell.includes('geo.compactViewport, this.dockFollowSystemHeight'));
+    assert.ok(src.includes("Row().width('100%').height(18).hitTestBehavior(HitTestMode.None)"));
+    assert.ok(src.includes('bottom: 18'));
+    assert.equal(src.includes('resolveShellTabBottomReserveVp('), false);
   });
 
   it('shares the selectable-text mouse press guard across CommentCopyPolicy, text components and sibling scroll containers', () => {
@@ -85401,7 +85416,7 @@ describe('Suite 454: Bottom Dock Always-Show Setting, Legacy Migration & Cross-E
     assert.equal(telemetrySrc.includes("'dockAlwaysShow'"), true);
 
     assert.equal(shellSrc.includes('@StorageLink(StorageKeys.DOCK_ALWAYS_SHOW) dockAlwaysShow'), true);
-    assert.equal(shellSrc.includes('!this.dockAlwaysShow && this.dockAutoHide && this.dockHidden'), true);
+    assert.ok(shellSrc.includes('isShellDockAutoCollapsed(this.dockAutoHide, this.dockAlwaysShow, this.dockHidden, this.tabIdx)'));
 
     assert.equal(appSetSrc.includes("id('settings_appearance_dock_always_show_toggle')"), true);
     assert.equal(appSetSrc.includes("title: '底部导航栏常驻显示'"), true);
@@ -87151,5 +87166,360 @@ describe('Suite 472: Mate 90 Pro Max system AI-HDR activation fixes (#869)', () 
       path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
     assert.equal(moreSrc.includes('@Prop sdrFullColorSystemAiHdrEnabled: boolean | null = null;'), true);
     assert.equal(moreSrc.includes('this.sdrFullColorSystemAiHdrEnabled'), true);
+  });
+});
+
+// ============================================================================
+// Suite 473: Shell viewport, image decoding and floating title integration
+// ============================================================================
+describe('Suite 473: Shell and appearance integration (#872 / #873 / #895 / #896)', () => {
+  const src = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets', rel), 'utf8');
+
+  it('shares the dock collapse decision across the shell, audio controls and clipboard banner (#872)', () => {
+    assert.equal(isShellDockAutoCollapsed(true, false, true), true);
+    assert.equal(isShellDockAutoCollapsed(true, false, false), false);
+    assert.equal(isShellDockAutoCollapsed(true, true, true), false);
+    assert.equal(isShellDockAutoCollapsed(false, false, true), false);
+    assert.equal(isShellDockAutoCollapsed(false, true, true), false);
+    assert.deepEqual([0, 1, 2, 3].map(tab => isShellDockAutoCollapsed(true, false, true, tab)),
+      [true, true, false, true]);
+    for (const file of ['feature/shell/ShellPage.ets', 'feature/listen/AudioMiniBar.ets', 'common/ClipboardLinkRules.ets']) {
+      assert.ok(src(file).includes('isShellDockAutoCollapsed('), file);
+    }
+    const shell = src('feature/shell/ShellPage.ets');
+    for (const key of ['DOCK_AUTO_HIDE', 'DOCK_ALWAYS_SHOW', 'DOCK_HIDDEN']) {
+      assert.ok(shell.includes('@StorageLink(StorageKeys.' + key + ')'));
+    }
+    assert.ok(shell.includes('isBottomAudioMiniBarOccupying('));
+    assert.ok(src('common/SafeAreaReservePolicy.ets').includes('export function resolveShellViewportBottomInsetVp('));
+  });
+
+  it('clears the exact dock top, audio, side rail, compact windows and solid mask (#872)', () => {
+    const height = (offset = 0, system = false, auto = true, always = false, hidden = false, audio = false,
+      inset = 30, compact = false, width = 'auto', mask = 'none'): number =>
+      resolveShellViewportBottomInsetVp(inset, resolveDockBottomMarginVp(inset, compact, offset),
+        resolveDockBaseOrbSizeVp(width, compact, system), isShellDockAutoCollapsed(auto, always, hidden),
+        false, audio, 146, mask);
+    assert.equal(height(), 98);
+    assert.equal(height(24), 122);
+    assert.equal(height(0, true), 96);
+    assert.equal(height(0, false, true, false, false, true), 164);
+    assert.equal(height(0, false, true, true, true), 98);
+    assert.equal(height(0, false, false, false, true), 98);
+    assert.equal(height(0, false, true, false, true), 0);
+    assert.equal(height(0, false, true, false, true, true), 96);
+    assert.equal(height(0, false, true, false, true, true, NaN), 86);
+    assert.equal(resolveShellViewportBottomInsetVp(24, 0, 0, true, true, false, 52), 52);
+    assert.equal(resolveShellViewportBottomInsetVp(30, 40, 58, true, false, false, NaN), 0);
+    assert.equal(resolveShellViewportBottomInsetVp(30, 40, 58, true, true, false, NaN), 0);
+    assert.equal(height(0, false, true, false, false, false, 30, true), 84);
+    assert.equal(height(0, false, true, false, false, false, 30, false, 'mini'), 90);
+    assert.equal(resolveShellViewportBottomInsetVp(30, 40, 44, false, false, false, 0), 84);
+    assert.equal(height(-28), 70);
+    assert.equal(height(0, false, true, false, false, false, 30, false, 'auto', 'solid_safe'), 106);
+    assert.equal(resolveShellViewportBottomInsetVp(30, 40, 58, true, false, false, 0, 'solid_safe'), 0);
+    assert.equal(resolveShellViewportBottomInsetVp(30, 40, 58, false, true, true,
+      resolveShellTabBottomReserveVp(30, 94, 18, 0, true, true)), 120);
+    assert.equal(isBottomAudioMiniBarOccupying(true, false, true), false);
+    assert.equal(isBottomAudioMiniBarOccupying(true, true, false), false);
+  });
+
+  it('positions the clipboard action above the same dock even when lowered or forced visible (#872)', () => {
+    const banner = (offset: number, always: boolean, tab: number, audio = false, inset = 30) =>
+      resolveClipboardBannerBottomVp({
+        winWidthVp: 390, winHeightVp: 844, bottomInsetVp: inset, dockBottomOffsetVp: offset, dockWidth: 'auto',
+        dockAutoHide: true, dockAlwaysShow: always, dockHidden: true, shellTab: tab,
+        sideRailActive: false, audioBottomBarActive: audio
+      });
+    for (const offset of [-28, -16, 0, 24]) {
+      const top = resolveDockBottomMarginVp(30, false, offset) + resolveDockBaseOrbSizeVp('auto', false);
+      assert.equal(banner(offset, true, 0), top + 10);
+      assert.equal(banner(offset, false, 2, true), top + 10 + 66);
+      assert.equal(banner(offset, false, 1), 44);
+    }
+    assert.equal(banner(-28, true, 0, false, 8), 4 + 58 + 10);
+  });
+
+  it('does not hide the dock when expanding a short feed would immediately reveal it again (#872)', () => {
+    const initial = new Map<string, boolean | number | string>([
+      [StorageKeys.WIN_HEIGHT_VP, 800], [StorageKeys.WIN_WIDTH_VP, 390], [StorageKeys.SHELL_TAB, 0],
+      [StorageKeys.DOCK_AUTO_HIDE, true], [StorageKeys.DOCK_ALWAYS_SHOW, false], [StorageKeys.DOCK_HIDDEN, false],
+      [StorageKeys.TABLET_NAV_MODE, 'bottom'], [StorageKeys.BOTTOM_INSET, 30], [StorageKeys.BOTTOM_BAR_MASK_STYLE, 'none'],
+      [StorageKeys.AUDIO_ACTIVE, false], [StorageKeys.AUDIO_PLAYER_SHEET_OPEN, false], [StorageKeys.AUDIO_MINI_RIGHT_MODE, false]
+    ]);
+    const saved = new Map(Array.from(initial.keys(), key => [key, AppStorage.get(key)] as const));
+    const oldState = Reflect.get(globalThis, 'ScrollState');
+    const scroll = (content: number, viewport = 702) => new TopBarScrollTracker().onScroll(64, viewport, content, 1);
+    try {
+      Reflect.set(globalThis, 'ScrollState', { Idle: 0 });
+      for (const [key, value] of initial) AppStorage.setOrCreate(key, value);
+      assert.equal(scroll(792), 0);
+      assert.equal(scroll(871), 0);
+      assert.equal(scroll(872), 1);
+      assert.equal(scroll(760), -1);
+      AppStorage.setOrCreate(StorageKeys.AUDIO_ACTIVE, true);
+      assert.equal(scroll(792, 636), 1);
+      AppStorage.setOrCreate(StorageKeys.AUDIO_MINI_RIGHT_MODE, true);
+      assert.equal(scroll(792), 0);
+      AppStorage.setOrCreate(StorageKeys.DOCK_ALWAYS_SHOW, true);
+      assert.equal(scroll(792), 1);
+      AppStorage.setOrCreate(StorageKeys.DOCK_ALWAYS_SHOW, false);
+      AppStorage.setOrCreate(StorageKeys.WIN_WIDTH_VP, 900);
+      AppStorage.setOrCreate(StorageKeys.TABLET_NAV_MODE, 'side_left');
+      assert.equal(scroll(850, 758), 1);
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) AppStorage.delete(key);
+        else AppStorage.setOrCreate(key, value);
+      }
+      if (oldState === undefined) Reflect.deleteProperty(globalThis, 'ScrollState');
+      else Reflect.set(globalThis, 'ScrollState', oldState);
+    }
+  });
+
+  it('reserves the viewport once above all shell tabs, outside each scroll container (#872)', () => {
+    const shell = src('feature/shell/ShellPage.ets');
+    const spacer = shell.indexOf('ShellBottomSpacer({');
+    const weight = shell.lastIndexOf('.layoutWeight(1)', spacer);
+    for (const tab of ['HomeTabPage', 'DynamicTabPage', 'MineTabPage', 'ListenTabPage']) {
+      const pos = shell.indexOf(tab + '()');
+      assert.ok(pos > 0 && pos < weight && weight < spacer, tab);
+    }
+    assert.equal(shell.lastIndexOf('ShellBottomSpacer({'), spacer);
+    assert.ok(shell.slice(weight, spacer).includes('.clip(true)'));
+    for (const file of ['home/HomeFeedCanvas', 'home/HomeZoneDirectoryView', 'dynamic/DynamicTabPage',
+      'dynamic/DynamicUpFeedPane', 'mine/MineTabPage', 'listen/ListenTabPage']) {
+      const page = src('feature/' + file + '.ets');
+      assert.doesNotMatch(page, /ShellBottomSpacer\(|resolveDockContentReserveVp\(|bottomSafePadding\(/, file);
+    }
+  });
+
+  it('hands off only fully visible cold-start covers without changing their slots or the preview (#872 / #873)', () => {
+    const shell = src('feature/shell/ShellPage.ets');
+    const coord = src('common/LaunchCoverChoreoCoordinator.ets');
+    assert.ok(shell.includes('setColdStartBottomInset(this.viewportBottomInsetVp())'));
+    assert.ok(shell.includes('ShellBottomSpacer({ insetVp: this.viewportBottomInsetVp() })'));
+    assert.ok(coord.includes('rawSlots, resolvedUris.length, vp.contentBottomVp'));
+    assert.ok(coord.includes('trimLaunchCoverSlotsToReadyCount(rawSlots, uris.length)'));
+    for (const mode of ['grid2', 'grid3', 'large', 'list']) {
+      for (const [w, h] of [[390, 844], [680, 740], [844, 390], [1050, 860], [1280, 960]]) {
+        const slots = computeLaunchCoverTargetSlots({
+          winWidthVp: w, winHeightVp: h, topInsetVp: 38, layoutMode: mode, infoBoxStyle: 'card',
+          coverAspectRatio: 'default', fontScale: 1, hasSubBar: false, immersiveCoverOn: false,
+          totalItemCount: 30, dividerAfterCount: 0
+        });
+        const compact = resolveDockCompactViewport(w, h, 1, false);
+        const margin = resolveDockBottomMarginVp(30, compact, 24);
+        const orb = resolveDockBaseOrbSizeVp('auto', compact, false);
+        for (const audio of [true, false]) {
+          const limit = h - resolveShellViewportBottomInsetVp(30, margin, orb, false, false, audio, 0);
+          const clipped = trimLaunchCoverSlotsToReadyCount(slots, slots.length, limit);
+          assert.deepEqual(clipped, slots.slice(0, clipped.length));
+          assert.ok(clipped.every(slot => slot.y + slot.h <= limit));
+          if (mode === 'grid2' && w === 390) assert.ok(clipped.length > 0 && clipped.length < slots.length);
+        }
+        assert.deepEqual(trimLaunchCoverSlotsToReadyCount(slots, slots.length), slots);
+        assert.deepEqual(trimLaunchCoverSlotsToReadyCount(slots, slots.length, 0), []);
+      }
+    }
+  });
+
+  it('preserves natural cover aspect in every feed, launch, episode and chapter Image (#873)', () => {
+    for (const [file, image] of [
+      ['feature/home/MorphVideoCard.ets', 'this.resolvedCoverSrc()'],
+      ['feature/home/VideoCardView.ets', 'this.resolvedCoverSrc()'],
+      ['common/LaunchIconSplashOverlay.ets', 'this.entry.coverUri'],
+      ['feature/player/PlayerIntroTab.ets', 'item.ep.cover'],
+      ['feature/player/PlayerIntroTab.ets', 'entry.vp.imgUrl']
+    ]) {
+      const text = src(file);
+      const start = text.indexOf('Image(' + image + ')');
+      assert.ok(start > 0, file);
+      const chain = text.slice(start).split(/\n\s*(?!\s|\.)/)[0];
+      assert.match(chain, /\.objectFit\(ImageFit\.Cover\)/, file);
+      assert.match(chain, /\.autoResize\(true\)/, file);
+      assert.doesNotMatch(chain, /\.sourceSize\(/, file);
+      assert.doesNotMatch(text, /resolveFeedCoverSourceSize\(|coverSourceSize\(/);
+    }
+    const rules = src('common/ScrollPerfRules.ets');
+    assert.doesNotMatch(rules, /resolveFeedCoverSourceSize/);
+    for (const token of ['export function resolveDynamicMediaSourceSize(', 'aspectLockedDecodeSize(', '#848', '#873']) {
+      assert.ok(rules.includes(token));
+    }
+  });
+
+  it('retains the layout geometry, user presets and square avatar budgets (#873)', () => {
+    for (const [mode, preset, aspect] of [
+      ['grid2', 'default', 1.72], ['grid3', 'default', 1.55], ['large', 'default', 1.77],
+      ['grid2', '16:9', 16 / 9], ['grid2', '16:10', 1.6], ['grid2', '4:3', 4 / 3]
+    ] as const) {
+      assert.equal(resolveHomeCoverHeight(198, mode, preset), Math.round(198 / aspect));
+    }
+    const grid = HomeLayoutCalc.rectOf(0, 'grid2', 362, 390, 1, 0, 'card', 'default');
+    assert.ok(Math.abs(grid.w / grid.coverH - 1.72) < 0.02);
+    const list = HomeLayoutCalc.rectOf(0, 'list', 362, 390, 1, 0, 'card', 'default');
+    assert.equal(list.coverH, 92);
+    assert.ok(Math.abs(148 / list.coverH - 1.6087) < 0.001);
+    for (const name of ['MorphVideoCard', 'VideoCardView']) {
+      const card = src('feature/home/' + name + '.ets');
+      assert.equal(card.match(/\.sourceSize\(/g)?.length, 1);
+      assert.ok(card.includes('.sourceSize({ width: 128, height: 128 })'));
+    }
+  });
+
+  it('changes the mode only for an explicit enable while effectively light (#895)', () => {
+    for (const [enable, mode, dark, expected, switchNow] of [
+      [false, 'auto', false, 'auto', false], [false, 'dark', true, 'dark', false],
+      [true, 'dark', true, 'dark', false], [true, 'auto', true, 'auto', false],
+      [true, 'auto', false, 'dark', true], [true, 'unknown', false, 'dark', true],
+      [true, 'light', false, 'light', false], [true, 'dark', false, 'dark', true]
+    ] as const) {
+      assert.deepEqual(evaluatePureBlackDarkToggle(enable, mode, dark), {
+        pureBlackDark: enable, nextThemeMode: expected, requestThemeSwitch: switchNow
+      });
+    }
+    assert.equal(evaluateSettingsSwitchChange(true, false, true).shouldDispatch, false);
+    assert.match(pureBlackDarkToggleSubtitle('light', false, true), /固定为浅色主题/);
+    assert.match(pureBlackDarkToggleSubtitle('auto', false, false), /开启后将立即切换为纯黑深色/);
+    assert.match(pureBlackDarkToggleSubtitle('auto', false, true), /关闭后再开启/);
+    assert.match(pureBlackDarkToggleSubtitle('auto', true, true), /护眼且更省电/);
+    assert.match(pureBlackDarkToggleSubtitle('dark', false, true), /护眼且更省电/);
+    assert.equal(defaultAppSettings().themeMode, 'auto');
+    assert.equal(defaultAppSettings().pureBlackDark, true);
+  });
+
+  it('saves both AMOLED choices in one settings mutation before dispatching the live theme (#895)', () => {
+    const page = src('feature/settings/SettingsAppearancePages.ets');
+    const toggle = page.slice(page.indexOf("title: '纯黑深色主题（AMOLED）'"), page.indexOf(".id('settings_appearance_pure_black_dark_toggle')"));
+    assert.match(toggle, /disabled: this.cfg.themeMode === THEME_LIGHT/);
+    assert.match(toggle, /pureBlackDarkToggleSubtitle\(/);
+    assert.match(toggle, /evaluatePureBlackDarkToggle\(v, this.cfg.themeMode, this.themeDark\)/);
+    assert.equal(toggle.match(/this.save\(/g)?.length, 1);
+    assert.match(toggle, /c.pureBlackDark = decision.pureBlackDark;[\s\S]*c.themeMode = decision.nextThemeMode;[\s\S]*applyPureBlackDark\(decision.pureBlackDark\);[\s\S]*if \(decision.requestThemeSwitch\)[\s\S]*requestThemeSwitch\(decision.nextThemeMode\)/);
+    assert.ok(src('common/Theme.ets').includes("AppStorage.setOrCreate('themeReq', mode + '|' + Date.now())"));
+  });
+
+  it('uses the shared title safety layer and tracks the appearance scroll viewport (#896)', () => {
+    const widgets = src('feature/settings/SettingsWidgets.ets');
+    const chrome = src('common/Chrome.ets');
+    const page = src('feature/settings/SettingsAppearancePages.ets');
+    assert.match(widgets, /titleContentTopVp: FloatingBarSpec.contentTopPad\(this.topInset, false\)/);
+    assert.match(widgets, /stickyScrolled: this.scrolled/);
+    assert.match(chrome, /FloatingBarSpec.topMaskScrollSafetyColors\(/);
+    assert.match(chrome, /\.opacity\(this.stickyScrolled \? 1 : 0\)/);
+    assert.match(page, /scrolled: this.headerScrolled,/);
+    assert.match(page, /@State private headerScrolled: boolean = false;/);
+    assert.match(page, /Scroll\(this.scroller\)[\s\S]*\.onDidScroll\([\s\S]*\.onScrollStop\(/);
+  });
+
+  it('matches the 8vp title fade to the effective palette across AMOLED and system changes (#895 / #896)', () => {
+    const light = FloatingBarSpec.topMaskScrollSafetyColors(false, false, 40, false);
+    assert.equal(light.length, 3);
+    assert.deepEqual(light[0], ['#FFF4F6F9', 0]);
+    assert.equal(light[1][0], '#FFF4F6F9');
+    assert.ok(Math.abs(light[1][1] - 88 / 96) < 1e-6);
+    assert.deepEqual(light[2], ['#00F4F6F9', 1]);
+    const dark = FloatingBarSpec.topMaskScrollSafetyColors(true, false, 0, false);
+    assert.equal(dark[0][0], '#FF0B0D12');
+    assert.equal(dark[2][0], '#000B0D12');
+    assert.ok(Math.abs(dark[1][1] - 48 / 56) < 1e-6);
+    const amoled = FloatingBarSpec.topMaskScrollSafetyColors(true, true, 40, false);
+    assert.equal(amoled[0][0], '#FF000000');
+    assert.equal(amoled[2][0], '#00000000');
+
+    const decision = evaluatePureBlackDarkToggle(true, 'auto', false);
+    const previous = AppStorage.get<string>('themeReq');
+    try {
+      requestThemeSwitch(decision.nextThemeMode);
+      assert.match(AppStorage.get<string>('themeReq') ?? '', /^dark\|\d+$/);
+    } finally {
+      if (previous === undefined) AppStorage.delete('themeReq');
+      else AppStorage.setOrCreate('themeReq', previous);
+    }
+    for (const [mode, systemDark, color] of [
+      [decision.nextThemeMode, false, '#000000'], ['auto', false, '#F4F6F9'], ['auto', true, '#000000']
+    ] as const) {
+      const snap = buildThemeAppearanceSnapshot(null, {
+        themeMode: mode, themeDark: resolveDark(mode, systemDark), pureBlackDark: decision.pureBlackDark
+      });
+      assert.equal(snap.themeBg, color);
+      const stops = FloatingBarSpec.topMaskScrollSafetyColors(snap.themeDark, snap.pureBlackDark, 40, true);
+      assert.equal(stops[0][0], '#FF' + snap.themeBg.slice(1));
+      assert.ok(Math.abs(stops[1][1] - 126 / 134) < 1e-6);
+    }
+  });
+
+  it('tracks first movement, bounce, detached controllers and multi-row title bounds (#896)', () => {
+    assert.equal(FloatingBarSpec.titleScrolledAt(12, false), false);
+    assert.equal(FloatingBarSpec.titleScrolledAt(12.1, false), true);
+    assert.equal(FloatingBarSpec.titleScrolledAt(-4, true), false);
+    assert.equal(FloatingBarSpec.titleScrolledAt(NaN, true), true);
+    assert.equal(FloatingBarSpec.readTitleScrolled({ currentOffset: () => { throw new Error('detached'); } }, true), true);
+    assert.equal(FloatingBarSpec.readTitleScrolled({ currentOffset: () => ({ yOffset: 32 }) }, false), true);
+    assert.equal(FloatingBarSpec.readTitleScrolled({ currentOffset: () => ({ yOffset: 0 }) }, true), false);
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp('none', 40, false, 102), 0);
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp('none', 40, false, 102, false, 96), 96);
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp('none', 40, false, 102, true, 96), 0);
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp('none', 40, false, 102, false, NaN), 0);
+    for (const style of ['gradient', 'solid_safe', 'dense_fog', 'compact_glass', 'feathered', 'sticky_frosted'] as const) {
+      assert.equal(FloatingBarSpec.resolveBackdropHeightVp(style, 40, false, 102, false, 96),
+        FloatingBarSpec.resolveBackdropHeightVp(style, 40, false, 102, false));
+    }
+    for (const h of [50, 92, 144, 190]) {
+      const colors = FloatingBarSpec.topMaskScrollSafetyColors(true, true, 40, true, h);
+      assert.ok(Math.abs(colors[1][1] * h - (h - 8)) < 1e-6);
+    }
+  });
+
+  it('connects the main scroller of every settings page without overriding search or drag callbacks (#896)', () => {
+    const dir = path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings');
+    const pages = fs.readdirSync(dir).filter(f => f.endsWith('.ets') && src('feature/settings/' + f).includes('SettingsHeader({'));
+    assert.ok(pages.length >= 24);
+    for (const file of pages) {
+      const page = src('feature/settings/' + file);
+      assert.ok(page.includes('scrolled: this.headerScrolled,'), file);
+      assert.ok(page.includes('@State private headerScrolled: boolean = false;'), file);
+      assert.ok(page.includes('.onDidScroll(') && page.includes('.onScrollStop('), file);
+      assert.ok(page.includes('FloatingBarSpec.readTitleScrolled(') || page.includes('FloatingBarSpec.titleScrolledAt('), file);
+    }
+    const main = src('feature/settings/SettingsPage.ets');
+    assert.ok(main.includes('this.searchOpen ? this.searchScroller : this.scroller'));
+    assert.equal(main.match(/\.onDidScroll\(/g)?.length, 2);
+    assert.equal(main.match(/\.onScrollStop\(/g)?.length, 2);
+    const custom = src('feature/settings/SettingsDockCustomPage.ets');
+    assert.equal(custom.match(/\.onDidScroll\(/g)?.length, 1);
+    assert.ok(custom.includes('this.scrollY = off.yOffset;'));
+    assert.ok(src('feature/settings/XiaoXingAssistantPage.ets').includes('stickyScrolled: this.headerScrolled'));
+  });
+
+  it('uses each host’s own title boundary and keeps the two player columns independent (#896)', () => {
+    const chrome = src('common/Chrome.ets');
+    assert.ok(chrome.slice(chrome.indexOf('export struct SubPageHeader')).includes('stickyScrolled: this.scrolled'));
+    const safety = chrome.slice(chrome.indexOf("if (this.effectiveStyle() === 'none' &&"),
+      chrome.indexOf("} else if (this.effectiveStyle() === 'gradient')"));
+    assert.ok(safety.includes('.hitTestBehavior(HitTestMode.None)'));
+    assert.ok(safety.includes('Motion.fadeOpts(180, this.animationSpeed)'));
+    assert.equal(safety.includes('.backgroundEffect('), false);
+    for (const file of ['shell/ShellTopBar', 'search/SearchPage', 'up/UpSpacePage', 'mine/HistoryPage',
+      'mine/FavoritesPage', 'mine/FavDetailPage', 'mine/WatchLaterPage', 'mine/PersonalHubPage', 'mine/MessagesPage',
+      'player/PlayerOfflineListPanel']) {
+      assert.ok(src('feature/' + file + '.ets').includes('titleContentTopVp:'), file);
+    }
+    const player = src('feature/player/PlayerPage.ets');
+    assert.ok(player.includes("titleContentTopVp: this.playerPanelContentTopPadFor('intro')"));
+    assert.ok(player.includes('titleContentTopVp: this.playerPanelContentTopPadFor(this.effectiveDualRightTab())'));
+    assert.ok(player.includes('titleContentTopVp: this.isPlayerPanelHeaderHidden() ? 0 :'));
+  });
+
+  it('keeps viewport, cover and title sources free of literal emoji and local paths', () => {
+    for (const file of ['common/Chrome', 'common/SafeAreaReservePolicy', 'common/ScrollPerfRules',
+      'common/LaunchIconSplashOverlay', 'feature/home/HomeFeedCanvas', 'feature/home/MorphVideoCard',
+      'feature/home/VideoCardView', 'feature/home/HomeCoverAspectPolicy', 'feature/player/PlayerIntroTab',
+      'feature/settings/SettingsWidgets', 'feature/settings/SettingsAppearancePages',
+      'feature/settings/SettingsSwitchRules', 'feature/shell/ShellPage']) {
+      const source = src(file + '.ets');
+      assert.equal(/[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(source), false, file);
+      assert.equal(/[A-Z]:\\(?:project|Users)\\/i.test(source), false, file);
+    }
   });
 });

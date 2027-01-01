@@ -246,6 +246,7 @@ export struct SettingsDockCustomPage {
   @State private draftBottomSlots: string[] = [];
   @State private draftTopItems: string[] = [];
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -2860,6 +2861,7 @@ export struct SettingsDockCustomPage {
     SettingsHeader({
       title: '导航栏自定义',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => {
         this.stack.pop();
       }
@@ -3340,9 +3342,13 @@ export struct SettingsDockCustomPage {
             const off = this.scroller.currentOffset();
             if (off !== undefined && Number.isFinite(off.yOffset)) {
               this.scrollY = off.yOffset;
+              this.headerScrolled = FloatingBarSpec.titleScrolledAt(this.scrollY, this.headerScrolled);
             }
           } catch (_e) {
           }
+        })
+        .onScrollStop(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
         })
 
         // 浮层拖拽跟手幽灵预览

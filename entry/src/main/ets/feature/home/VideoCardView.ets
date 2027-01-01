@@ -20,7 +20,6 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
-import { resolveFeedCoverSourceSize } from '../../common/ScrollPerfRules';
 import { Toast } from '../../common/Toast';
 import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -941,12 +940,6 @@ export struct VideoCardView {
         .aspectRatio(aspect)
         .objectFit(ImageFit.Cover)
         .autoResize(true)
-        .sourceSize(resolveFeedCoverSourceSize(
-          this.largeCover ? 'large' : (this.columns === 1 ? 'list' : (this.columns >= 3 ? 'grid3' : 'grid2')),
-          this.columns,
-          this.largeCover,
-          this.compactList || this.narrowList
-        ))
         .draggable(false)
         .backgroundColor(this.pal.surface2)
         .borderRadius(radius)

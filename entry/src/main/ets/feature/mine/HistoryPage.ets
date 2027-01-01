@@ -5,8 +5,6 @@ import {
   FloatingBarSpec,
   FloatingTitlePill,
   GlassSymbolButton,
-  TOP_BAR_MASK_DEFAULT,
-  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
@@ -101,7 +99,6 @@ export struct HistoryPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('audioActive') audioActive: boolean = false;
@@ -1910,16 +1907,15 @@ export struct HistoryPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: this.historyTitleH(),
-          topInset: this.topInset,
-          doubleRow: this.historyTitleH() > this.topInset + FloatingBarSpec.SINGLE_H + 16,
-          immersive: false
-        })
-          .zIndex(0)
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: this.historyTitleH(),
+        titleContentTopVp: this.historyContentTopPad(),
+        topInset: this.topInset,
+        doubleRow: this.historyTitleH() > this.topInset + FloatingBarSpec.SINGLE_H + 16,
+        immersive: false
+      })
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
 
       Column({ space: 8 }) {
         // 第一行：悬浮返回圆钮 + 标题胶囊 + 右侧悬浮清空玻璃胶囊

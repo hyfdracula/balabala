@@ -445,14 +445,14 @@ export struct SettingsPage {
     }
     let y: number = 0;
     try {
-      const off = this.scroller.currentOffset();
+      const off = (this.searchOpen ? this.searchScroller : this.scroller).currentOffset();
       if (off !== undefined && off !== null && Number.isFinite(off.yOffset)) {
         y = off.yOffset;
       }
     } catch (_e) {
       return;
     }
-    const nextHeaderScrolled: boolean = y > 12;
+    const nextHeaderScrolled: boolean = FloatingBarSpec.titleScrolledAt(y, this.headerScrolled);
     if (nextHeaderScrolled !== this.headerScrolled) {
       this.headerScrolled = nextHeaderScrolled;
     }
@@ -1738,6 +1738,8 @@ export struct SettingsPage {
           .align(Alignment.Top)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .onDidScroll(() => { this.syncInlineSearchScrollState(); })
+          .onScrollStop(() => { this.syncInlineSearchScrollState(); })
         } else {
           List({ space: settingsGroupGap(this.playerInfoBoxStyle, 9), scroller: this.scroller }) {
             LazyForEach(this.sectionSource, (secId: SettingsMainSectionId) => {

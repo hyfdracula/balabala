@@ -62,6 +62,7 @@ export struct SettingsSearchPage {
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -203,6 +204,7 @@ export struct SettingsSearchPage {
     SettingsHeader({
       title: '搜索与发现',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => { this.stack.pop(); }
     })
   }
@@ -470,6 +472,12 @@ export struct SettingsSearchPage {
       .align(Alignment.Top)
       .backgroundColor(this.pal.bg)
       .scrollBar(BarState.Off)
+      .onDidScroll(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
+      .onScrollStop(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
       .edgeEffect(EdgeEffect.Spring)
     }
     .title(

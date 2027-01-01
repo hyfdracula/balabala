@@ -8,7 +8,7 @@ import {
   resolveCoverViewCountPlan,
   SHOW_COVER_VIEW_COUNT_DEFAULT
 } from '../../common/CoverViewCountPolicy';
-import { FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
+import { FloatingBarSpec } from '../../common/Chrome';
 import {
   FloatingRefreshController,
   FloatingRefreshTopSpacer,
@@ -19,12 +19,6 @@ import {
   PULL_REFRESH_TRIGGER_OFFSET_VP,
   shouldSuppressDuplicateOnRefreshing
 } from '../../common/PullRefreshIndicatorPolicy';
-import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
-import {
-  TABLET_NAV_MODE_BOTTOM,
-  isShellSideRailActive,
-  resolveSideRailContentBottomReserveVp
-} from '../../common/TabletNavPolicy';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -127,7 +121,6 @@ import {
 export struct MineTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
-  @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink('navStackDepth') @Watch('onMineVisibilityDepChange') navStackDepth: number = 0;
@@ -138,8 +131,6 @@ export struct MineTabPage {
   @StorageLink('hideMessageEntry') hideMessageEntry: boolean = false;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
-  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
-  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onRefreshSignal') authRefreshTick: number = 0;
@@ -2751,19 +2742,10 @@ export struct MineTabPage {
                 this.notesModuleSection()
               }
             }, (modId: string) => 'mine_mod_' + modId)
-
-            // 留足悬浮底栏与迷你音频条呼吸空间，滚至末尾干净无遮挡
-            ShellBottomSpacer({
-              baseReserveVp: isShellSideRailActive(this.tabletNavMode, this.appliedWinWidthVp)
-                ? resolveSideRailContentBottomReserveVp(this.bottomInset, 22)
-                : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 22, this.dockBottomOffsetVp),
-              baseExtraVp: 22,
-              winWidthVp: this.appliedWinWidthVp
-            })
           }
           .width('100%')
           .constraintSize(this.appliedWinWidthVp >= 1080 ? { maxWidth: 960 } : {})
-          .padding({ left: this.mineBox().outerPadH, right: this.mineBox().outerPadH })
+          .padding({ left: this.mineBox().outerPadH, right: this.mineBox().outerPadH, bottom: 22 })
         }
         .width('100%')
         .height('100%')

@@ -5,8 +5,6 @@ import {
   FloatingTextPill,
   FloatingTitlePill,
   GlassSymbolButton,
-  TOP_BAR_MASK_DEFAULT,
-  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import {
@@ -27,14 +25,21 @@ import {
 } from '../../common/DynamicUnreadPolicy';
 import { HeroTransition } from '../../common/HeroTransition';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
+import {
+  isBottomAudioMiniBarOccupying,
+  isShellDockAutoCollapsed,
+  resolveShellViewportBottomInsetVp
+} from '../../common/SafeAreaReservePolicy';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { buildTabReselectTick } from '../../common/TabReselectRefreshPolicy';
 import {
+  shouldForceRevealTopBarForLayout,
   SUB_PAGE_TOP_BAR_SUPPRESS_MS,
   SubPageTopBarScrollAction,
   SubPageTopBarScrollTracker
 } from '../../common/SubPageTopBarPolicy';
+import { isShellSideRailActive, TABLET_NAV_MODE_BOTTOM } from '../../common/TabletNavPolicy';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
@@ -166,11 +171,42 @@ export class TopBarScrollTracker {
     this.inner.suppress(durationMs);
   }
 
+  /** 收起底栏会扩展视口。若扩展后马上命中短页强制显露条件，保持原布局，避免来回跳动。 */
+  private wouldRevealAfterCollapse(viewportH: number, contentH: number): boolean {
+    const winH: number = AppStorage.get<number>(StorageKeys.WIN_HEIGHT_VP) ?? 0;
+    if (winH <= viewportH || !shouldForceRevealTopBarForLayout(winH, contentH) ||
+      AppStorage.get<boolean>(StorageKeys.DOCK_HIDDEN) === true) {
+      return false;
+    }
+    const canCollapse: boolean = isShellDockAutoCollapsed(
+      AppStorage.get<boolean>(StorageKeys.DOCK_AUTO_HIDE) === true,
+      AppStorage.get<boolean>(StorageKeys.DOCK_ALWAYS_SHOW) === true,
+      true,
+      AppStorage.get<number>(StorageKeys.SHELL_TAB) ?? 0
+    );
+    if (!canCollapse || isShellSideRailActive(
+      AppStorage.get<string>(StorageKeys.TABLET_NAV_MODE) ?? TABLET_NAV_MODE_BOTTOM,
+      AppStorage.get<number>(StorageKeys.WIN_WIDTH_VP) ?? 390
+    )) {
+      return false;
+    }
+    const audio: boolean = isBottomAudioMiniBarOccupying(
+      AppStorage.get<boolean>(StorageKeys.AUDIO_ACTIVE) === true,
+      AppStorage.get<boolean>(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) === true,
+      AppStorage.get<boolean>(StorageKeys.AUDIO_MINI_RIGHT_MODE) === true
+    );
+    const remaining: number = resolveShellViewportBottomInsetVp(
+      AppStorage.get<number>(StorageKeys.BOTTOM_INSET) ?? 20, 0, 0, true, false, audio, 0,
+      AppStorage.get<string>(StorageKeys.BOTTOM_BAR_MASK_STYLE) ?? 'none'
+    );
+    return winH - remaining > viewportH && shouldForceRevealTopBarForLayout(winH - remaining, contentH);
+  }
+
   /** 返回值：1 = 隐藏悬浮栏，-1 = 恢复悬浮栏，0 = 保持不变 */
   onScroll(y: number, viewportH: number, contentH: number, scrollState: ScrollState): number {
     const act: SubPageTopBarScrollAction = this.inner.onScroll(y, viewportH, contentH, scrollState !== ScrollState.Idle);
     if (act === 'hide') {
-      return 1;
+      return this.wouldRevealAfterCollapse(viewportH, contentH) ? 0 : 1;
     }
     if (act === 'show') {
       return -1;
@@ -180,8 +216,8 @@ export class TopBarScrollTracker {
 }
 
 /**
- * 主外壳三页签完全悬浮顶栏（挂载于根 Navigation.title(..., BarStyle.STACK) 作用域内）：
- * - 彻底零顶部遮罩/模糊条/底边线，首页/动态/我的列表内容直接滚动穿透悬浮胶囊与状态栏下方；
+ * 主外壳四页签悬浮顶栏（挂载于根 Navigation.title(..., BarStyle.STACK) 作用域内）：
+ * - 默认在滚过标题起点后淡入主题色底衬，其他遮罩样式沿用各自的材质策略；
  * - 所有悬浮胶囊与圆形操作钮均处于 Navigation 标题栏原生作用域，100% 生效 API 26 硬件 ImmersiveMaterial 液态玻璃折射。
  */
 @Component
@@ -196,7 +232,6 @@ export struct ShellTopBar {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('shellTopBarScrolled') shellTopBarScrolled: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -1441,20 +1476,19 @@ export struct ShellTopBar {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, this.hasActiveSubRow()),
-          topInset: this.topInset,
-          doubleRow: this.hasActiveSubRow(),
-          immersive: false,
-          stickyScrolled: this.shellTopBarScrolled
-        })
-          .zIndex(0)
-          .animation(null)
-          .opacity(this.isTopBarCollapsed() ? 0 : 1)
-          .animation(this.topBarHideAnim())
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, this.hasActiveSubRow()),
+        titleContentTopVp: FloatingBarSpec.contentTopPad(this.topInset, this.hasActiveSubRow()),
+        topInset: this.topInset,
+        doubleRow: this.hasActiveSubRow(),
+        immersive: false,
+        stickyScrolled: this.shellTopBarScrolled
+      })
+        .zIndex(0)
+        .animation(null)
+        .opacity(this.isTopBarCollapsed() ? 0 : 1)
+        .animation(this.topBarHideAnim())
+        .hitTestBehavior(HitTestMode.None)
 
       // 各主标签顶栏首次访问后保活显隐，彻底消除切页销毁/重建原生 ImmersiveMaterial 玻璃胶囊引发的卡顿
       Stack({ alignContent: Alignment.TopStart }) {

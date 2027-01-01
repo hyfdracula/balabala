@@ -93,6 +93,7 @@ export struct SettingsDesktopWidgetPage {
   @State private entered: boolean = true;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private lastRev: number = -1;
   private pageDisposed: boolean = false;
@@ -822,6 +823,7 @@ export struct SettingsDesktopWidgetPage {
     SettingsHeader({
       title: '桌面小卡片',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => {
         this.stack.pop();
       }
@@ -1164,6 +1166,12 @@ export struct SettingsDesktopWidgetPage {
       .height('100%')
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
+      .onDidScroll(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
+      .onScrollStop(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
       .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(this.pal.bg)
     }

@@ -81,6 +81,7 @@ export struct SettingsSponsorPage {
   @State private highlightAnchor: string = '';
   @State private entered: boolean = true;
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -286,6 +287,7 @@ export struct SettingsSponsorPage {
     SettingsHeader({
       title: '空降助手',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => { this.stack.pop(); }
     })
   }
@@ -755,6 +757,12 @@ export struct SettingsSponsorPage {
       .height('100%')
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
+      .onDidScroll(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
+      .onScrollStop(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
       .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
       .bindSheet($$this.sheetOpen, this.actionSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {

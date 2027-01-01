@@ -10,8 +10,6 @@ import {
   FloatingTitlePill,
   GlassSymbolButton,
   SubPageHeader,
-  TOP_BAR_MASK_DEFAULT,
-  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { Format } from '../../common/Format';
@@ -203,7 +201,6 @@ export struct PersonalHubPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('mineAssetsTick') @Watch('onOfflineSyncTick') mineAssetsTick: number = 0;
@@ -1454,16 +1451,15 @@ export struct PersonalHubPage {
   @Builder
   offlineTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: this.offlineTitleH(),
-          topInset: this.topInset,
-          doubleRow: this.offlineTitleH() > this.topInset + FloatingBarSpec.SINGLE_H + 16,
-          immersive: false
-        })
-          .zIndex(0)
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: this.offlineTitleH(),
+        titleContentTopVp: this.offlineContentTopPad(),
+        topInset: this.topInset,
+        doubleRow: this.offlineTitleH() > this.topInset + FloatingBarSpec.SINGLE_H + 16,
+        immersive: false
+      })
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
 
       Column({ space: 8 }) {
         // 第一行：悬浮返回圆钮 + 离线缓存标题胶囊 + 右侧悬浮操作玻璃胶囊（新建文件夹 / 管理 / 连播）

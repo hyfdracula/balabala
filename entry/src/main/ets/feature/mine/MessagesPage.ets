@@ -11,8 +11,6 @@ import {
   FloatingTextPill,
   FloatingTitlePill,
   GlassSymbolButton,
-  TOP_BAR_MASK_DEFAULT,
-  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import {
@@ -436,7 +434,6 @@ export struct MessagesPage {
   private msgPageRootBg(): string {
     return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
   }
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
@@ -3809,16 +3806,15 @@ export struct MessagesPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: this.msgTitleH(),
-          topInset: this.topInset,
-          doubleRow: true,
-          immersive: false
-        })
-          .zIndex(0)
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: this.msgTitleH(),
+        titleContentTopVp: this.msgContentTopPad(),
+        topInset: this.topInset,
+        doubleRow: true,
+        immersive: false
+      })
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
 
       Column({ space: 8 }) {
         // 第一行：悬浮返回圆钮 + 消息中心液态玻璃标题胶囊 + 右侧「全部已读」胶囊

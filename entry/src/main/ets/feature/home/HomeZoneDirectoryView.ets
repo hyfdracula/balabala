@@ -1,5 +1,5 @@
 import { columnsTemplateOf, resolvePagePad } from '../../common/Adaptive';
-import { FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
+import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -852,12 +852,9 @@ export struct HomeZoneDirectoryView {
           .borderRadius(Tokens.rLg)
           .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
           .border(Mat.cardBorder(this.hdsOn, this.pal))
-
-          // 留足底部悬浮导航、手势安全区与迷你音频播控避让高度，确保末行分区完整露在底栏上方
-          ShellBottomSpacer({ baseExtraVp: 20, winWidthVp: this.winWidthVp })
         }
         .width('100%')
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 20 })
         .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
           const ch: number = Number(newS.height ?? 0);
           if (Number.isFinite(ch) && ch > 0) {

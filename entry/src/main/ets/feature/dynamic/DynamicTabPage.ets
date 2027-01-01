@@ -19,7 +19,7 @@ import {
   resolveRepostPreviewText
 } from '../../common/DynamicLotteryJumpHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
-import { EmptyStateView, FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import {
   FloatingRefreshController,
   FloatingRefreshTopSpacer,
@@ -30,12 +30,6 @@ import {
   PULL_REFRESH_TRIGGER_OFFSET_VP,
   shouldSuppressDuplicateOnRefreshing
 } from '../../common/PullRefreshIndicatorPolicy';
-import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
-import {
-  TABLET_NAV_MODE_BOTTOM,
-  isShellSideRailActive,
-  resolveSideRailContentBottomReserveVp
-} from '../../common/TabletNavPolicy';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import {
   COMMENT_SEND_IMMERSIVE_DEFAULT,
@@ -229,7 +223,6 @@ interface DynSlotCardCallbacks {
 export struct DynamicTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
-  @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink('playerRouteActive') @Watch('onDynVisibilityDepChange') playerRouteActive: boolean = false;
@@ -253,8 +246,6 @@ export struct DynamicTabPage {
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('topBarHidden') topBarHidden: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
-  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
-  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
@@ -1554,14 +1545,8 @@ export struct DynamicTabPage {
   private followStackMinHeightVp(): number {
     const vh: number = this.scrollViewportH > 160 ? this.scrollViewportH : 760;
     const stackTop: number = this.feedStackTopY > 0 ? this.feedStackTopY : this.estimateHeaderOffsetVp();
-    const bottomReserve: number = isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
-      ? resolveSideRailContentBottomReserveVp(this.bottomInset, 28)
-      : resolveDockContentReserveVp(
-        this.bottomInset,
-        Tokens.dockReserve,
-        28,
-        this.dockBottomOffsetVp
-      );
+    // scrollViewportH 已扣除主壳底栏，仅保留列表自身的末尾间距。
+    const bottomReserve: number = 18;
     const baseMinH: number = Math.max(320, vh - stackTop - bottomReserve);
     if (this.followNeighborTopY > 0) {
       const contentTop: number = FloatingBarSpec.contentTopPad(this.topInset, false);
@@ -5517,16 +5502,9 @@ export struct DynamicTabPage {
                   this.feedStackTopY = y;
                 }
               })
-
-              ShellBottomSpacer({
-                baseReserveVp: isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
-                  ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
-                  : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp),
-                baseExtraVp: 18,
-                winWidthVp: this.winWidthVp
-              })
             }
             .width('100%')
+            .padding({ bottom: 18 })
             .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
               const h: number = Number(n.height);
               if (Number.isFinite(h) && h > 0) {

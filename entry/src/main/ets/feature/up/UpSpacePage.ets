@@ -9,8 +9,6 @@ import {
   FloatingBarSpec,
   FloatingTitlePill,
   GlassSymbolButton,
-  TOP_BAR_MASK_DEFAULT,
-  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { Format } from '../../common/Format';
@@ -192,7 +190,6 @@ export struct UpSpacePage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
-  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('upSpaceImmersive') @Watch('onSpaceImmersiveToggle') upSpaceImmersive: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -2937,18 +2934,17 @@ export struct UpSpacePage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.isSpaceImmersiveActive() || this.topBarMaskStyle !== 'none') {
-        TopGradientBlurBackdrop({
-          maskHeightVp: this.upSpaceTitleH(),
-          topInset: this.topInset,
-          doubleRow: this.isSpaceImmersiveActive() && this.mainTabsDocked,
-          immersive: false,
-          forceFeathered: this.isSpaceImmersiveActive(),
-          stickyScrolled: this.topBarScrolled || this.mainTabsDocked
-        })
-          .zIndex(0)
-          .hitTestBehavior(HitTestMode.None)
-      }
+      TopGradientBlurBackdrop({
+        maskHeightVp: this.upSpaceTitleH(),
+        titleContentTopVp: FloatingBarSpec.contentTopPad(this.topInset, false),
+        topInset: this.topInset,
+        doubleRow: this.isSpaceImmersiveActive() && this.mainTabsDocked,
+        immersive: false,
+        forceFeathered: this.isSpaceImmersiveActive(),
+        stickyScrolled: this.topBarScrolled || this.mainTabsDocked
+      })
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
 
       Column({ space: 8 }) {
         if (this.searchActive) {

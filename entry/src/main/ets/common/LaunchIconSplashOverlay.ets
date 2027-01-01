@@ -37,7 +37,6 @@ import {
   resolveLaunchSplashBgHex
 } from './LaunchSplashPolicy';
 import { ANIM_SPEED_BALANCED, MOTION_VIVID } from './Motion';
-import { resolveFeedCoverSourceSize } from './ScrollPerfRules';
 import { StorageKeys } from './StorageKeys';
 
 const CHOREO_FAN_CURVE: ICurve = curves.cubicBezierCurve(0.22, 1.24, 0.36, 1.0);
@@ -147,7 +146,6 @@ struct LaunchChoreoFloatingCover {
   };
   iconStartCx: number = 195;
   iconStartCy: number = 422;
-  layoutMode: string = 'grid2';
   fanStaggerMs: number = 25;
   snapStaggerMs: number = 16;
   isDarkSurface: boolean = false;
@@ -242,12 +240,6 @@ struct LaunchChoreoFloatingCover {
         .height('100%')
         .objectFit(ImageFit.Cover)
         .autoResize(true)
-        .sourceSize(resolveFeedCoverSourceSize(
-          this.layoutMode,
-          this.entry.slot.cols,
-          this.layoutMode === 'large' || this.entry.slot.slotKind === 'hero',
-          false
-        ))
         .draggable(false)
         .syncLoad(true)
 
@@ -760,7 +752,6 @@ export struct LaunchIconSplashOverlay {
               pose: this.poseOf(idx),
               iconStartCx: this.choreoPlan !== null ? this.choreoPlan.iconStartCx : (this.winWidthVp * 0.5),
               iconStartCy: this.choreoPlan !== null ? this.choreoPlan.iconStartCy : (this.winHeightVp * 0.5),
-              layoutMode: this.homeLayout,
               fanStaggerMs: this.choreoTiming !== null ? this.choreoTiming.fanStaggerMs : 25,
               snapStaggerMs: this.choreoTiming !== null ? this.choreoTiming.snapStaggerMs : 16,
               isDarkSurface: this.themeDark,

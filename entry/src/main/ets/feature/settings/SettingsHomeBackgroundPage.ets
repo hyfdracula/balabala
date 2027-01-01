@@ -119,6 +119,7 @@ export struct SettingsHomeBackgroundPage {
   @State private entered: boolean = true;
   @State private previewFailedSig: string = '';
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private lastRev: number = -1;
@@ -581,6 +582,7 @@ export struct SettingsHomeBackgroundPage {
     SettingsHeader({
       title: '首页背景',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => {
         this.stack.pop();
       }
@@ -1370,6 +1372,12 @@ export struct SettingsHomeBackgroundPage {
         .height('100%')
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
+        .onDidScroll(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
+        .onScrollStop(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
         .edgeEffect(EdgeEffect.Spring)
       }
       .width('100%')

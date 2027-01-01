@@ -243,7 +243,7 @@ export const TOP_BAR_MASK_STYLES: TopBarMaskStyleMeta[] = [
     powerTag: '零功耗',
     powerTone: 'low',
     isPowerHeavy: false,
-    desc: '全透明零渐变零模糊，列表内容全屏穿透至状态栏背后（默认）'
+    desc: '不添加模糊，列表滑入悬浮标题区域时用页面底色保护文字（默认）'
   },
   {
     id: 'gradient',

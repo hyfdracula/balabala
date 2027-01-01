@@ -7,7 +7,7 @@ import { AppCtx } from './AppCtx';
 import { Mat } from './Mat';
 import { SafeArea } from './SafeArea';
 import { StorageKeys } from './StorageKeys';
-import { isThemePaletteSynced, publishThemeAppearancePatch } from './ThemeAppearance';
+import { isThemePaletteSynced, normalizeAppearanceThemeMode, publishThemeAppearancePatch } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
 
 export const THEME_AUTO: string = 'auto';
@@ -148,10 +148,12 @@ export function isApplyingColorMode(): boolean {
 }
 
 export function normalizeThemeMode(raw: string): string {
-  if (raw === THEME_DARK || raw === THEME_LIGHT || raw === THEME_AUTO) {
-    return raw;
-  }
-  return THEME_AUTO;
+  return normalizeAppearanceThemeMode(raw);
+}
+
+/** 主题选项、纯黑开关与配置导入均交给 Index 执行同一套窗口与调色板过渡。 */
+export function requestThemeSwitch(mode: string): void {
+  AppStorage.setOrCreate('themeReq', mode + '|' + Date.now());
 }
 
 export function resolveDark(mode: string, systemDark: boolean): boolean {

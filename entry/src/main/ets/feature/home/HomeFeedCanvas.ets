@@ -14,7 +14,7 @@ import {
   SHOW_COVER_PUB_TIME_DEFAULT,
   VideoPubdateCache
 } from '../../common/CoverPubTimePolicy';
-import { EmptyStateView, FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import {
   FloatingRefreshController,
   FloatingRefreshTopSpacer,
@@ -24,12 +24,6 @@ import {
 import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
 import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { DiagLog } from '../../common/DiagLog';
-import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
-import {
-  TABLET_NAV_MODE_BOTTOM,
-  isShellSideRailActive,
-  resolveSideRailContentBottomReserveVp
-} from '../../common/TabletNavPolicy';
 import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { HomeFeedOverscanSpec, resolveHomeFeedOverscanVp } from '../../common/FreeWindowPolicy';
@@ -306,7 +300,6 @@ export struct HomeFeedCanvas {
   @Provide('homeDividerAfterIdx') dividerAfterIdx: number = 0;
 
   @StorageLink('topInset') topInset: number = 40;
-  @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -340,8 +333,6 @@ export struct HomeFeedCanvas {
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
   @StorageLink(StorageKeys.SHOW_COVER_PUB_TIME) showCoverPubTime: boolean = SHOW_COVER_PUB_TIME_DEFAULT;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
-  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
-  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink(StorageKeys.HOME_REFRESH_ROWS) homeRefreshRows: number = HOME_REFRESH_ROWS_DEFAULT;
   @StorageLink(StorageKeys.FREE_WINDOW_MODE) @Watch('onFreeWindowModeChange') freeWindowMode: boolean = false;
@@ -3893,16 +3884,9 @@ export struct HomeFeedCanvas {
             .justifyContent(FlexAlign.Center)
             .padding({ top: 4, bottom: 8 })
           }
-
-          ShellBottomSpacer({
-            baseReserveVp: isShellSideRailActive(this.tabletNavMode, this.feedWinWidthVp)
-              ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
-              : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp),
-            baseExtraVp: 18,
-            winWidthVp: this.feedWinWidthVp
-          })
         }
         .width('100%')
+        .padding({ bottom: 18 })
         .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
           const h: number = Number(n.height ?? 0);
           if (Number.isFinite(h) && h > 0) {

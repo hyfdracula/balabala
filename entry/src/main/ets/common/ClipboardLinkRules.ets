@@ -8,8 +8,10 @@ import {
   DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
   resolveDockBaseOrbSizeVp,
+  resolveDockBottomMarginVp,
   resolveDockCompactViewport
 } from './DockConfig';
+import { AUDIO_MINI_BAR_GAP_VP, AUDIO_MINI_BAR_HEIGHT_VP, isShellDockAutoCollapsed } from './SafeAreaReservePolicy';
 
 export const CLIPBOARD_LINK_PROMPT_DEFAULT: boolean = true;
 export const CLIPBOARD_BANNER_AUTO_HIDE_MS: number = 10000;
@@ -77,6 +79,8 @@ export interface ClipboardBannerOffsetInput {
   dockWidth: string;
   dockAutoHide: boolean;
   dockHidden: boolean;
+  dockAlwaysShow?: boolean;
+  shellTab?: number;
   sideRailActive: boolean;
   audioBottomBarActive: boolean;
   effectiveUiScale?: number;
@@ -512,8 +516,10 @@ export function resolveClipboardBannerBottomVp(input: ClipboardBannerOffsetInput
     input.effectiveUiScale ?? 1.0,
     input.dockFollowSystemScale ?? DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT
   );
-  const extraAudioBar: number = input.audioBottomBarActive ? 66 : 0;
-  if (input.sideRailActive || (input.dockAutoHide && input.dockHidden)) {
+  const extraAudioBar: number = input.audioBottomBarActive ? AUDIO_MINI_BAR_HEIGHT_VP + AUDIO_MINI_BAR_GAP_VP : 0;
+  if (input.sideRailActive || isShellDockAutoCollapsed(
+    input.dockAutoHide, input.dockAlwaysShow === true, input.dockHidden, input.shellTab ?? 0
+  )) {
     return Math.max(14, safeBottom + 14) + extraAudioBar;
   }
   const orbSize: number = resolveDockBaseOrbSizeVp(
@@ -521,9 +527,7 @@ export function resolveClipboardBannerBottomVp(input: ClipboardBannerOffsetInput
     compact,
     input.dockFollowSystemHeight ?? DOCK_FOLLOW_SYSTEM_HEIGHT_DEFAULT
   );
-  const userOffset: number = Number.isFinite(input.dockBottomOffsetVp)
-    ? Math.max(-16, Math.min(24, input.dockBottomOffsetVp))
-    : 0;
-  const dockBase: number = Math.max(compact ? 4 : 8, safeBottom + (compact ? 4 : 8) + userOffset);
-  return dockBase + orbSize + 12 + extraAudioBar;
+  const dockBase: number = resolveDockBottomMarginVp(safeBottom, compact, input.dockBottomOffsetVp);
+  // 保留原有标准屏 10vp、紧凑屏 12vp 的视觉间距，底栏下移与最小边距交给主壳几何策略。
+  return dockBase + orbSize + (compact ? 12 : 10) + extraAudioBar;
 }

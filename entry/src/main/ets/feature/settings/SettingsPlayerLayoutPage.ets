@@ -198,6 +198,8 @@ export struct SettingsPlayerLayoutPage {
   @State private canvasW: number = 340;
   @State private canvasH: number = 192;
   @State private entered: boolean = true;
+  @State private headerScrolled: boolean = false;
+  private scroller: Scroller = new Scroller();
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -991,7 +993,7 @@ export struct SettingsPlayerLayoutPage {
 
   build() {
     NavDestination() {
-      Scroll() {
+      Scroll(this.scroller) {
         Column() {
           Column({ space: 12 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
@@ -2233,6 +2235,12 @@ export struct SettingsPlayerLayoutPage {
       .width('100%')
       .height('100%')
       .scrollBar(BarState.Off)
+      .onDidScroll(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
+      .onScrollStop(() => {
+        this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+      })
       .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Top)
     }
@@ -2254,6 +2262,7 @@ export struct SettingsPlayerLayoutPage {
     SettingsHeader({
       title: '播放界面按键大小与位置',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => {
         this.stack.pop();
       }

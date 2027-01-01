@@ -38,7 +38,7 @@ export const BOTTOM_BAR_MASK_STYLES: BottomBarMaskStyleMeta[] = [
     shortLabel: '无遮罩',
     powerTag: '零功耗',
     powerTone: 'low',
-    desc: '全透明零遮挡，卡片与列表内容全屏穿透至底部导航栏与手势条背后（默认）'
+    desc: '不额外绘制底色，底栏隐藏时列表可延伸至屏幕底部（默认）'
   },
   {
     id: 'gradient',
@@ -158,6 +158,51 @@ export function resolveShellTabBottomReserveVp(
   return Math.max(dockReserve, stackedMiniBarTop + 16);
 }
 
+/** 我的页常驻。切换页签或设置时，旧 hidden 标志不能把仍可见的底栏当作已收起。 */
+export function isShellDockAutoCollapsed(
+  autoHide: boolean,
+  alwaysShow: boolean,
+  hidden: boolean,
+  tabIndex: number = 0
+): boolean {
+  return autoHide && !alwaysShow && hidden && (tabIndex === 0 || tabIndex === 1 || tabIndex === 3);
+}
+
+/** 主壳内容视口与底部遮罩共用实际顶沿。音频沿用 56vp + 10vp 安全预算，覆盖各档紧凑播控。 */
+function shellObstructionTopVp(
+  safeInset: number,
+  dockMargin: number,
+  orbSize: number,
+  collapsed: boolean,
+  audio: boolean
+): number {
+  if (collapsed) {
+    return audio ? safeInset + AUDIO_MINI_BAR_GAP_VP + AUDIO_MINI_BAR_HEIGHT_VP : 0;
+  }
+  const margin: number = Number.isFinite(dockMargin) ? Math.max(4, dockMargin) : safeInset + 10;
+  const orb: number = Number.isFinite(orbSize) && orbSize > 0 ? orbSize : 58;
+  return margin + orb + (audio ? AUDIO_MINI_BAR_GAP_VP + AUDIO_MINI_BAR_HEIGHT_VP : 0);
+}
+
+/** 视口只避让当前可见控件。侧栏沿用手势安全区，实色遮罩额外避让其不透明上沿。 */
+export function resolveShellViewportBottomInsetVp(
+  bottomInset: number,
+  dockBottomMarginVp: number,
+  orbSizeVp: number,
+  dockCollapsed: boolean,
+  sideRailActive: boolean,
+  audioBottomBarActive: boolean,
+  sideReserveVp: number,
+  maskStyle: string = 'none'
+): number {
+  if (sideRailActive) {
+    return Number.isFinite(sideReserveVp) ? Math.max(0, sideReserveVp) : 0;
+  }
+  const inset: number = Number.isFinite(bottomInset) ? Math.max(0, bottomInset) : 20;
+  const top: number = shellObstructionTopVp(inset, dockBottomMarginVp, orbSizeVp, dockCollapsed, audioBottomBarActive);
+  return top > 0 && maskStyle === 'solid_safe' ? Math.ceil(top) + 8 : top;
+}
+
 /**
  * 计算主壳底部栏安全区遮罩总高（vp）：
  * - none -> 0（不挂载）；
@@ -187,19 +232,10 @@ export function resolveShellBottomMaskHeightVp(
     }
     return safeInset > 0 ? (safeInset + (style === 'gradient' ? 10 : 0)) : 0;
   }
-  if (dockCollapsed) {
-    if (audioBottomBarActive) {
-      return subAudioTopVp + padVp;
-    }
-    return 0;
-  }
-  const safeDockMargin: number = Number.isFinite(dockBottomMarginVp) ? Math.max(4, Math.round(dockBottomMarginVp)) : (safeInset + 10);
-  const safeOrb: number = Number.isFinite(orbSizeVp) && orbSizeVp > 0 ? Math.round(orbSizeVp) : 58;
-  const dockTopVp: number = safeDockMargin + safeOrb;
-  if (audioBottomBarActive) {
-    return dockTopVp + AUDIO_MINI_BAR_GAP_VP + AUDIO_MINI_BAR_HEIGHT_VP + padVp;
-  }
-  return dockTopVp + padVp;
+  const top: number = shellObstructionTopVp(
+    safeInset, Math.round(dockBottomMarginVp), Math.round(orbSizeVp), dockCollapsed, audioBottomBarActive
+  );
+  return top > 0 ? top + padVp : 0;
 }
 
 /** 计算二级页底部横条迷你音频播控背底遮罩总高（vp） */

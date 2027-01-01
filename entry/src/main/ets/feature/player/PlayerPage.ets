@@ -27827,8 +27827,9 @@ export struct PlayerPage {
       Stack({ alignContent: Alignment.Top }) {
         this.playerIntroTabContent(true)
 
-        if (fillHeight && this.hasTopBarMask()) {
+        if (fillHeight) {
           TopGradientBlurBackdrop({
+            titleContentTopVp: this.playerPanelContentTopPadFor('intro'),
             maskHeightVp: this.playerDualLeftTopMaskSpec().maskHeightVp,
             topInset: this.playerDualLeftTopMaskSpec().topInset,
             doubleRow: this.playerDualLeftTopMaskSpec().doubleRow,
@@ -27838,9 +27839,7 @@ export struct PlayerPage {
           })
             .zIndex(2)
             .hitTestBehavior(HitTestMode.None)
-        }
 
-        if (fillHeight) {
           Tabs({ barPosition: BarPosition.End, barModifier: this.panelHeaderBarModifier }) {
             TabContent() {
               Column()
@@ -27959,8 +27958,9 @@ export struct PlayerPage {
           .height('100%')
         }
 
-        if (fillHeight && this.hasTopBarMask()) {
+        if (fillHeight) {
           TopGradientBlurBackdrop({
+            titleContentTopVp: this.playerPanelContentTopPadFor(this.effectiveDualRightTab()),
             maskHeightVp: this.playerPanelTopMaskSpec().maskHeightVp,
             topInset: this.playerPanelTopMaskSpec().topInset,
             doubleRow: this.playerPanelTopMaskSpec().doubleRow,
@@ -27970,9 +27970,7 @@ export struct PlayerPage {
           })
             .zIndex(2)
             .hitTestBehavior(HitTestMode.None)
-        }
 
-        if (fillHeight) {
           Tabs({ barPosition: BarPosition.End, barModifier: this.panelHeaderBarModifier }) {
             TabContent() {
               Column()
@@ -30699,8 +30697,9 @@ export struct PlayerPage {
                     this.playerDualBottomContent(true)
                   } else {
                     this.playerPanelSwiper(true)
-                    if (this.hasTopBarMask()) {
+                    if (this.hasTopBarMask() || !this.isPlayerPanelHeaderHidden()) {
                       TopGradientBlurBackdrop({
+                        titleContentTopVp: this.isPlayerPanelHeaderHidden() ? 0 : this.playerPanelContentTopPadFor(this.activeTab),
                         maskHeightVp: this.playerPanelTopMaskSpec().maskHeightVp,
                         topInset: this.playerPanelTopMaskSpec().topInset,
                         doubleRow: this.playerPanelTopMaskSpec().doubleRow,

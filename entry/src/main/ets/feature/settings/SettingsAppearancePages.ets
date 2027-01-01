@@ -92,7 +92,7 @@ import {
   MOTION_VIVID
 } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
-import { THEME_AUTO, THEME_DARK, THEME_LIGHT, applyAccentColor, applyPureBlackDark } from '../../common/Theme';
+import { THEME_AUTO, THEME_DARK, THEME_LIGHT, applyAccentColor, applyPureBlackDark, requestThemeSwitch } from '../../common/Theme';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -136,6 +136,11 @@ import {
 } from './SettingsAdvancedVisualPage';
 import { SettingsAppIconPage } from './SettingsAppIconPage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
+import {
+  PureBlackDarkToggleDecision,
+  evaluatePureBlackDarkToggle,
+  pureBlackDarkToggleSubtitle
+} from './SettingsSwitchRules';
 import {
   DockDynamicPreviewBadge,
   OptionSheetContent,
@@ -298,6 +303,7 @@ export struct SettingsAppearancePage {
   @State private animPreviewEntered: boolean = true;
   @State private highlightAnchor: string = '';
 
+  @State private headerScrolled: boolean = false;
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
@@ -1412,7 +1418,7 @@ export struct SettingsAppearancePage {
         selectedId: this.cfg.themeMode,
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.themeMode = id; });
-          AppStorage.setOrCreate('themeReq', id + '|' + Date.now());
+          requestThemeSwitch(id);
           this.sheetOpen = false;
         }
       })
@@ -2373,6 +2379,7 @@ export struct SettingsAppearancePage {
     SettingsHeader({
       title: '外观设置',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => {
         this.stack.pop();
       }
@@ -2457,16 +2464,23 @@ export struct SettingsAppearancePage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.moon_fill'),
                   title: '纯黑深色主题（AMOLED）',
-                  subtitle: this.cfg.themeMode === THEME_LIGHT
-                    ? '当前固定为浅色主题，切至「深色」或「跟随系统」后可用'
-                    : '深色模式下采用 #000000 纯黑背景，护眼且更省电',
+                  subtitle: pureBlackDarkToggleSubtitle(this.cfg.themeMode, this.themeDark, this.cfg.pureBlackDark),
                   isOn: this.cfg.pureBlackDark,
                   disabled: this.cfg.themeMode === THEME_LIGHT,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_theme', 40),
                   onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.pureBlackDark = v; });
-                    applyPureBlackDark(v);
+                    const decision: PureBlackDarkToggleDecision =
+                      evaluatePureBlackDarkToggle(v, this.cfg.themeMode, this.themeDark);
+                    this.save((c: AppSettings) => {
+                      c.pureBlackDark = decision.pureBlackDark;
+                      c.themeMode = decision.nextThemeMode;
+                    });
+                    applyPureBlackDark(decision.pureBlackDark);
+                    if (decision.requestThemeSwitch) {
+                      requestThemeSwitch(decision.nextThemeMode);
+                      Toast.ok('已切换为深色并开启纯黑背景');
+                    }
                   }
                 })
                   .id('settings_appearance_pure_black_dark_toggle')
@@ -3213,6 +3227,12 @@ export struct SettingsAppearancePage {
         .height('100%')
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
+        .onDidScroll(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
+        .onScrollStop(() => {
+          this.headerScrolled = FloatingBarSpec.readTitleScrolled(this.scroller, this.headerScrolled);
+        })
         .edgeEffect(EdgeEffect.Spring)
 
         // 独立 0x0 锚点挂载 bindSheet，杜绝同节点冲突
