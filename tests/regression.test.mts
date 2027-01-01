@@ -4098,6 +4098,10 @@ import {
   storyShouldShowActionCountLabel
 } from '../entry/src/main/ets/feature/story/StoryActionCountRules.ets';
 import {
+  STORY_RAIL_DEFAULT, StoryRailState, moveStoryRailButton, normalizeStoryRailLayout, planStoryRail,
+  readStoryRailLayout, storyRailCaption, storyRailOnLeft, writeStoryRailLayout
+} from '../entry/src/main/ets/feature/story/StoryActionRailRules.ets';
+import {
   buildVideoShareTarget,
   buildVideoShareUrl,
   EMPTY_VIDEO_SHARE_TARGET,
@@ -12466,7 +12470,9 @@ describe('Suite 52: Story Action Rail Reply & Favorite Counts, Comment Sync & De
     assert.ok(!rail.includes('coinVideoDetailed') && !rail.includes('startCoinCharge'));
     const qa = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'tests/issue-881-qa.json'), 'utf8'));
     assert.deepEqual([...rail.matchAll(/\.id\('(story_\w+_btn)'\)/g)].map(m => m[1]), qa.rail);
-    assert.ok(src.includes(qa.guestMessage) && rail.includes('!item.isLive'));
+    assert.ok(src.includes(qa.guestMessage) && rail.includes('this.railPlan(item).ids'));
+    const plan = src.slice(src.indexOf('  private railPlan('), src.indexOf('  private railLabelSlots('));
+    assert.ok(plan.includes("!item.isLive && this.resolveItemBvid(item) !== ''") && plan.includes('this.actionRail.withoutCoin'));
     const sheet = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMediaSheets.ets'), 'utf8');
     assert.ok(src.includes(qa.observeOnly[0]) && sheet.includes(qa.observeOnly[1]));
     assert.ok(sheet.includes('.id(this.confirmButtonId)'));
@@ -25940,7 +25946,8 @@ describe('Suite 120: Portrait Story Comment & Favorite Count Display, Placeholde
 
     assert.equal(rulesSrc.includes('return 237;'), true);
     assert.equal(layoutSrc.includes('const STORY_RAIL_ACTIONS: number = 6;'), true);
-    assert.equal(layoutSrc.includes('ultraShortViewport ? STORY_RAIL_ACTIONS - 2 : STORY_RAIL_ACTIONS'), true);
+    assert.equal(storyScaledRailEstimatedHeight(237, true, 32, 9.5, 5, true, 6, 4), railUltra);
+    assert.equal(storyScaledRailEstimatedHeight(237, true, 32, 9.5, 5, true, 7, 4), railUltra + 32 + 5);
     assert.equal(storySrc.includes('this.storyRailHostPadV()'), true);
     assert.equal(storySrc.includes('this.storyRailEstimatedHeight() + this.storyRailHostPadV() * 2'), true);
 
@@ -89624,6 +89631,129 @@ describe('Stability since 1.8.19 (#911 #914 #915 #925 #928)', () => {
     assert.ok(read('home/HomeTabPage.ets').includes('!this.appInBackground'));
     for (const src of [read('player/PlayerPage.ets'), read('story/StoryBgListenController.ets')]) {
       assert.ok(src.includes('.deferCellularSwitch('));
+    }
+  });
+});
+
+describe('Story 竖屏互动栏自定义 (#926)', () => {
+  it('starts with four pinned actions, safely reveals eligible buttons and resets on the next video', () => {
+    const raw = defaultAppSettings().storyRailLayout;
+    assert.equal(raw, STORY_RAIL_DEFAULT);
+    const collapsed = new StoryRailState(raw);
+    assert.deepEqual(collapsed.normal, {
+      ids: ['like', 'comment', 'share', 'detail'], toggle: true, slots: 5, labels: 4, countLabels: 2
+    });
+    const expanded = new StoryRailState(raw, true);
+    assert.deepEqual(expanded.normal.ids, ['like', 'comment', 'coin', 'fav', 'share', 'detail']);
+    assert.equal(expanded.normal.slots, 7);
+    assert.deepEqual(expanded.withoutCoin.ids, ['like', 'comment', 'fav', 'share', 'detail']);
+    assert.equal(new StoryRailState(raw).expanded, false);
+    assert.equal(new StoryRailState(raw.replace('|closed|', '|open|')).expanded, true);
+  });
+
+  it('keeps independent captions and order across classic mode, side changes and serialization', () => {
+    const layout = readStoryRailLayout(STORY_RAIL_DEFAULT);
+    moveStoryRailButton(layout, 'detail', -20);
+    moveStoryRailButton(layout, 'like', 20);
+    layout.buttons[0].caption = 'off';
+    layout.buttons[1].caption = 'name';
+    layout.buttons[3].placement = 'hide';
+    assert.equal(storyRailOnLeft(layout, true), true);
+    layout.side = 'right';
+    assert.equal(storyRailOnLeft(layout, true), false);
+    layout.side = 'left';
+    assert.equal(storyRailOnLeft(layout, false), true);
+    assert.deepEqual(planStoryRail(layout, true, true).ids, ['detail', 'comment', 'coin', 'share', 'like']);
+    assert.equal(storyRailCaption(layout, 'detail'), 'off');
+    assert.equal(storyRailCaption(layout, 'comment'), 'name');
+    const saved = writeStoryRailLayout(layout);
+    layout.custom = false;
+    const classic = readStoryRailLayout(writeStoryRailLayout(layout));
+    assert.equal(storyRailOnLeft(classic, false), false);
+    assert.equal(storyRailCaption(classic, 'comment'), 'count');
+    assert.deepEqual(planStoryRail(classic, false, true), {
+      ids: ['like', 'comment', 'coin', 'fav', 'share', 'detail'], toggle: false, slots: 6, labels: 6, countLabels: 4
+    });
+    classic.custom = true;
+    assert.equal(writeStoryRailLayout(classic), saved);
+  });
+
+  it('drops empty toggles, allows entirely hidden or folded layouts, and never shows unavailable coin', () => {
+    const layout = readStoryRailLayout(STORY_RAIL_DEFAULT);
+    for (const b of layout.buttons) b.placement = 'hide';
+    assert.equal(planStoryRail(layout, true, true).slots, 0);
+    layout.buttons[2].placement = 'fold';
+    assert.equal(planStoryRail(layout, false, false).slots, 0);
+    assert.equal(planStoryRail(layout, true, false).toggle, false);
+    assert.equal(planStoryRail(layout, false, true).slots, 1);
+    for (const b of layout.buttons) b.placement = 'fold';
+    assert.equal(planStoryRail(layout, false, true).slots, 1);
+    assert.equal(planStoryRail(layout, true, true).slots, 7);
+    for (const b of layout.buttons) b.placement = 'pin';
+    assert.equal(planStoryRail(layout, false, true).toggle, false);
+  });
+
+  it('rejects unknown versions, malformed and duplicate rows, and restores a searchable playback setting', () => {
+    const raw = STORY_RAIL_DEFAULT;
+    for (const bad of ['', 'x'.repeat(241), raw.slice(1), raw.replace('coin', 'like'), raw.replace('fav', 'unknown'),
+      raw.replace('auto', 'middle'), raw.replace('fold', 'maybe'), raw.replace('detail.pin.name', 'detail.pin.count')]) {
+      assert.equal(normalizeStoryRailLayout(bad), raw);
+    }
+    const edited = defaultAppSettings();
+    edited.storyRailLayout = raw.replace('|auto|', '|right|');
+    assert.equal(classifyPrefsFieldDomain('storyRailLayout'), 'playback');
+    assert.equal(buildResetAppSettings(edited, defaultAppSettings()).storyRailLayout, raw);
+    assert.ok(SETTINGS_SEARCH_INDEX.some(e => e.anchorId === 'story_rail_layout' && e.simpleId === 'play_settings'));
+    assert.ok(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8')
+      .includes("'storyRailLayout'"));
+  });
+
+  it('keeps every choice across the 729 visibility combinations and releases empty rail padding', () => {
+    const options = ['pin', 'fold', 'hide'];
+    for (let i = 0; i < 3 ** 6; i++) {
+      const layout = readStoryRailLayout(STORY_RAIL_DEFAULT);
+      layout.buttons.forEach((b, j) => { b.placement = options[Math.floor(i / 3 ** j) % 3]; });
+      const saved = writeStoryRailLayout(layout);
+      for (const expanded of [true, false]) {
+        const state = new StoryRailState(saved, expanded);
+        for (const allowCoin of [true, false]) {
+          const eligible = layout.buttons.filter(b => allowCoin || b.id !== 'coin');
+          const plan = allowCoin ? state.normal : state.withoutCoin;
+          const visible = eligible.filter(b => b.placement === 'pin' || (b.placement === 'fold' && expanded));
+          assert.deepEqual(plan.ids, visible.map(b => b.id));
+          assert.equal(plan.toggle, eligible.some(b => b.placement === 'fold'));
+          assert.equal(plan.slots, visible.length + Number(plan.toggle));
+        }
+      }
+    }
+    for (const actionRailLeftSide of [true, false]) {
+      const stage = {
+        stageW: 390, stageH: 844, topInset: 44, bottomInset: 28, pureImmersiveMode: false, compactViewport: false,
+        ultraShortViewport: false, hasBottomNotice: false, vrActive: false, actionRailWidthVp: 0, actionRailLeftSide
+      };
+      const pill = storyComputeSponsorPillPlacement({ ...stage, landscapeFsBtnTopY: -1 });
+      assert.equal(pill.leftPadVp, pill.rightPadVp);
+      const sub = storyComputeSubtitlePlacement({ ...stage, renderW: 390, renderH: 693, shiftUpVp: 35,
+        aspectMode: 'fit', actionRailBottomVp: 102, actionRailHeightVp: 0, subtitleBottomOffset: 6, subtitleBottomOffsetFs: 9 });
+      assert.equal(sub.leftPadVp, sub.rightPadVp);
+    }
+  });
+
+  it('fits zero to seven actual rows including the toggle even in a short viewport', () => {
+    for (let slots = 0; slots <= 7; slots++) {
+      for (const labels of [0, Math.max(0, slots - 1), slots]) {
+        const m = resolveStoryControlMetrics({
+          ultraShortViewport: true, compactViewport: true, stageW: 320, railAreaHeight: 202,
+          controlScalePct: 125, controlChromeStyle: 'pill', railSlots: slots, railLabels: labels
+        });
+        const h = storyScaledRailEstimatedHeight(237, true, m.orbSize, m.orbLabelFont, m.railItemSpace,
+          m.showRailLabels, slots, labels);
+        if (!slots) { assert.equal(h, 0); continue; }
+        const content = m.orbSize * slots + m.railItemSpace * (slots - 1) +
+          (m.showRailLabels ? labels * (1.5 + Math.ceil(m.orbLabelFont * 1.45)) : 0);
+        const scale = storyRailFitScale(320, 20, 42 + m.botRowHeight, h);
+        assert.ok(h >= content && h * scale <= 202 - m.botRowHeight + 0.001);
+      }
     }
   });
 });

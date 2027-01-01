@@ -33,6 +33,7 @@ import {
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SafeArea } from '../../common/SafeArea';
+import { StoryRailSettingsSheet } from './StoryRailSettingsSheet';
 import { SettingsSimpleModeExpandBar } from './SettingsModeSwitcherCard';
 import { isSettingNewBadgeActive } from './SettingsNewBadgeCatalog';
 import { SleepTimerSheetView } from '../../common/SleepTimerSheet';
@@ -653,6 +654,7 @@ export struct SettingsPlayerPage {
   private largeScreenDirectFsRowY: number = -1;
   private storyAutoVerticalRowY: number = -1;
   private storyAutoAllRowY: number = -1;
+  private storyRailRowY: number = -1;
   private storyCardHeroRowY: number = -1;
   private storyQuickSwipeRowY: number = -1;
   private storyCompleteModeRowY: number = -1;
@@ -882,6 +884,8 @@ export struct SettingsPlayerPage {
       rowY = this.storyAutoVerticalRowY;
     } else if (this.anchorId === 'story_auto_all' && this.storyAutoAllRowY >= 0) {
       rowY = this.storyAutoAllRowY;
+    } else if (this.anchorId === 'story_rail_layout' && this.storyRailRowY >= 0) {
+      rowY = this.storyRailRowY;
     } else if (this.anchorId === 'story_card_hero' && this.storyCardHeroRowY >= 0) {
       rowY = this.storyCardHeroRowY;
     } else if (this.anchorId === 'story_quick_swipe' && this.storyQuickSwipeRowY >= 0) {
@@ -1421,7 +1425,13 @@ export struct SettingsPlayerPage {
 
   @Builder
   playerSheet() {
-    if (this.sheetKind === 'panelTabs') {
+    if (this.sheetKind === 'storyRail') {
+      StoryRailSettingsSheet({
+        draft: this.cfg.storyRailLayout,
+        onChange: (raw: string) => { this.save((c: AppSettings) => { c.storyRailLayout = raw; }); },
+        onClose: () => { this.sheetOpen = false; }
+      })
+    } else if (this.sheetKind === 'panelTabs') {
       Column({ space: 10 }) {
         Row() {
           Text('信息面板标签页')
@@ -3599,6 +3609,24 @@ export struct SettingsPlayerPage {
                   }
                 })
               SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.slider_horizontal_2'),
+                title: '竖屏互动栏自定义',
+                subtitle: '调整侧栏按钮的顺序、常驻、折叠、隐藏、文字和左右位置',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onTap: () => { this.openSheet('storyRail'); }
+              })
+                .id('settings_story_rail_layout')
+                .backgroundColor(this.highlightAnchor === 'story_rail_layout' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.storyRailRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
+              SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                 title: '竖屏视频封面展开过渡',
@@ -4240,6 +4268,7 @@ export struct SettingsPlayerPage {
                 this.highlightAnchor === 'player_show_cover' ||
                 this.highlightAnchor === 'story_auto_vertical' ||
                 this.highlightAnchor === 'story_auto_all' ||
+                this.highlightAnchor === 'story_rail_layout' ||
                 this.highlightAnchor === 'story_card_hero' ||
                 this.highlightAnchor === 'story_quick_swipe' ||
                 this.highlightAnchor === 'story_complete_mode' ||
@@ -5706,7 +5735,8 @@ export struct SettingsPlayerPage {
       })
       .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
-      .bindSheet($$this.sheetOpen, this.playerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+      .bindSheet($$this.sheetOpen, this.playerSheet(), Mat.sheetOpts(this.hdsOn,
+        this.sheetKind === 'storyRail' ? '88%' : SheetSize.FIT_CONTENT, () => {
         this.sheetOpen = false;
       }))
 

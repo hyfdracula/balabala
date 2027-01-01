@@ -224,7 +224,7 @@ export function storyComputeSponsorPillPlacement(
   const railW: number = clampFinite(input.actionRailWidthVp, 58, 36, 120);
   const edgePad: number = input.ultraShortViewport ? 12 : 14;
   const alignRight: boolean = input.actionRailLeftSide;
-  const railReserve: number = input.pureImmersiveMode ? edgePad : Math.max(edgePad, Math.round(railW + 12));
+  const railReserve: number = input.pureImmersiveMode || input.actionRailWidthVp === 0 ? edgePad : Math.max(edgePad, Math.round(railW + 12));
   const leftPadVp: number = alignRight ? railReserve : edgePad;
   const rightPadVp: number = alignRight ? edgePad : railReserve;
   const maxWidthVp: number = Math.max(120, Math.floor(stageW - leftPadVp - rightPadVp));

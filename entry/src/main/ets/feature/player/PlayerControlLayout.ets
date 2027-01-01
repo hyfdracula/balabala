@@ -1328,6 +1328,8 @@ export interface StoryControlMetricsInput {
   stageW: number;
   /** 顶栏下方至底栏下沿的可用高度，已扣除安全区和底部间距。 */
   railAreaHeight?: number;
+  railSlots?: number;
+  railLabels?: number;
   controlScalePct: number;
   controlChromeStyle: ControlChromeStyle;
 }
@@ -1424,15 +1426,17 @@ export function resolveStoryControlMetrics(input: StoryControlMetricsInput): Sto
   let orbLabelFont: number = scaleControlDim(baseOrbLabelFont, scale, 8, 14);
   let railItemSpace: number = scaleControlDim(baseRailSpace, spaceFactor, 3, 13);
   let showRailLabels: boolean = true;
+  const slots: number = input.railSlots ?? STORY_RAIL_ACTIONS;
+  const labels: number = input.railLabels ?? (ultra ? STORY_RAIL_ACTIONS - 2 : STORY_RAIL_ACTIONS);
   // 只收紧互动栏，保持顶栏、底栏和锁屏按钮的用户缩放。极矮分屏优先保留六个可点图标。
-  if (storyScaledRailEstimatedHeight(0, ultra, orbSize, orbLabelFont, railItemSpace) > railHeight) {
+  if (storyScaledRailEstimatedHeight(0, ultra, orbSize, orbLabelFont, railItemSpace, true, slots, labels) > railHeight) {
     railItemSpace = 3;
     orbLabelFont = 8;
     // 估算预留的安全余量不足时仍可保留文字，由宿主做最后的小幅缩放。
-    showRailLabels = storyScaledRailEstimatedHeight(0, ultra, 24, orbLabelFont, railItemSpace) <=
+    showRailLabels = storyScaledRailEstimatedHeight(0, ultra, 24, orbLabelFont, railItemSpace, true, slots, labels) <=
       railHeight + STORY_RAIL_MARGIN;
-    const overhead: number = storyScaledRailEstimatedHeight(0, ultra, 0, orbLabelFont, railItemSpace, showRailLabels);
-    orbSize = Math.max(24, Math.min(orbSize, Math.floor((railHeight - overhead) / STORY_RAIL_ACTIONS)));
+    const overhead: number = storyScaledRailEstimatedHeight(0, ultra, 0, orbLabelFont, railItemSpace, showRailLabels, slots, labels);
+    orbSize = Math.max(24, Math.min(orbSize, Math.floor((railHeight - overhead) / Math.max(1, slots))));
   }
   const iconScale: number = Math.min(scale, orbSize / (baseOrbSize * (minimal ? 0.88 : 1)));
   return {
@@ -1508,13 +1512,18 @@ export function storyScaledRailEstimatedHeight(
   orbSize: number,
   orbLabelFont: number,
   railItemSpace: number,
-  showLabels: boolean = true
+  showLabels: boolean = true,
+  slots: number = STORY_RAIL_ACTIONS,
+  labelSlots: number = -1
 ): number {
+  if (slots <= 0) { return 0; }
   const labelH: number = Math.ceil(orbLabelFont * 1.45);
   const gapInItem: number = ultraShortViewport ? 1.5 : 2.5;
   // 分享和详情在超矮屏仅显示图标。更矮的窗口交给宿主按剩余高度等比缩放。
-  const labels: number = showLabels ? (ultraShortViewport ? STORY_RAIL_ACTIONS - 2 : STORY_RAIL_ACTIONS) : 0;
-  const est: number = orbSize * STORY_RAIL_ACTIONS + (gapInItem + labelH) * labels +
-    railItemSpace * (STORY_RAIL_ACTIONS - 1) + STORY_RAIL_MARGIN;
-  return Math.max(showLabels ? Math.round(baseEstimatedH * 0.72) : 0, Math.ceil(est));
+  const availableLabels: number = labelSlots < 0 ? (ultraShortViewport ? Math.max(0, slots - 2) : slots) : labelSlots;
+  const labels: number = showLabels ? Math.min(slots, availableLabels) : 0;
+  const est: number = orbSize * slots + (gapInItem + labelH) * labels +
+    railItemSpace * (slots - 1) + STORY_RAIL_MARGIN;
+  const legacyFloor: number = showLabels && labelSlots < 0 ? Math.round(baseEstimatedH * 0.72) : 0;
+  return Math.max(legacyFloor, Math.ceil(est));
 }

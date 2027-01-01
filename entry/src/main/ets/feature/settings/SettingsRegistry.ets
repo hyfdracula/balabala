@@ -82,7 +82,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、全屏内旋转、竖屏模式（Story 连刷）、后台播放、直播独立自动/后台播放与后台听直播、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏直接全屏、分栏与评论区调节、发现视频音乐、小窗播控、车机大屏流转、直播音量增强、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、全屏内旋转、竖屏模式（Story 连刷）、竖屏互动栏自定义、后台播放、直播独立自动/后台播放与后台听直播、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏直接全屏、分栏与评论区调节、发现视频音乐、小窗播控、车机大屏流转、直播音量增强、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕显示位置与区域、避让顶栏、样式外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/进度与亮度震感/长按倍速、双指放大进退全屏与画面缩放、Story 单击纯净与两侧亮音、智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -481,6 +481,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'story_auto_all',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_story_rail_layout',
+    title: '竖屏互动栏自定义',
+    simpleTitle: '竖屏互动栏自定义',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '竖屏互动栏 竖屏播放 侧栏 侧边栏 右侧 左侧 握姿 自定义 按钮 排序 常驻 折叠 展开 隐藏 点赞 评论 投币 收藏 分享 详情 计数 Story',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'story_rail_layout',
     basic: true,
     simpleId: 'play_settings'
   },

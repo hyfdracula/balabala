@@ -450,6 +450,7 @@ import {
   storyNormalizeVideoKey,
   storyResolveModeForPortraitFsNoAutoNextToggle
 } from '../../feature/story/StoryFeedRules';
+import { STORY_RAIL_DEFAULT, normalizeStoryRailLayout } from '../../feature/story/StoryActionRailRules';
 import { STORY_SIDE_VERT_GESTURE_DEFAULT } from '../../feature/story/StoryGestureRules';
 import {
   VOLUME_SLIDE_SENSITIVITY_DEFAULT,
@@ -1085,6 +1086,7 @@ export interface AppSettings extends DockCustomSnapshot {
   storyPureShowDanmaku: boolean; // Story 竖屏纯净沉浸模式是否保留弹幕显示（默认关闭保持既有纯净体验）
   storySubtitleOn: boolean; // Story 竖屏连刷默认开启 CC / AI 字幕（默认跟随 subtitleOn）
   storyTwoFingerImmersive: boolean; // Story 模式双指长按切换纯净沉浸（默认关闭保持现有行为，开启后与顶部沉浸按钮并存）
+  storyRailLayout: string;
   storyHideImmersiveBtn: boolean; // Story 模式隐藏右上角沉浸按钮（需开启单击纯净或双指长按任一手势后可用，默认保留原按钮）
   storySideVerticalGesture: boolean; // Story 模式左/右侧边缘上下滑动调节亮度与音量（中间区保持上下滑切视频，默认开启）
   storyTapMode: StoryTapMode; // 'classic'（默认：单击暂停/双击点赞）| 'pure_toggle'（类官方：单击进退纯净/双击暂停播放）
@@ -1570,6 +1572,7 @@ export function defaultAppSettings(): AppSettings {
     storyPureShowDanmaku: false,
     storySubtitleOn: false,
     storyTwoFingerImmersive: false,
+    storyRailLayout: STORY_RAIL_DEFAULT,
     storyHideImmersiveBtn: false,
     storySideVerticalGesture: STORY_SIDE_VERT_GESTURE_DEFAULT,
     storyTapMode: STORY_TAP_MODE_DEFAULT,
@@ -2989,6 +2992,7 @@ export class PrefsStore {
         out.storyDanmakuOn = mergeBool('storyDanmakuOn', def.storyDanmakuOn);
         out.storyPureShowDanmaku = mergeBool('storyPureShowDanmaku', def.storyPureShowDanmaku);
         out.storyTwoFingerImmersive = mergeBool('storyTwoFingerImmersive', def.storyTwoFingerImmersive);
+        out.storyRailLayout = normalizeStoryRailLayout(mergeStr('storyRailLayout', def.storyRailLayout));
         out.storyTapMode = normalizeStoryTapMode(mergeStr('storyTapMode', def.storyTapMode));
         out.storyHideImmersiveBtn = storyHasGestureImmersiveEntry(out.storyTwoFingerImmersive, out.storyTapMode)
           ? mergeBool('storyHideImmersiveBtn', def.storyHideImmersiveBtn)
@@ -3650,6 +3654,7 @@ export class PrefsStore {
     if (next.danmakuFontFamily === 'custom' && next.danmakuCustomFontPath === '') {
       next.danmakuFontFamily = DANMAKU_FONT_DEFAULT;
     }
+    next.storyRailLayout = normalizeStoryRailLayout(next.storyRailLayout);
     next.storyTapMode = normalizeStoryTapMode(next.storyTapMode);
     if (!storyHasGestureImmersiveEntry(next.storyTwoFingerImmersive, next.storyTapMode)) {
       next.storyHideImmersiveBtn = false;
@@ -4356,6 +4361,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_STORY_BTN, cfg.playerLandscapeStoryBtn);
     AppStorage.setOrCreate(StorageKeys.PINCH_FULLSCREEN_MODE, normalizePinchFullscreenMode(cfg.pinchFullscreenMode));
     DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
+    AppStorage.setOrCreate(StorageKeys.STORY_RAIL_LAYOUT, cfg.storyRailLayout);
     const normStoryTapMode: StoryTapMode = normalizeStoryTapMode(cfg.storyTapMode);
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
     AppStorage.setOrCreate(StorageKeys.STORY_TAP_MODE, normStoryTapMode);

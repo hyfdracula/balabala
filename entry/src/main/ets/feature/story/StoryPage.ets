@@ -409,6 +409,7 @@ import {
   storyShouldPreloadFirstSlideMeta,
   storyShouldShowActionCountLabel
 } from './StoryActionCountRules';
+import { StoryRailPlan, StoryRailState, storyRailCaption, storyRailOnLeft } from './StoryActionRailRules';
 
 /**
  * 沉浸式竖屏连刷 Story 模式（官方短视频双级预加载 + 预接力架构）：
@@ -441,6 +442,8 @@ export struct StoryPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
+  @StorageLink(StorageKeys.STORY_RAIL_LAYOUT) @Watch('onRailLayoutChange') railLayoutRaw: string = PrefsStore.settings().storyRailLayout;
+  @State private actionRail: StoryRailState = new StoryRailState(PrefsStore.settings().storyRailLayout);
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
@@ -3440,9 +3443,47 @@ export struct StoryPage {
     return this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
   }
 
+  private onRailLayoutChange(): void {
+    this.actionRailTouchActive = false;
+    this.actionRail = new StoryRailState(this.railLayoutRaw);
+  }
+
+  private toggleStoryRail(): void {
+    const expanded: boolean = !this.actionRail.expanded;
+    const next: StoryRailState = new StoryRailState(this.railLayoutRaw, expanded);
+    Haptics.tick();
+    this.getUIContext().animateTo(expanded ? Motion.sheetOpenAnim() : Motion.sheetCloseAnim(), () => {
+      this.actionRail = next;
+    });
+  }
+
+  private railPlan(item: VideoCardItem | null = this.currentItem()): StoryRailPlan {
+    return item !== null && !item.isLive && this.resolveItemBvid(item) !== ''
+      ? this.actionRail.normal : this.actionRail.withoutCoin;
+  }
+
+  private railLabelSlots(plan: StoryRailPlan): number {
+    return this.isUltraShortStoryViewport() ? plan.countLabels : plan.labels;
+  }
+
+  private railOnLeft(): boolean {
+    return storyRailOnLeft(this.actionRail.layout, SmartGrip.isLeft(this.smartGripOn, this.smartGripSide));
+  }
+
+  private railReserveWidth(): number {
+    return this.railPlan().slots === 0 ? 0 : this.storyOrbSize() + 18;
+  }
+
+  private railCaption(id: string): string {
+    return storyRailCaption(this.actionRail.layout, id);
+  }
+
   private storyCtrlMetrics(): StoryControlMetrics {
     const layout: PlayerControlLayoutConfig = this.storyLayout();
+    const plan: StoryRailPlan = this.railPlan();
     return resolveStoryControlMetrics({
+      railSlots: plan.slots,
+      railLabels: this.railLabelSlots(plan),
       ultraShortViewport: this.isUltraShortStoryViewport(),
       compactViewport: this.isCompactStoryViewport(),
       stageW: this.stageW,
@@ -3558,13 +3599,16 @@ export struct StoryPage {
 
   private storyRailEstimatedHeight(): number {
     const m: StoryControlMetrics = this.storyCtrlMetrics();
+    const plan: StoryRailPlan = this.railPlan();
     return storyScaledRailEstimatedHeight(
       storyRailEstimatedHeightVp(this.isUltraShortStoryViewport(), this.isCompactStoryViewport()),
       this.isUltraShortStoryViewport(),
       m.orbSize,
       m.orbLabelFont,
       m.railItemSpace,
-      m.showRailLabels
+      m.showRailLabels,
+      plan.slots,
+      this.railLabelSlots(plan)
     );
   }
 
@@ -4257,6 +4301,12 @@ export struct StoryPage {
     const seq: number = ++this.sessionSeq;
     this.shareSheetOpen = false;
     this.initialIndex = idx;
+    if (this.activeSlotId !== targetItem.id || idx !== this.currentIndex) {
+      this.actionRailTouchActive = false;
+      if (this.actionRail.expanded !== this.actionRail.layout.defaultExpanded) {
+        this.actionRail = new StoryRailState(this.railLayoutRaw);
+      }
+    }
     this.currentIndex = idx;
     if (idx > this.furthestVisitedIndex) {
       this.furthestVisitedIndex = idx;
@@ -7843,44 +7893,10 @@ export struct StoryPage {
   @Builder
   storyActionRail(item: VideoCardItem, inMaterialScope: boolean) {
     Column({ space: this.storyRailItemSpace() }) {
-      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
+      if (this.railPlan(item).toggle) {
         Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.hand_thumbsup_fill'))
-            .fontSize(this.storyCtrlMetrics().orbLikeIcon)
-            .fontColor([this.isLiked(item) ? Tokens.accent : this.sRailIcon(inMaterialScope)])
-            .symbolShadow(this.sMinSymSh())
-        }
-        .width(this.storyOrbSize())
-        .height(this.storyOrbSize())
-        .borderRadius(this.storyOrbSize() / 2)
-        .backgroundColor(this.sRailBg(inMaterialScope))
-        .backgroundEffect(this.sRailEffect(inMaterialScope))
-        .border(this.sRailBorder(inMaterialScope))
-        .shadow(this.sRailShadow(inMaterialScope))
-        .systemMaterial(this.sRailMaterial(inMaterialScope))
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (this.storyCtrlMetrics().showRailLabels &&
-          storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideLikeCount(item, this.itemMetaRev))) {
-          Text(storyFormatActionLabel(this.slideLikeCount(item, this.itemMetaRev), '点赞'))
-            .fontSize(this.storyCtrlMetrics().orbLabelFont)
-            .minFontSize(8)
-            .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
-            .maxFontScale(1.15)
-            .maxLines(1)
-            .textAlign(TextAlign.Center)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
-        }
-      }
-      .id('story_like_btn')
-      .accessibilityText(storyBuildActionAccessibility('点赞', this.slideLikeCount(item, this.itemMetaRev)))
-      .onClick(() => { this.toggleLikeCurrent(false); })
-
-      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.message_fill'))
-            .fontSize(this.storyCtrlMetrics().orbMsgIcon)
+          SymbolGlyph(this.actionRail.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
+            .fontSize(this.storyCtrlMetrics().orbDetailIcon)
             .fontColor([this.sRailIcon(inMaterialScope)])
             .symbolShadow(this.sMinSymSh())
         }
@@ -7892,187 +7908,250 @@ export struct StoryPage {
         .border(this.sRailBorder(inMaterialScope))
         .shadow(this.sRailShadow(inMaterialScope))
         .systemMaterial(this.sRailMaterial(inMaterialScope))
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (this.storyCtrlMetrics().showRailLabels &&
-          storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideReplyCount(item, this.itemMetaRev))) {
-          Text(storyFormatActionLabel(this.slideReplyCount(item, this.itemMetaRev), '评论'))
-            .fontSize(this.storyCtrlMetrics().orbLabelFont)
-            .minFontSize(8)
-            .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
-            .maxFontScale(1.15)
-            .maxLines(1)
-            .textAlign(TextAlign.Center)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
-        }
+        .id('story_rail_toggle')
+        .accessibilityText(this.actionRail.expanded ? '收起侧栏' : '展开侧栏')
+        .onClick(() => { this.toggleStoryRail(); })
       }
-      .id('story_comment_btn')
-      .accessibilityText(storyBuildActionAccessibility('评论', this.slideReplyCount(item, this.itemMetaRev)))
-      .onClick(() => { this.openCommentsCurrent(); })
-
-      if (!item.isLive && this.resolveItemBvid(item) !== '') {
-        Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            BiliCoinIcon({
-              filled: this.slideCoins(item, this.itemMetaRev).mine > 0,
-              iconSize: this.storyCtrlMetrics().orbLikeIcon,
-              tintColor: this.slideCoins(item, this.itemMetaRev).mine > 0 ? Tokens.accent : this.sRailIcon(inMaterialScope)
-            })
-          }
-          .width(this.storyOrbSize())
-          .height(this.storyOrbSize())
-          .borderRadius(this.storyOrbSize() / 2)
-          .backgroundColor(this.sRailBg(inMaterialScope))
-          .backgroundEffect(this.sRailEffect(inMaterialScope))
-          .border(this.sRailBorder(inMaterialScope))
-          .shadow(this.sRailShadow(inMaterialScope))
-          .systemMaterial(this.sRailMaterial(inMaterialScope))
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-          if (this.storyCtrlMetrics().showRailLabels &&
-            storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideCoins(item, this.itemMetaRev).total)) {
-            Text(storyFormatActionLabel(this.slideCoins(item, this.itemMetaRev).total, '投币'))
-              .fontSize(this.storyCtrlMetrics().orbLabelFont)
-              .minFontSize(8)
-              .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
-              .maxFontScale(1.15)
-              .maxLines(1)
-              .textAlign(TextAlign.Center)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
-              .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
-          }
-        }
-        .id('story_coin_btn')
-        .accessibilityText(storyBuildActionAccessibility('投币', this.slideCoins(item, this.itemMetaRev).total))
-        .onClick(() => { void this.openStoryCoinSheet(item); })
-      }
-
-      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.star_fill'))
-            .fontSize(this.storyCtrlMetrics().orbLikeIcon)
-            .fontColor([this.isFaved(item) ? Tokens.accent : this.sRailIcon(inMaterialScope)])
-            .symbolShadow(this.sMinSymSh())
-        }
-        .width(this.storyOrbSize())
-        .height(this.storyOrbSize())
-        .borderRadius(this.storyOrbSize() / 2)
-        .backgroundColor(this.sRailBg(inMaterialScope))
-        .backgroundEffect(this.sRailEffect(inMaterialScope))
-        .border(this.sRailBorder(inMaterialScope))
-        .shadow(this.sRailShadow(inMaterialScope))
-        .systemMaterial(this.sRailMaterial(inMaterialScope))
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (this.storyCtrlMetrics().showRailLabels &&
-          storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideFavoriteCount(item, this.itemMetaRev))) {
-          Text(storyFormatActionLabel(this.slideFavoriteCount(item, this.itemMetaRev), '收藏'))
-            .fontSize(this.storyCtrlMetrics().orbLabelFont)
-            .minFontSize(8)
-            .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
-            .maxFontScale(1.15)
-            .maxLines(1)
-            .textAlign(TextAlign.Center)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
-        }
-      }
-      .id('story_fav_btn')
-      .accessibilityText(storyBuildActionAccessibility('收藏', this.slideFavoriteCount(item, this.itemMetaRev)))
-      .onTouch((ev: TouchEvent) => {
-        if (ev.type === TouchType.Down) {
-          this.actionRailTouchActive = true;
-        } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-          this.actionRailTouchActive = false;
-        }
-      })
-      .priorityGesture(
-        LongPressGesture({ repeat: false, duration: 300 })
-          .onAction(() => {
-            this.lastFavLongPressAt = Date.now();
-            if (this.gestureHud.longPressBoosting) {
-              this.gestureHud.clearLongPressActiveFlags();
-              this.playbackSpeed = this.speedBeforeBoost;
-              this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
-              const ctrl: AvPlayerController | null = this.activeCtrl();
-              if (ctrl !== null) {
-                ctrl.setSpeed(this.speedBeforeBoost);
-                ctrl.setLongPressBoostActive(false);
-              }
+      ForEach(this.railPlan(item).ids, (action: string) => {
+        if (action === 'like') {
+          Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.hand_thumbsup_fill'))
+                .fontSize(this.storyCtrlMetrics().orbLikeIcon)
+                .fontColor([this.isLiked(item) ? Tokens.accent : this.sRailIcon(inMaterialScope)])
+                .symbolShadow(this.sMinSymSh())
             }
-            Haptics.long();
-            void this.openFavCurrent(true);
+            .width(this.storyOrbSize())
+            .height(this.storyOrbSize())
+            .borderRadius(this.storyOrbSize() / 2)
+            .backgroundColor(this.sRailBg(inMaterialScope))
+            .backgroundEffect(this.sRailEffect(inMaterialScope))
+            .border(this.sRailBorder(inMaterialScope))
+            .shadow(this.sRailShadow(inMaterialScope))
+            .systemMaterial(this.sRailMaterial(inMaterialScope))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            if (this.railCaption('like') !== 'off' && this.storyCtrlMetrics().showRailLabels &&
+              (!this.isUltraShortStoryViewport() || this.railCaption('like') === 'count') &&
+              storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideLikeCount(item, this.itemMetaRev))) {
+              Text(this.railCaption('like') === 'name' ? '点赞' : storyFormatActionLabel(this.slideLikeCount(item, this.itemMetaRev), '点赞'))
+                .fontSize(this.storyCtrlMetrics().orbLabelFont)
+                .minFontSize(8)
+                .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
+                .maxFontScale(1.15)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
+            }
+          }
+          .id('story_like_btn')
+          .accessibilityText(storyBuildActionAccessibility('点赞', this.slideLikeCount(item, this.itemMetaRev)))
+          .onClick(() => { this.toggleLikeCurrent(false); })
+        } else if (action === 'comment') {
+          Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.message_fill'))
+                .fontSize(this.storyCtrlMetrics().orbMsgIcon)
+                .fontColor([this.sRailIcon(inMaterialScope)])
+                .symbolShadow(this.sMinSymSh())
+            }
+            .width(this.storyOrbSize())
+            .height(this.storyOrbSize())
+            .borderRadius(this.storyOrbSize() / 2)
+            .backgroundColor(this.sRailBg(inMaterialScope))
+            .backgroundEffect(this.sRailEffect(inMaterialScope))
+            .border(this.sRailBorder(inMaterialScope))
+            .shadow(this.sRailShadow(inMaterialScope))
+            .systemMaterial(this.sRailMaterial(inMaterialScope))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            if (this.railCaption('comment') !== 'off' && this.storyCtrlMetrics().showRailLabels &&
+              (!this.isUltraShortStoryViewport() || this.railCaption('comment') === 'count') &&
+              storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideReplyCount(item, this.itemMetaRev))) {
+              Text(this.railCaption('comment') === 'name' ? '评论' : storyFormatActionLabel(this.slideReplyCount(item, this.itemMetaRev), '评论'))
+                .fontSize(this.storyCtrlMetrics().orbLabelFont)
+                .minFontSize(8)
+                .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
+                .maxFontScale(1.15)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
+            }
+          }
+          .id('story_comment_btn')
+          .accessibilityText(storyBuildActionAccessibility('评论', this.slideReplyCount(item, this.itemMetaRev)))
+          .onClick(() => { this.openCommentsCurrent(); })
+        } else if (action === 'coin') {
+          Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              BiliCoinIcon({
+                filled: this.slideCoins(item, this.itemMetaRev).mine > 0,
+                iconSize: this.storyCtrlMetrics().orbLikeIcon,
+                tintColor: this.slideCoins(item, this.itemMetaRev).mine > 0 ? Tokens.accent : this.sRailIcon(inMaterialScope)
+              })
+            }
+            .width(this.storyOrbSize())
+            .height(this.storyOrbSize())
+            .borderRadius(this.storyOrbSize() / 2)
+            .backgroundColor(this.sRailBg(inMaterialScope))
+            .backgroundEffect(this.sRailEffect(inMaterialScope))
+            .border(this.sRailBorder(inMaterialScope))
+            .shadow(this.sRailShadow(inMaterialScope))
+            .systemMaterial(this.sRailMaterial(inMaterialScope))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            if (this.railCaption('coin') !== 'off' && this.storyCtrlMetrics().showRailLabels &&
+              (!this.isUltraShortStoryViewport() || this.railCaption('coin') === 'count') &&
+              storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideCoins(item, this.itemMetaRev).total)) {
+              Text(this.railCaption('coin') === 'name' ? '投币' : storyFormatActionLabel(this.slideCoins(item, this.itemMetaRev).total, '投币'))
+                .fontSize(this.storyCtrlMetrics().orbLabelFont)
+                .minFontSize(8)
+                .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
+                .maxFontScale(1.15)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
+            }
+          }
+          .id('story_coin_btn')
+          .accessibilityText(storyBuildActionAccessibility('投币', this.slideCoins(item, this.itemMetaRev).total))
+          .onClick(() => { void this.openStoryCoinSheet(item); })
+        } else if (action === 'fav') {
+          Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.star_fill'))
+                .fontSize(this.storyCtrlMetrics().orbLikeIcon)
+                .fontColor([this.isFaved(item) ? Tokens.accent : this.sRailIcon(inMaterialScope)])
+                .symbolShadow(this.sMinSymSh())
+            }
+            .width(this.storyOrbSize())
+            .height(this.storyOrbSize())
+            .borderRadius(this.storyOrbSize() / 2)
+            .backgroundColor(this.sRailBg(inMaterialScope))
+            .backgroundEffect(this.sRailEffect(inMaterialScope))
+            .border(this.sRailBorder(inMaterialScope))
+            .shadow(this.sRailShadow(inMaterialScope))
+            .systemMaterial(this.sRailMaterial(inMaterialScope))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            if (this.railCaption('fav') !== 'off' && this.storyCtrlMetrics().showRailLabels &&
+              (!this.isUltraShortStoryViewport() || this.railCaption('fav') === 'count') &&
+              storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideFavoriteCount(item, this.itemMetaRev))) {
+              Text(this.railCaption('fav') === 'name' ? '收藏' : storyFormatActionLabel(this.slideFavoriteCount(item, this.itemMetaRev), '收藏'))
+                .fontSize(this.storyCtrlMetrics().orbLabelFont)
+                .minFontSize(8)
+                .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
+                .maxFontScale(1.15)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
+            }
+          }
+          .id('story_fav_btn')
+          .accessibilityText(storyBuildActionAccessibility('收藏', this.slideFavoriteCount(item, this.itemMetaRev)))
+          .onTouch((ev: TouchEvent) => {
+            if (ev.type === TouchType.Down) {
+              this.actionRailTouchActive = true;
+            } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+              this.actionRailTouchActive = false;
+            }
           })
-      )
-      .onClick(() => {
-        if (Date.now() - this.lastFavLongPressAt < 500) {
-          return;
+          .priorityGesture(
+            LongPressGesture({ repeat: false, duration: 300 })
+              .onAction(() => {
+                this.lastFavLongPressAt = Date.now();
+                if (this.gestureHud.longPressBoosting) {
+                  this.gestureHud.clearLongPressActiveFlags();
+                  this.playbackSpeed = this.speedBeforeBoost;
+                  this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
+                  const ctrl: AvPlayerController | null = this.activeCtrl();
+                  if (ctrl !== null) {
+                    ctrl.setSpeed(this.speedBeforeBoost);
+                    ctrl.setLongPressBoostActive(false);
+                  }
+                }
+                Haptics.long();
+                void this.openFavCurrent(true);
+              })
+          )
+          .onClick(() => {
+            if (Date.now() - this.lastFavLongPressAt < 500) {
+              return;
+            }
+            void this.openFavCurrent(false);
+          })
+        } else if (action === 'share') {
+          Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+                .fontSize(this.storyCtrlMetrics().orbDetailIcon)
+                .fontColor([this.sRailIcon(inMaterialScope)])
+                .symbolShadow(this.sMinSymSh())
+            }
+            .width(this.storyOrbSize())
+            .height(this.storyOrbSize())
+            .borderRadius(this.storyOrbSize() / 2)
+            .backgroundColor(this.sRailBg(inMaterialScope))
+            .backgroundEffect(this.sRailEffect(inMaterialScope))
+            .border(this.sRailBorder(inMaterialScope))
+            .shadow(this.sRailShadow(inMaterialScope))
+            .systemMaterial(this.sRailMaterial(inMaterialScope))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            if (this.railCaption('share') !== 'off' && this.storyCtrlMetrics().showRailLabels && !this.isUltraShortStoryViewport()) {
+              Text('分享')
+                .fontSize(this.storyCtrlMetrics().orbLabelFont)
+                .minFontSize(8)
+                .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
+                .maxFontScale(1.15)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
+            }
+          }
+          .id('story_share_btn')
+          .accessibilityText('分享')
+          .onClick(() => { this.openStoryShareSheet(item); })
+        } else if (action === 'detail') {
+          Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.info_circle'))
+                .fontSize(this.storyCtrlMetrics().orbDetailIcon)
+                .fontColor([this.sRailIcon(inMaterialScope)])
+                .symbolShadow(this.sMinSymSh())
+            }
+            .width(this.storyOrbSize())
+            .height(this.storyOrbSize())
+            .borderRadius(this.storyOrbSize() / 2)
+            .backgroundColor(this.sRailBg(inMaterialScope))
+            .backgroundEffect(this.sRailEffect(inMaterialScope))
+            .border(this.sRailBorder(inMaterialScope))
+            .shadow(this.sRailShadow(inMaterialScope))
+            .systemMaterial(this.sRailMaterial(inMaterialScope))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            if (this.railCaption('detail') !== 'off' && this.storyCtrlMetrics().showRailLabels && !this.isUltraShortStoryViewport()) {
+              Text('详情')
+                .fontSize(this.storyCtrlMetrics().orbLabelFont)
+                .minFontSize(8)
+                .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
+                .maxFontScale(1.15)
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
+            }
+          }
+          .id('story_detail_btn')
+          .accessibilityText('详情')
+          .onClick(() => { this.openDetailCurrent(); })
         }
-        void this.openFavCurrent(false);
-      })
-
-      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
-            .fontSize(this.storyCtrlMetrics().orbDetailIcon)
-            .fontColor([this.sRailIcon(inMaterialScope)])
-            .symbolShadow(this.sMinSymSh())
-        }
-        .width(this.storyOrbSize())
-        .height(this.storyOrbSize())
-        .borderRadius(this.storyOrbSize() / 2)
-        .backgroundColor(this.sRailBg(inMaterialScope))
-        .backgroundEffect(this.sRailEffect(inMaterialScope))
-        .border(this.sRailBorder(inMaterialScope))
-        .shadow(this.sRailShadow(inMaterialScope))
-        .systemMaterial(this.sRailMaterial(inMaterialScope))
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (this.storyCtrlMetrics().showRailLabels && !this.isUltraShortStoryViewport()) {
-          Text('分享')
-            .fontSize(this.storyCtrlMetrics().orbLabelFont)
-            .maxFontScale(1.15)
-            .maxLines(1)
-            .textAlign(TextAlign.Center)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
-        }
-      }
-      .id('story_share_btn')
-      .accessibilityText('分享')
-      .onClick(() => { this.openStoryShareSheet(item); })
-
-      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.info_circle'))
-            .fontSize(this.storyCtrlMetrics().orbDetailIcon)
-            .fontColor([this.sRailIcon(inMaterialScope)])
-            .symbolShadow(this.sMinSymSh())
-        }
-        .width(this.storyOrbSize())
-        .height(this.storyOrbSize())
-        .borderRadius(this.storyOrbSize() / 2)
-        .backgroundColor(this.sRailBg(inMaterialScope))
-        .backgroundEffect(this.sRailEffect(inMaterialScope))
-        .border(this.sRailBorder(inMaterialScope))
-        .shadow(this.sRailShadow(inMaterialScope))
-        .systemMaterial(this.sRailMaterial(inMaterialScope))
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (this.storyCtrlMetrics().showRailLabels && !this.isUltraShortStoryViewport()) {
-          Text('详情')
-            .fontSize(this.storyCtrlMetrics().orbLabelFont)
-            .maxFontScale(1.15)
-            .maxLines(1)
-            .textAlign(TextAlign.Center)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
-        }
-      }
-      .id('story_detail_btn')
-      .accessibilityText('详情')
-      .onClick(() => { this.openDetailCurrent(); })
+      }, (action: string) => action)
     }
     .alignItems(HorizontalAlign.Center)
     .clip(false)
@@ -9142,8 +9221,8 @@ export struct StoryPage {
                       (this.itemMetaRev >= 0 && this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(item)),
                     actionRailBottomVp: this.storyActionRailBottomOffset(item, this.slotVisualRev),
                     actionRailHeightVp: this.storyRailEstimatedHeight() * this.storyRailScale(),
-                    actionRailWidthVp: this.storyOrbSize() + 18,
-                    actionRailLeftSide: SmartGrip.isLeft(this.smartGripOn, this.smartGripSide),
+                    actionRailWidthVp: this.railReserveWidth(),
+                    actionRailLeftSide: this.railOnLeft(),
                     pureProgressBarReserveVp: this.currentPureProgressReserveVp(),
                     overlayOpacity: this.commentChromeOpacity
                   })
@@ -9921,9 +10000,9 @@ export struct StoryPage {
                       .fontColor('#B3FFFFFF')
                   }
                   .width('100%')
-                  .padding(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)
-                    ? { left: this.storyOrbSize() + 18 }
-                    : { right: this.storyOrbSize() + 18 })
+                  .padding(this.railOnLeft()
+                    ? { left: this.railReserveWidth() }
+                    : { right: this.railReserveWidth() })
                   .alignItems(HorizontalAlign.Start)
                   .hitTestBehavior(HitTestMode.Transparent)
 
@@ -10056,17 +10135,19 @@ export struct StoryPage {
 
                 // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 投币 / 收藏 / 分享 / 详情）：
                 // 直接以真实尺寸通过 Edges 紧贴右侧（或智感握姿左侧）锚定并保持默认 HitTestMode，避免外层全宽 Transparent 容器把长按收藏事件穿透到下层倍速热区
-                Stack({ alignContent: Alignment.Center }) {
-                  this.storyActionRailHost(item)
+                if (this.railPlan(item).slots > 0) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    this.storyActionRailHost(item)
+                  }
+                  .scale({ x: this.storyRailScale(), y: this.storyRailScale(), centerY: '100%' })
+                  .position(
+                    this.railOnLeft()
+                      ? { left: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - this.storyRailHostPadV() * this.storyRailScale()) }
+                      : { right: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - this.storyRailHostPadV() * this.storyRailScale()) }
+                  )
+                  .opacity(this.commentChromeOpacity)
+                  .hitTestBehavior(HitTestMode.Default)
                 }
-                .scale({ x: this.storyRailScale(), y: this.storyRailScale(), centerY: '100%' })
-                .position(
-                  SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)
-                    ? { left: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - this.storyRailHostPadV() * this.storyRailScale()) }
-                    : { right: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - this.storyRailHostPadV() * this.storyRailScale()) }
-                )
-                .opacity(this.commentChromeOpacity)
-                .hitTestBehavior(HitTestMode.Default)
                 }
 
                 // 纯净沉浸态底部极简可拖动进度条（参考 B 站原生竖屏模式，受「播放进度条显示」与防误触锁屏控制）
@@ -10272,8 +10353,8 @@ export struct StoryPage {
           ultraShortViewport: this.isUltraShortStoryViewport(),
           hasBottomNotice: this.currentSlideHasBottomNotice(),
           vrActive: this.activeSlideVrOn,
-          actionRailWidthVp: this.storyOrbSize() + 18,
-          actionRailLeftSide: SmartGrip.isLeft(this.smartGripOn, this.smartGripSide),
+          actionRailWidthVp: this.railReserveWidth(),
+          actionRailLeftSide: this.railOnLeft(),
           landscapeFsBtnTopY: this.currentSlideLandscapeFsBtnTopY(),
           pureProgressBarReserveVp: this.currentPureProgressReserveVp(),
           overlayOpacity: this.commentChromeOpacity,

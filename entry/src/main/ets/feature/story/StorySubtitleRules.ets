@@ -139,9 +139,9 @@ export function storyComputeSubtitlePlacement(input: StorySubtitlePlacementInput
   let leftPadVp: number = sideBase;
   let rightPadVp: number = sideBase;
 
-  if (!input.pureImmersiveMode) {
+  if (!input.pureImmersiveMode && input.actionRailWidthVp !== 0 && input.actionRailHeightVp !== 0) {
     const railBottom: number = clampFinite(input.actionRailBottomVp, 90, 0, stageH);
-    const railH: number = clampFinite(input.actionRailHeightVp, 264, 80, stageH);
+    const railH: number = clampFinite(input.actionRailHeightVp, 264, 0, stageH);
     const railW: number = clampFinite(input.actionRailWidthVp, 58, 36, 120);
     const estSubHeight: number = 44;
     const overlapsRail: boolean =
