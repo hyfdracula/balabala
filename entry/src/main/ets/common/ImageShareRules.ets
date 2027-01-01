@@ -5,7 +5,7 @@ import {
 
 /**
  * 远程图片系统分享纯逻辑规则模块（零 @kit.* 运行时依赖，供 ImageShareHelper / Index 与 Node 回归单测共用）：
- * - 统一管理持久化分享缓存目录、批量分享上限、格式兼容转码策略与 UTD 后缀映射；
+ * - 统一管理持久化分享缓存目录、批量分享上限、格式兼容转码策略与 图片后缀映射；
  * - 复用 B 站原图规范键稳定去重与顺序保持，避免重复下载并保证微信/QQ/华为分享等三方目标应用稳定识别。
  */
 
@@ -62,7 +62,7 @@ export function resolveShareImageFormatPlan(detectedExt: string): ShareImageForm
   return { ext: 'jpg', needTranscodeToJpeg: true };
 }
 
-/** 将内部图片扩展名映射为 UTD 查询所需的标准带点后缀 */
+/** 将内部图片扩展名映射为 标题和文件名共用的标准带点后缀 */
 export function resolveShareImageDotExt(ext: string): string {
   const clean: string = ext.trim().toLowerCase().replace(/^\.+/, '');
   if (clean === 'jpg' || clean === 'jpeg') {
@@ -148,25 +148,26 @@ export function buildShareImageCacheStem(rawUrl: string): string {
 
 /** 构造安全 ASCII 分享缓存文件名 */
 export function buildShareImageFilename(rawUrl: string, ext: string): string {
-  const cleanExt: string = ext.trim().toLowerCase().replace(/^\.+/, '');
-  const safeExt: string = (cleanExt === 'jpg' || cleanExt === 'jpeg')
-    ? 'jpg'
-    : (cleanExt === 'png' || cleanExt === 'gif' || cleanExt === 'webp' || cleanExt === 'bmp' || cleanExt === 'heic'
-      ? cleanExt
-      : 'jpg');
-  return buildShareImageCacheStem(rawUrl) + '.' + safeExt;
+  const suffix: string = resolveShareImageDotExt(ext);
+  return suffix === '' ? '' : buildShareImageCacheStem(rawUrl) + suffix;
 }
 
-/** 构造 ShareKit 预览标题（避免系统面板暴露原始哈希文件名） */
-export function buildShareImageRecordTitle(index: number, total: number): string {
+/** 部分接收端将分享标题直接用作文件名，海报与原图使用相同的后缀规则。 */
+export function buildShareImageTitle(name: string, ext: string): string {
+  const suffix: string = resolveShareImageDotExt(ext);
+  const stem: string = name.trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
+  return suffix === '' ? '' : (stem === '' ? '哔哩哔哩图片' : stem) + suffix;
+}
+
+export function buildShareImageRecordTitle(index: number, total: number, ext: string): string {
   const safeTotal: number = Number.isFinite(total) && total > 1 ? Math.floor(total) : 1;
   if (safeTotal <= 1) {
-    return '哔哩哔哩图片';
+    return buildShareImageTitle('哔哩哔哩图片', ext);
   }
   const safeIdx: number = Number.isFinite(index)
     ? Math.max(0, Math.min(safeTotal - 1, Math.floor(index)))
     : 0;
-  return '哔哩哔哩图片 ' + String(safeIdx + 1) + '/' + String(safeTotal);
+  return buildShareImageTitle('哔哩哔哩图片_' + String(safeIdx + 1) + '_' + String(safeTotal), ext);
 }
 
 /** 生成图片分享准备阶段的悬浮状态提示文案 */

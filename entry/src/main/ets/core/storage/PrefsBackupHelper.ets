@@ -263,7 +263,7 @@ const FILTER_RULE_KEYS: string[] = [
 
 const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'themeMode', 'pureBlackDark', 'accentId', 'fontScale', 'uiScale', 'pcUiScale', 'pcImmersiveTitleBar', 'hdsOn', 'materialQuality',
-  'dockGlassStrength', 'floatingGlassInvertMode', 'playerGlassTier', 'glassDockOn', 'glassTopBarOn', 'glassCommentOn', 'glassSheetOn', 'glassStoryRailOn', 'commentSendImmersive', 'topBarMaskStyle', 'bottomBarMaskStyle', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
+  'dockGlassStrength', 'floatingGlassInvertMode', 'playerGlassTier', 'glassDockOn', 'glassTopBarOn', 'glassCommentOn', 'commentTouchLight', 'glassSheetOn', 'glassStoryRailOn', 'commentSendImmersive', 'topBarMaskStyle', 'bottomBarMaskStyle', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
   'dockWidth', 'dockLayout', 'dockAutoHide', 'dockAlwaysShow', 'dockActiveBg', 'dockBottomOffsetVp', 'dockFollowSystemScale', 'dockFollowSystemHeight', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'dolbyVisionMode', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'brightnessHaptics', 'seekHaptics', 'appIcon', 'launchSplashIconMode', 'launchSplashCoverChoreo',

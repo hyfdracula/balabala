@@ -19,7 +19,6 @@ import {
   buildShareImageResultMessage,
   isLocalImageSourceUrl,
   normalizeShareBatchImageUrls,
-  resolveShareImageDotExt,
   resolveShareImageFormatPlan
 } from './ImageShareRules';
 import { resolveShareStorageBaseDir } from './ShareCardRules';
@@ -69,18 +68,12 @@ function formatShareErr(err: Object): string {
   return String(err);
 }
 
-function resolveImageShareUtd(ext: string): string {
-  const dotExt: string = resolveShareImageDotExt(ext);
-  if (dotExt !== '') {
-    try {
-      const exact: string = utd.getUniformDataTypeByFilenameExtension(dotExt, utd.UniformDataType.IMAGE);
-      if (exact !== '') {
-        return exact;
-      }
-    } catch (_e) {
-    }
-  }
-  return utd.UniformDataType.IMAGE;
+function buildImageShareRecord(item: StagedShareImage, index: number, total: number): systemShare.SharedRecord {
+  return {
+    utd: utd.UniformDataType.IMAGE,
+    uri: item.uri,
+    title: buildShareImageRecordTitle(index, total, item.ext)
+  };
 }
 
 /**
@@ -144,6 +137,17 @@ export class ImageShareHelper {
     }
   }
 
+  // 旧版转码失败时可能留下伪 JPG。只读取识别格式所需的文件头。
+  private static matchesCachedHeader(path: string, ext: string): boolean {
+    const file: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+    try {
+      const header: ArrayBuffer = new ArrayBuffer(12);
+      return fileIo.readSync(file.fd, header) === header.byteLength && ImageSaveHelper.detectMagicExt(header) === ext;
+    } finally {
+      fileIo.closeSync(file.fd);
+    }
+  }
+
   private static tryFindCachedShareFile(
     dir: string,
     rawUrl: string,
@@ -155,7 +159,7 @@ export class ImageShareHelper {
       const fullPath: string = dir + '/' + stem + '.' + ext;
       try {
         const st: fileIo.Stat = fileIo.statSync(fullPath);
-        if (st.size >= MIN_VALID_CACHE_BYTES) {
+        if (st.size >= MIN_VALID_CACHE_BYTES && ImageShareHelper.matchesCachedHeader(fullPath, ext)) {
           return {
             index: index,
             filePath: fullPath,
@@ -302,19 +306,16 @@ export class ImageShareHelper {
     }
 
     const plan: ShareImageFormatPlan = resolveShareImageFormatPlan(dl.ext);
-    let finalData: ArrayBuffer = dl.data;
-    let finalExt: string = plan.ext;
-    if (plan.needTranscodeToJpeg) {
-      const jpgBuf: ArrayBuffer | null = await ImageSaveHelper.transcodeImageToJpeg(dl.data);
-      if (jpgBuf !== null && jpgBuf.byteLength > 0) {
-        finalData = jpgBuf;
-        finalExt = 'jpg';
-      } else {
-        finalExt = dl.ext !== '' ? dl.ext : 'jpg';
-      }
+    const finalData: ArrayBuffer | null = plan.needTranscodeToJpeg
+      ? await ImageSaveHelper.transcodeImageToJpeg(dl.data)
+      : dl.data;
+    if (finalData === null || ImageSaveHelper.detectMagicExt(finalData) !== plan.ext) {
+      return null;
     }
-
-    const filename: string = buildShareImageFilename(trimmed, finalExt);
+    const filename: string = buildShareImageFilename(trimmed, plan.ext);
+    if (filename === '') {
+      return null;
+    }
     const targetPath: string = dir + '/' + filename;
     const wrote: boolean = await ImageShareHelper.writeAtomicShareFile(targetPath, finalData, runId, index);
     if (!wrote) {
@@ -324,7 +325,7 @@ export class ImageShareHelper {
       index: index,
       filePath: targetPath,
       uri: fileUri.getUriFromPath(targetPath),
-      ext: finalExt
+      ext: plan.ext
     };
   }
 
@@ -336,22 +337,12 @@ export class ImageShareHelper {
       return false;
     }
     const total: number = staged.length;
-    const first: StagedShareImage = staged[0];
-    const firstRecord: systemShare.SharedRecord = {
-      utd: resolveImageShareUtd(first.ext),
-      uri: first.uri,
-      title: buildShareImageRecordTitle(0, total)
-    };
+    const firstRecord: systemShare.SharedRecord = buildImageShareRecord(staged[0], 0, total);
     const shareData: systemShare.SharedData = new systemShare.SharedData(firstRecord);
     let addedCount: number = 1;
     for (let i = 1; i < staged.length; i++) {
-      const item: StagedShareImage = staged[i];
       try {
-        shareData.addRecord({
-          utd: resolveImageShareUtd(item.ext),
-          uri: item.uri,
-          title: buildShareImageRecordTitle(i, total)
-        });
+        shareData.addRecord(buildImageShareRecord(staged[i], i, total));
         addedCount += 1;
       } catch (addErr) {
         DiagLog.record('SHARE', 'img addRecord fail idx=' + String(i) + ' err=' + formatShareErr(addErr as Object));

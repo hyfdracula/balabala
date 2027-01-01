@@ -8,6 +8,7 @@ import { systemShare } from '@kit.ShareKit';
 import { AppCtx } from './AppCtx';
 import { DiagLog } from './DiagLog';
 import { Format } from './Format';
+import { buildShareImageTitle } from './ImageShareRules';
 import { ShareCardRenderer } from './ShareCardRenderer';
 import {
   SHARE_CACHE_MAX_FILES,
@@ -57,15 +58,14 @@ interface CacheFileEntry {
   mtime: number;
 }
 
-function resolveJpegShareUtd(): string {
-  try {
-    const exact: string = utd.getUniformDataTypeByFilenameExtension('.jpg', utd.UniformDataType.IMAGE);
-    if (exact !== '') {
-      return exact;
-    }
-  } catch (_e) {
-  }
-  return utd.UniformDataType.IMAGE;
+function buildPosterRecord(copy: ShareCardCopyModel, uri: string): systemShare.SharedRecord {
+  return {
+    utd: utd.UniformDataType.IMAGE,
+    uri: uri,
+    title: buildShareImageTitle(copy.cleanTitle, 'jpg'),
+    description: copy.description,
+    label: copy.posterLabel
+  };
 }
 
 function isJpegMagic(buf: ArrayBuffer): boolean {
@@ -492,7 +492,7 @@ export class ShareHelper {
 
       if (includePoster) {
         const posterBuf: ArrayBuffer | undefined = await ShareCardRenderer.renderVideoCardJpeg(copy, posterCoverPm);
-        if (posterBuf !== undefined && posterBuf.byteLength > 0) {
+        if (posterBuf !== undefined && isJpegMagic(posterBuf)) {
           posterUri = ShareHelper.writeSandboxFile(posterFilePath, posterBuf);
         }
       }
@@ -581,13 +581,7 @@ export class ShareHelper {
       let recordCount: number = 1;
       if (assets.posterUri !== '') {
         try {
-          multiData.addRecord({
-            utd: resolveJpegShareUtd(),
-            uri: assets.posterUri,
-            title: copy.cleanTitle,
-            description: copy.description,
-            label: copy.posterLabel
-          });
+          multiData.addRecord(buildPosterRecord(copy, assets.posterUri));
           recordCount++;
         } catch (_ae) {
         }
@@ -717,13 +711,7 @@ export class ShareHelper {
       if (assets.posterUri === '') {
         shouldFallbackLink = true;
       } else {
-        const posterRecord: systemShare.SharedRecord = {
-          utd: resolveJpegShareUtd(),
-          uri: assets.posterUri,
-          title: copy.cleanTitle,
-          description: copy.description,
-          label: copy.posterLabel
-        };
+        const posterRecord: systemShare.SharedRecord = buildPosterRecord(copy, assets.posterUri);
         const shareData: systemShare.SharedData = new systemShare.SharedData(posterRecord);
         const controller: systemShare.ShareController = new systemShare.ShareController(shareData);
         await controller.show(ctx, {

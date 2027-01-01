@@ -20,6 +20,7 @@ export class StorageKeys {
   static readonly PLAYER_GLASS_TIER: string = 'playerGlassTier';
   static readonly GLASS_DOCK_ON: string = 'glassDockOn';
   static readonly GLASS_TOP_BAR_ON: string = 'glassTopBarOn';
+  static readonly COMMENT_TOUCH_LIGHT: string = 'commentTouchLight';
   static readonly GLASS_COMMENT_ON: string = 'glassCommentOn';
   static readonly COMMENT_SEND_IMMERSIVE: string = 'commentSendImmersive';
   static readonly GLASS_SHEET_ON: string = 'glassSheetOn';

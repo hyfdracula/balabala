@@ -70,7 +70,8 @@ import {
   normalizeGlassRegionFlag,
   resolveRegionGlassActive,
   summarizeGlassRegionsSubtitle,
-  summarizeGlassRegionsValue
+  summarizeGlassRegionsValue,
+  useCommentTouchLight
 } from './GlassRegionPolicy';
 import { StorageKeys } from './StorageKeys';
 import { ThemePalette, Tokens } from './Tokens';
@@ -352,8 +353,8 @@ export class Mat {
   private static videoCtrlCache: uiMaterial.Material | undefined = undefined;
   private static videoCtrlStaticCache: uiMaterial.Material | undefined = undefined;
   private static overlayCache: uiMaterial.Material | undefined = undefined;
-  private static sheetCache: uiMaterial.Material | undefined = undefined;
-  private static thickCache: uiMaterial.Material | undefined = undefined;
+  private static sheetCache: uiMaterial.Material[] = [];
+  private static thickCache: uiMaterial.Material[] = [];
   private static dmComposeCache: uiMaterial.Material | undefined = undefined;
   private static dmComposeOverVideoCache: uiMaterial.Material | undefined = undefined;
   private static cachedQuality: string = '';
@@ -376,8 +377,8 @@ export class Mat {
     Mat.videoCtrlCache = undefined;
     Mat.videoCtrlStaticCache = undefined;
     Mat.overlayCache = undefined;
-    Mat.sheetCache = undefined;
-    Mat.thickCache = undefined;
+    Mat.sheetCache = [];
+    Mat.thickCache = [];
     Mat.dmComposeCache = undefined;
     Mat.dmComposeOverVideoCache = undefined;
     Mat.cachedQuality = '';
@@ -451,8 +452,8 @@ export class Mat {
       Mat.videoCtrlCache = undefined;
       Mat.videoCtrlStaticCache = undefined;
       Mat.overlayCache = undefined;
-      Mat.sheetCache = undefined;
-      Mat.thickCache = undefined;
+      Mat.sheetCache = [];
+      Mat.thickCache = [];
       Mat.dmComposeCache = undefined;
       Mat.dmComposeOverVideoCache = undefined;
       Mat.cachedQuality = q;
@@ -549,7 +550,8 @@ export class Mat {
     interactive: boolean,
     applyShadow: boolean,
     lightColor?: string,
-    colorInvert: boolean = false
+    colorInvert: boolean = false,
+    commentLight: boolean = false
   ): uiMaterial.Material {
     try {
       const opts: uiMaterial.ImmersiveOptions = {
@@ -561,7 +563,8 @@ export class Mat {
       if (tintColor !== undefined) {
         opts.materialColor = tintColor;
       }
-      const resolvedLight: string | null = resolveImmersiveLightEffectColor(interactive, lightColor);
+      // 只打开光源，抽屉仍保持非交互材质，避免按压形变。
+      const resolvedLight: string | null = commentLight ? '#CCFFFFFF' : resolveImmersiveLightEffectColor(interactive, lightColor);
       if (resolvedLight !== null) {
         const light: uiMaterial.LightEffectOptions = { color: resolvedLight };
         opts.lightEffect = light;
@@ -1322,12 +1325,13 @@ export class Mat {
     return Mat.overlayCache as uiMaterial.Material;
   }
 
-  static thick(glass: boolean, dark: boolean = Tokens.isDark, quality: string = '', strength?: number): uiMaterial.Material {
+  static thick(glass: boolean, dark: boolean = Tokens.isDark, quality: string = '', strength?: number, commentLight: boolean = false): uiMaterial.Material {
     if (!Mat.useNativeGlass(glass, true, quality)) {
       return uiMaterial.Material.empty;
     }
     const q: string = Mat.syncCache(dark, quality, strength);
-    if (Mat.thickCache === undefined) {
+    const slot: number = commentLight ? 1 : 0;
+    if (Mat.thickCache[slot] === undefined) {
       const s: number = Mat.resolveGlassStrength(strength);
       const t: number = s / 100;
       const isSoft: boolean = q === 'soft';
@@ -1337,34 +1341,37 @@ export class Mat {
       const alpha: number = dark
         ? (0xF7 - t * (0xF7 - (isSoft ? 0xE5 : 0xDB)))
         : (0xFC - t * (0xFC - (isSoft ? 0xEE : 0xE6)));
-      Mat.thickCache = Mat.make(
+      Mat.thickCache[slot] = Mat.make(
         style,
         '#' + Mat.hexAlpha(alpha) + (dark ? '1C2333' : 'FFFFFF'),
         false,
         true,
         undefined,
-        false
+        false,
+        commentLight
       );
     }
-    return Mat.thickCache as uiMaterial.Material;
+    return Mat.thickCache[slot];
   }
 
-  /** 半模态面板专用沉浸光感材质：温和响应全局强度同时严守面板文字可读性，全屏视频叠层（overVideo=true）保持高遮盖防画面透出；显式关闭 lightEffect 防止评论区/半模态按压出现光圈 */
+  /** 半模态面板专用沉浸光感材质：温和响应全局强度同时严守面板文字可读性，全屏视频叠层（overVideo=true）保持高遮盖防画面透出；仅评论抽屉可选开启触摸光圈 */
   static sheetMaterial(
     glass: boolean,
     dark: boolean = Tokens.isDark,
     quality: string = '',
     overVideo: boolean = false,
-    strength?: number
+    strength?: number,
+    commentLight: boolean = false
   ): uiMaterial.Material {
     if (!Mat.useNativeGlass(glass, true, quality)) {
       return uiMaterial.Material.empty;
     }
     if (overVideo) {
-      return Mat.thick(glass, dark, quality, strength);
+      return Mat.thick(glass, dark, quality, strength, commentLight);
     }
     const q: string = Mat.syncCache(dark, quality, strength);
-    if (Mat.sheetCache === undefined) {
+    const slot: number = commentLight ? 1 : 0;
+    if (Mat.sheetCache[slot] === undefined) {
       const s: number = Mat.resolveGlassStrength(strength);
       const t: number = s / 100;
       const isSoft: boolean = q === 'soft';
@@ -1379,16 +1386,17 @@ export class Mat {
       const alpha: number = dark
         ? Math.min(0xF5, (0xF2 - t * (0xF2 - 0xC2)) + (isSoft ? 0x0A : 0))
         : Math.min(0xFA, (0xFA - t * (0xFA - 0xCF)) + (isSoft ? 0x0A : 0));
-      Mat.sheetCache = Mat.make(
+      Mat.sheetCache[slot] = Mat.make(
         style,
         '#' + Mat.hexAlpha(alpha) + (dark ? '171B24' : 'F7F9FC'),
         false,
         true,
         undefined,
-        false
+        false,
+        commentLight
       );
     }
-    return Mat.sheetCache as uiMaterial.Material;
+    return Mat.sheetCache[slot];
   }
 
   /** 发弹幕界面专属沉浸液态玻璃材质：相比普通半模态拥有更高通透折射感，同时通过深浅色校色薄纱保证视频/直播画面与文字双重可读性；显式关闭 lightEffect 防止输入按压出现光圈 */
@@ -1976,7 +1984,8 @@ export class Mat {
         : (dark ? '#73000000' : '#400F172A'),
       borderWidth: 1,
       borderColor: effectiveGlass ? Mat.floatBorderColor(true, pal) : lineColor,
-      systemMaterial: native ? Mat.sheetMaterial(true, dark, '', overVideo, s) : uiMaterial.Material.empty,
+      systemMaterial: native ? Mat.sheetMaterial(true, dark, '', overVideo, s,
+        useCommentTouchLight(region, native, AppStorage.get<boolean>(StorageKeys.COMMENT_TOUCH_LIGHT) ?? false)) : uiMaterial.Material.empty,
       onDisappear: onDisappear
     };
     if (winW >= BREAKPOINT_SM_END) {

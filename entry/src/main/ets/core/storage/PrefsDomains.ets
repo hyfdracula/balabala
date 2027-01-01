@@ -36,6 +36,7 @@ const APPEARANCE_FIELDS: Set<string> = new Set<string>([
   'glassDockOn',
   'glassTopBarOn',
   'glassCommentOn',
+  'commentTouchLight',
   'glassSheetOn',
   'glassStoryRailOn',
   'motionMode',

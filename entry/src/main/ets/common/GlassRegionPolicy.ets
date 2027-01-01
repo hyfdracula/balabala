@@ -22,6 +22,10 @@ export const GLASS_STORY_RAIL_ON_DEFAULT: boolean = true;
 
 export const GLASS_REGION_COUNT: number = 5;
 
+export function useCommentTouchLight(region: GlassRegion, native: boolean, enabled: boolean): boolean {
+  return region === GLASS_REGION_COMMENT && native && enabled === true;
+}
+
 export interface GlassRegionFlags {
   glassDockOn: boolean;
   glassTopBarOn: boolean;
@@ -57,7 +61,7 @@ export const GLASS_REGION_OPTIONS: GlassRegionMeta[] = [
     id: GLASS_REGION_COMMENT,
     title: '评论区与楼中楼',
     shortLabel: '评论楼中楼',
-    desc: '播放页、竖屏连刷、动态、专栏与消息中的评论/楼中楼半模态抽屉、悬浮回复钮与弹出回复栏（关闭可去除评论抽屉按压光圈与玻璃折射）',
+    desc: '播放页、竖屏连刷、动态、专栏与消息中的评论/楼中楼半模态抽屉、悬浮回复钮与弹出回复栏（触摸光圈可在高级视觉与光感中单独开启）',
     toggleId: 'glass_region_toggle_comment'
   },
   {

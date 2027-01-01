@@ -1,0 +1,8 @@
+{
+  "case": "comment_touch_light",
+  "route": "settings_advanced_visual",
+  "toggle": "settings_av_comment_touch_light_toggle",
+  "open": "story_comment_btn",
+  "variants": ["default_off", "enabled", "comment_glass_off", "smooth", "over_video", "sub_reply", "ordinary_sheet"],
+  "restore": false
+}

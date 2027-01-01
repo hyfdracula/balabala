@@ -404,7 +404,8 @@ import {
   normalizeGlassRegionFlag,
   resolveRegionGlassActive,
   summarizeGlassRegionsSubtitle,
-  summarizeGlassRegionsValue
+  summarizeGlassRegionsValue,
+  useCommentTouchLight
 } from '../entry/src/main/ets/common/GlassRegionPolicy.ets';
 import {
   evaluateUpSpaceDockTransition,
@@ -623,6 +624,7 @@ import {
   buildShareImageCacheStem,
   buildShareImageFilename,
   buildShareImageRecordTitle,
+  buildShareImageTitle,
   buildShareImageResultMessage,
   canBatchShareImages,
   canTriggerBigImageShare,
@@ -50753,7 +50755,38 @@ describe('Suite 254: Dynamic & BigImageViewer Original Image System Share Pipeli
     assert.equal(buildShareImageFilename('https://i0.hdslb.com/bfs/new_dyn/anim.gif', 'gif'), buildShareImageCacheStem('https://i0.hdslb.com/bfs/new_dyn/anim.gif') + '.gif');
   });
 
-  it('deduplicates, preserves order, caps batch share count, and formats titles/progress/results and click guards', () => {
+  it('keeps single and batch image titles usable as filenames with the staged suffix (#904)', () => {
+    assert.equal(buildShareImageRecordTitle(0, 1, 'JPEG'), '哔哩哔哩图片.jpg');
+    assert.equal(buildShareImageRecordTitle(2, 9, '.PNG'), '哔哩哔哩图片_3_9.png');
+    assert.equal(buildShareImageRecordTitle(1, 2, 'gif'), '哔哩哔哩图片_2_2.gif');
+    assert.equal(buildShareImageTitle('A/B\\C:1', 'jpg'), 'A_B_C_1.jpg');
+    assert.equal(buildShareImageTitle('poster', '../jpg'), '');
+    assert.equal(buildShareImageFilename('pic.avif', 'avif'), '');
+    assert.equal(buildShareImageFilename('pic', '../file'), '');
+  });
+
+  it('does not stage unconverted or mislabeled bytes as a JPEG for sharing (#904)', async (t) => {
+    const { ImageSaveHelper } = await import('../entry/src/main/ets/common/ImageSaveHelper.ets');
+    const { ImageShareHelper } = await import('../entry/src/main/ets/common/ImageShareHelper.ets');
+    const avif = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 97, 118, 105, 102]).buffer;
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]).buffer;
+    const stage = () => ImageShareHelper['stageOneImage']('sandbox', 'https://i0.hdslb.com/bfs/pic.avif', 'test', 0);
+    let converted: ArrayBuffer | null = null;
+    let ext = 'avif';
+    t.mock.method(ImageSaveHelper, 'downloadOriginalImage', async () => ({ data: avif, ext }));
+    t.mock.method(ImageSaveHelper, 'transcodeImageToJpeg', async () => converted);
+    assert.equal(await stage(), null);
+    converted = avif;
+    assert.equal(await stage(), null);
+    converted = jpeg;
+    const result = await stage();
+    assert.equal(result?.ext, 'jpg');
+    assert.match(result?.filePath ?? '', /\.jpg$/);
+    ext = 'jpg';
+    assert.equal(await stage(), null);
+  });
+
+  it('deduplicates, preserves order, caps batch share count, and formats progress/results and click guards', () => {
     assert.equal(IMAGE_SHARE_CACHE_SUBDIR, 'share_images');
     assert.equal(IMAGE_SHARE_CACHE_MAX_FILES >= IMAGE_SHARE_MAX_BATCH_COUNT, true);
     assert.equal(IMAGE_SHARE_MAX_BATCH_COUNT, 20);
@@ -50782,8 +50815,6 @@ describe('Suite 254: Dynamic & BigImageViewer Original Image System Share Pipeli
     assert.equal(capped.urls.length, IMAGE_SHARE_MAX_BATCH_COUNT);
     assert.equal(capped.truncatedCount, 4);
 
-    assert.equal(buildShareImageRecordTitle(0, 1), '哔哩哔哩图片');
-    assert.equal(buildShareImageRecordTitle(2, 9), '哔哩哔哩图片 3/9');
     assert.equal(formatShareImageProgressText('download', 0, 1), '正在准备分享原图...');
     assert.equal(formatShareImageProgressText('download', 4, 9), '正在准备分享原图 4/9...');
     assert.equal(formatShareImageProgressText('open', 9, 9), '正在拉起系统分享...');
@@ -50817,6 +50848,11 @@ describe('Suite 254: Dynamic & BigImageViewer Original Image System Share Pipeli
     assert.equal(saveSrc.includes('static async downloadOriginalImage(rawUrl: string): Promise<DownloadedImage | null>'), true);
     assert.equal(saveSrc.includes('static async transcodeImageToJpeg(srcBuf: ArrayBuffer): Promise<ArrayBuffer | null>'), true);
 
+    assert.equal(helperSrc.includes('utd: utd.UniformDataType.IMAGE'), true);
+    assert.equal(helperSrc.includes('getUniformDataTypeByFilenameExtension'), false);
+    const posterSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareHelper.ets'), 'utf8');
+    assert.ok(posterSrc.includes('utd: utd.UniformDataType.IMAGE'));
+    assert.equal(posterSrc.match(/buildPosterRecord\(copy, assets.posterUri\)/g)?.length, 2);
     assert.equal(helperSrc.includes('resolveShareStorageBaseDir('), true);
     assert.equal(helperSrc.includes('systemShare.SharePreviewMode.DETAIL'), true);
     assert.equal(helperSrc.includes('systemShare.SharePreviewMode.DEFAULT'), true);
@@ -62623,6 +62659,7 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
       dirty.pureBlackDark = false;
       dirty.simpleSettingsMode = false;
       dirty.materialQuality = 'smooth';
+      dirty.commentTouchLight = true;
       dirty.glassCommentOn = false;
       dirty.glassSheetOn = false;
       dirty.playerPanelLayoutMode = PLAYER_PANEL_LAYOUT_BOTTOM_DUAL;
@@ -62632,6 +62669,7 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
       dirty.webDavPass = 'dav-pwd';
       dirty.aiApiKey = 'sk-test';
       PrefsStore.saveSettings(dirty);
+      assert.equal(PrefsStore.settings().commentTouchLight, true);
       PrefsStore.saveBlockedMids([999111]);
       PrefsStore.saveBlockedKeywords(['屏蔽词A']);
       PrefsStore.saveBangumiEpisodeSortDesc(true);
@@ -62651,6 +62689,7 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
       assert.equal(afterSafe.pureBlackDark, true);
       assert.equal(afterSafe.simpleSettingsMode, true);
       assert.equal(afterSafe.materialQuality, 'exquisite');
+      assert.equal(afterSafe.commentTouchLight, false);
       assert.equal(afterSafe.glassCommentOn, true);
       assert.equal(afterSafe.glassSheetOn, true);
       assert.equal(afterSafe.playerPanelLayoutMode, PLAYER_PANEL_LAYOUT_AUTO);
@@ -89480,4 +89519,63 @@ describe('Course navigation and background listening (#878 / #889)', () => {
     ] } });
     assert.deepEqual(detail?.lessons.map(l => l.playable), [false, false]);
   });
+});
+
+describe('#921 dynamic image parsing', () => {
+  const urls = Array.from({ length: 18 }, (_, i) => 'https://example.org/' + i + '.jpg');
+  const draw = { items: urls.map(src => ({ src })) };
+  const opus = { pics: urls.map(url => ({ url })) };
+  const raw = (major: object) => ({
+    id_str: '921', type: 'DYNAMIC_TYPE_DRAW', modules: { module_dynamic: { major } }
+  });
+
+  it('keeps all 18 images in order for both payloads and forwarded originals', () => {
+    for (const major of [{ draw }, { opus }]) {
+      const orig = raw(major);
+      assert.deepEqual(parseDynamicItem(orig)?.images, urls);
+      const forward = { id_str: '922', type: 'DYNAMIC_TYPE_FORWARD', modules: {}, orig };
+      assert.deepEqual(parseDynamicItem(forward)?.origItem?.images, urls);
+    }
+  });
+
+  it('counts only distinct valid images across both sources and bounds the combined list', () => {
+    const partial = { items: [{ src: '' }, ...draw.items.slice(0, 9)] };
+    assert.deepEqual(parseDynamicItem(raw({ draw: partial }))?.images, urls.slice(0, 9));
+    const extra = { pics: [...opus.pics, { url: 'https://example.org/extra.jpg' }] };
+    assert.deepEqual(parseDynamicItem(raw({ draw: partial, opus: extra }))?.images, urls);
+  });
+
+  it('keeps source precedence, fallback URLs and last-image geometry through batch sharing (#904/#921)', () => {
+    const items = [{ src: urls[0], url: urls[2] }, { url: urls[1] }];
+    const pics = urls.slice(2).map(url => ({ url, src: urls[0], width: 1200, height: 1800 }));
+    const images = parseDynamicItem(raw({ draw: { items }, opus: { pics } }))?.images ?? [];
+    assert.deepEqual(images, urls);
+    assert.equal(lookupDynamicImageRatio(images[17]), 1200 / 1800);
+    const batch = normalizeShareBatchImageUrls(images);
+    assert.deepEqual(batch.urls, urls);
+    assert.equal(batch.truncatedCount, 0);
+    assert.equal(buildShareImageRecordTitle(17, batch.urls.length, 'gif'), '哔哩哔哩图片_18_18.gif');
+  });
+});
+
+describe('Comment sheet touch light (#916)', () => {
+  it('requires native comment glass and explicit opt-in', () => {
+    assert.equal(useCommentTouchLight('comment', true, true), true);
+    assert.equal(useCommentTouchLight('comment', resolveRegionGlassActive(true, 'smooth', true), true), false);
+    assert.equal(useCommentTouchLight('comment', resolveRegionGlassActive(true, 'soft', false), true), false);
+    assert.equal(useCommentTouchLight('comment', true, false), false);
+    assert.equal(useCommentTouchLight('comment', false, true), false);
+    assert.equal(useCommentTouchLight('sheet', true, true), false);
+    assert.equal(SETTINGS_SEARCH_INDEX.find(it => it.id === 'sr_comment_touch_light')?.simpleId, 'advanced_visual');
+  });
+});
+
+it('keeps lit and unlit sheet materials separate for both regular and video sheets (#916)', () => {
+  const mat = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Mat.ets'), 'utf8');
+  for (const cache of ['sheetCache', 'thickCache']) {
+    assert.ok(mat.includes('Mat.' + cache + '[slot] = Mat.make('));
+    assert.equal(mat.split('Mat.' + cache + ' = [];').length - 1, 2);
+  }
+  assert.ok(mat.includes('Mat.thick(glass, dark, quality, strength, commentLight)'));
+  assert.ok(mat.includes('StorageKeys.COMMENT_TOUCH_LIGHT'));
 });

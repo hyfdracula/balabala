@@ -36,6 +36,7 @@ export const PREFS_TELEMETRY_PRIMITIVE_KEYS: string[] = [
   'glassDockOn',
   'glassTopBarOn',
   'glassCommentOn',
+  'commentTouchLight',
   'glassSheetOn',
   'glassStoryRailOn',
   'motionMode',

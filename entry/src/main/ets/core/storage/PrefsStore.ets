@@ -803,6 +803,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dockGlassStrength: number; // 0~100 全局沉浸光感强度（兼容沿用 dockGlassStrength 键名；默认 80，≥60 开启随底色自动变深反色，<60 切换固定高对比磨砂）
   glassDockOn: boolean; // 分区域沉浸光感开关：底部导航栏、平板侧边栏与迷你音频条（默认开启）
   glassTopBarOn: boolean; // 分区域沉浸光感开关：顶部悬浮导航栏、返回/操作圆钮与标题/分段胶囊（默认开启）
+  commentTouchLight: boolean;
   glassCommentOn: boolean; // 分区域沉浸光感开关：五端评论区与楼中楼抽屉、悬浮回复钮与弹出回复栏（默认开启）
   glassSheetOn: boolean; // 分区域沉浸光感开关：半模态弹窗、锚点下拉/卡片菜单、轻提示与悬浮浮卡（默认开启）
   glassStoryRailOn: boolean; // 分区域沉浸光感开关：竖屏连刷互动圆钮与全屏查看大图浮层（默认开启）
@@ -1292,6 +1293,7 @@ export function defaultAppSettings(): AppSettings {
     dockGlassStrength: DOCK_GLASS_STRENGTH_DEFAULT,
     glassDockOn: GLASS_DOCK_ON_DEFAULT,
     glassTopBarOn: GLASS_TOP_BAR_ON_DEFAULT,
+    commentTouchLight: false,
     glassCommentOn: GLASS_COMMENT_ON_DEFAULT,
     glassSheetOn: GLASS_SHEET_ON_DEFAULT,
     glassStoryRailOn: GLASS_STORY_RAIL_ON_DEFAULT,
@@ -2461,6 +2463,7 @@ export class PrefsStore {
         out.dockGlassStrength = normalizeDockGlassStrength(mergeNum('dockGlassStrength', def.dockGlassStrength));
         out.glassDockOn = mergeBool('glassDockOn', def.glassDockOn);
         out.glassTopBarOn = mergeBool('glassTopBarOn', def.glassTopBarOn);
+        out.commentTouchLight = mergeBool('commentTouchLight', def.commentTouchLight);
         out.glassCommentOn = mergeBool('glassCommentOn', def.glassCommentOn);
         out.glassSheetOn = mergeBool('glassSheetOn', def.glassSheetOn);
         out.glassStoryRailOn = mergeBool('glassStoryRailOn', def.glassStoryRailOn);
@@ -3585,6 +3588,7 @@ export class PrefsStore {
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
     next.glassDockOn = normalizeGlassRegionFlag(next.glassDockOn, GLASS_DOCK_ON_DEFAULT);
     next.glassTopBarOn = normalizeGlassRegionFlag(next.glassTopBarOn, GLASS_TOP_BAR_ON_DEFAULT);
+    next.commentTouchLight = next.commentTouchLight === true;
     next.glassCommentOn = normalizeGlassRegionFlag(next.glassCommentOn, GLASS_COMMENT_ON_DEFAULT);
     next.glassSheetOn = normalizeGlassRegionFlag(next.glassSheetOn, GLASS_SHEET_ON_DEFAULT);
     next.glassStoryRailOn = normalizeGlassRegionFlag(next.glassStoryRailOn, GLASS_STORY_RAIL_ON_DEFAULT);
@@ -4090,6 +4094,7 @@ export class PrefsStore {
     const resolvedGlassStoryRailOn: boolean = normalizeGlassRegionFlag(cfg.glassStoryRailOn, GLASS_STORY_RAIL_ON_DEFAULT);
     AppStorage.setOrCreate(StorageKeys.GLASS_DOCK_ON, resolvedGlassDockOn);
     AppStorage.setOrCreate(StorageKeys.GLASS_TOP_BAR_ON, resolvedGlassTopBarOn);
+    AppStorage.setOrCreate(StorageKeys.COMMENT_TOUCH_LIGHT, cfg.commentTouchLight === true);
     AppStorage.setOrCreate(StorageKeys.GLASS_COMMENT_ON, resolvedGlassCommentOn);
     AppStorage.setOrCreate(StorageKeys.GLASS_SHEET_ON, resolvedGlassSheetOn);
     AppStorage.setOrCreate(StorageKeys.GLASS_STORY_RAIL_ON, resolvedGlassStoryRailOn);
@@ -6454,6 +6459,7 @@ export class PrefsStore {
       next.glassTopBarOn !== prev.glassTopBarOn ||
       next.glassDockOn !== prev.glassDockOn ||
       next.glassStoryRailOn !== prev.glassStoryRailOn ||
+      next.commentTouchLight !== prev.commentTouchLight ||
       next.glassCommentOn !== prev.glassCommentOn ||
       next.glassSheetOn !== prev.glassSheetOn ||
       next.commentSendImmersive !== prev.commentSendImmersive;

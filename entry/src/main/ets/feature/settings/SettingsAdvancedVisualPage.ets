@@ -2218,6 +2218,21 @@ export struct SettingsAdvancedVisualPage {
                 onTap: () => { this.openSheet('glassRegions'); }
               })
                 .id('settings_av_glass_regions_row')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.sun_max'),
+                title: '评论区触摸光圈',
+                subtitle: this.dockGlowActive() && this.cfg.glassCommentOn
+                  ? '在评论或楼中楼抽屉中按住时，指尖会出现白色光晕'
+                  : '需开启沉浸光感和分区域中的「评论区与楼中楼」',
+                isOn: this.cfg.commentTouchLight,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_skin', 80),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.commentTouchLight = v; });
+                }
+              })
+                .id('settings_av_comment_touch_light_toggle')
             }
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))

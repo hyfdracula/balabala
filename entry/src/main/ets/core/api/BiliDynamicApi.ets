@@ -708,6 +708,28 @@ function extractUpowerQaFromText(text: string, authorMid: number): DynamicQaJump
   return undefined;
 }
 
+const MAX_DYNAMIC_IMAGES: number = 18;
+
+// draw 优先 src，opus 优先 url。两个来源共享同一个按出现顺序去重的图库。
+function appendDynamicImages(images: string[], items: Object | undefined, primary: string): void {
+  if (!Array.isArray(items)) {
+    return;
+  }
+  const fallback: string = primary === 'src' ? 'url' : 'src';
+  for (let i = 0; i < items.length && images.length < MAX_DYNAMIC_IMAGES; i++) {
+    const pic: Record<string, Object> | null = asObj(items[i] as Object);
+    if (pic === null) {
+      continue;
+    }
+    const preferred: string = asStr(pic[primary]).trim();
+    const src: string = Format.imgUrl(preferred !== '' ? preferred : asStr(pic[fallback]).trim(), 640);
+    if (src !== '' && images.indexOf(src) < 0) {
+      images.push(src);
+      rememberDynamicImageRatio(src, asNum(pic['width'], 0), asNum(pic['height'], 0));
+    }
+  }
+}
+
 export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): DynamicFeedItem | null {
   const id: string = resolveRawDynamicId(raw);
   if (id === '' && depth === 0) {
@@ -835,20 +857,7 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
       }
       const draw: Record<string, Object> | null = asObj(major['draw']);
       if (draw !== null) {
-        const items = draw['items'];
-        if (Array.isArray(items)) {
-          for (let i = 0; i < items.length && images.length < 9; i++) {
-            const p: Record<string, Object> | null = asObj(items[i] as Object);
-            if (p !== null) {
-              const rawSrc: string = asStr(p['src']) !== '' ? asStr(p['src']) : asStr(p['url']);
-              const src: string = Format.imgUrl(rawSrc, 640);
-              if (src !== '' && images.indexOf(src) < 0) {
-                images.push(src);
-                rememberDynamicImageRatio(src, asNum(p['width'], 0), asNum(p['height'], 0));
-              }
-            }
-          }
-        }
+        appendDynamicImages(images, draw['items'], 'src');
       }
       const opus: Record<string, Object> | null = asObj(major['opus']);
       if (opus !== null) {
@@ -872,20 +881,7 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
             text = opusTitle;
           }
         }
-        const pics = opus['pics'];
-        if (Array.isArray(pics)) {
-          for (let i = 0; i < pics.length && images.length < 9; i++) {
-            const p: Record<string, Object> | null = asObj(pics[i] as Object);
-            if (p !== null) {
-              const rawUrl: string = asStr(p['url']) !== '' ? asStr(p['url']) : asStr(p['src']);
-              const src: string = Format.imgUrl(rawUrl, 640);
-              if (src !== '' && images.indexOf(src) < 0) {
-                images.push(src);
-                rememberDynamicImageRatio(src, asNum(p['width'], 0), asNum(p['height'], 0));
-              }
-            }
-          }
-        }
+        appendDynamicImages(images, opus['pics'], 'url');
       }
       const articleObj: Record<string, Object> | null = asObj(major['article']);
       if (articleObj !== null && opus === null) {

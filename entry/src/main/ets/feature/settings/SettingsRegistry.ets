@@ -74,7 +74,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '外观与显示',
     items: [
       { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片样式与首页封面比例、顶栏底栏、动态更新数量与触感' },
-      { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、分区域光感开关、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
+      { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、分区域光感开关、评论区触摸光圈、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
       { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 70 款样式配色自由定制（含白框字标与纯线单色）' },
       { id: 'desktop_widget', title: '桌面小卡片', subtitle: '鸿蒙原生桌面服务卡片（哔哩推荐 2×2/2×4/4×4 与快捷直达 2×2/2×4）' }
     ]
@@ -388,6 +388,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '外观与显示',
     route: 'settings_advanced_visual',
     anchorId: 'player_glass',
+    basic: false,
+    simpleId: 'advanced_visual'
+  },
+  {
+    id: 'sr_comment_touch_light',
+    title: '评论区触摸光圈',
+    simpleTitle: '评论区触摸光圈',
+    subtitle: '外观与显示 → 高级视觉与光感',
+    keywords: '评论区 光影反馈 触摸位置 白色高亮 按压光圈 光晕 触控光效 楼中楼 沉浸光感',
+    group: '外观与显示',
+    route: 'settings_advanced_visual',
+    anchorId: 'glass_regions',
     basic: false,
     simpleId: 'advanced_visual'
   },
