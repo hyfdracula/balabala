@@ -11,7 +11,7 @@ import { PAGE_SPEED_ELEGANT, PAGE_SPEED_FAST, normalizePageSpeed } from '../../c
  *    - 保持播放页根容器 scale=1 / ty=0，杜绝旧版 scale=0.96 + ty=24 将黑色顶栏下拉 41vp 露出亮色白缝；
  *    - 进场柔和幕布 + 封面先起飞再平滑揭幕播放页内容 + 状态栏反色对准封面贴顶时机；
  *    - 退场 38ms 上限异步捕获当前实播帧，在飞行前半程柔和交叉溶解回静态封面，彻底消除实时画面硬切封面；
- *    - 飞行层滞留至 >=86% 落位后再柔溶并配合 O(1) 源卡片隐藏/显露，消除半空重影与双图闪烁；
+ *    - 进入时隐藏源封面，返回时保留原卡片作为落点，飞行层靠近落点后再柔溶；
  * 3. 临界阻尼零过冲物理弹簧：灵动档采用阻尼 >= 0.95 的柔顺阻尼弹簧，告别欠阻尼撞边回弹与慢尾阻塞。
  */
 
@@ -86,7 +86,6 @@ export interface PlayerHeroPopChoreography {
   snapDissolveDurMs: number;
   flyTailDelayMs: number;
   flyTailDurMs: number;
-  sourceRevealDelayMs: number;
   leaveDarkBarDelayMs: number;
   underlayStartScale: number;
   flyerBgColor: string;
@@ -244,12 +243,12 @@ export function resolvePlayerHeroCurveParams(speed: string | undefined, isPush: 
     return { response: 0.38, damping: 0.96 };
   }
   if (s === PAGE_SPEED_FAST) {
-    return { response: 0.22, damping: 0.98 };
+    return { response: 0.24, damping: 0.98 };
   }
   if (s === PAGE_SPEED_ELEGANT) {
-    return { response: 0.56, damping: 0.96 };
+    return { response: 0.68, damping: 0.96 };
   }
-  return { response: 0.34, damping: 0.97 };
+  return { response: 0.40, damping: 0.97 };
 }
 
 /**
@@ -332,7 +331,6 @@ export function resolvePlayerHeroPopChoreography(
   const doDissolve: boolean = !toPip && hasLiveSnap;
   const flyTailDelayMs: number = Math.max(0, Math.round(dur * 0.88));
   const flyTailDurMs: number = Math.max(42, Math.round(dur * 0.16));
-  const sourceRevealDelayMs: number = Math.max(0, Math.min(flyTailDelayMs - 6, Math.round(dur * 0.85)));
   const visualSettleMs: number = flyTailDelayMs + flyTailDurMs + 16;
   return {
     scrimStartAlpha: themeDark ? 0.26 : 0.13,
@@ -342,9 +340,9 @@ export function resolvePlayerHeroPopChoreography(
     snapDissolveDurMs: doDissolve ? Math.max(82, Math.round(dur * 0.46)) : 0,
     flyTailDelayMs: flyTailDelayMs,
     flyTailDurMs: flyTailDurMs,
-    sourceRevealDelayMs: sourceRevealDelayMs,
     leaveDarkBarDelayMs: Math.max(28, Math.round(dur * 0.36)),
-    underlayStartScale: 0.972,
+    // 卡片返回保持首页静止。避免加载完成的封面随整页缩放，落点与测量位置不一致。
+    underlayStartScale: toPip ? 0.972 : 1,
     flyerBgColor: resolvePlayerHeroFlyerBg(themeDark),
     visualSettleMs: visualSettleMs,
     fallbackMs: Math.max(dur + 320, visualSettleMs + 220)

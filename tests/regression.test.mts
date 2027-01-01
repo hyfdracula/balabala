@@ -61676,6 +61676,71 @@ describe('Suite 321: Sub-Reply bindSheet Keyboard Avoid & Layered Back Parity Ac
 // ============================================================================
 describe('Suite 322: Bidirectional Video Hero Anti-Flash, Zero-Stretch & Smooth Dark Slide (#713)', () => {
 
+  it('keeps the original route stack and avoids rebuilding the shell title on pop (#924)', () => {
+    const index = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    assert.ok(index.includes('private readonly navHostStack: NavPathStack = this.stack;'));
+    assert.ok(index.includes('Navigation(this.navHostStack)'));
+    assert.equal(index.match(/new NavPathStack\(\)/g)?.length, 1);
+    assert.ok(index.includes('this.shellTitleBar();'));
+    const page = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const handoff = page.slice(page.indexOf('private performBackgroundListenHandoff('), page.indexOf('private tryAutoBgListenOnLeave('));
+    assert.match(handoff, /Motion\.beginTransitionPriority\('player_hero_pop', 900\);[\s\S]*?this\.persistCurrentProgressNow\(/);
+  });
+
+  it('coalesces progress overlay invalidations during return and publishes immediately outside it (#924)', async (t) => {
+    const writes: number[] = [];
+    const storage = globalThis.AppStorage;
+    const publish = storage.setOrCreate.bind(storage);
+    t.mock.method(storage, 'setOrCreate', (key: string, value: unknown) => {
+      if (key === StorageKeys.WATCH_PROGRESS_REV) writes.push(Number(value));
+      else publish(key, value);
+    });
+    PrefsStore.bumpWatchProgressRev();
+    assert.equal(writes.length, 1);
+    Motion.beginTransitionPriority('player_hero_pop', 900);
+    try {
+      PrefsStore.bumpWatchProgressRev();
+      PrefsStore.bumpWatchProgressRev();
+      assert.equal(writes.length, 1);
+    } finally {
+      Motion.endTransitionPriority('player_hero_pop');
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes, [writes[0], writes[0] + 2]);
+    PrefsStore.bumpWatchProgressRev();
+    assert.equal(writes.length, 3);
+  });
+
+  it('keeps the destination cover visible throughout card return and leaves PiP independent (#924)', () => {
+    for (const duration of [182, 350, 595]) {
+      for (const live of [false, true]) {
+        const card = resolvePlayerHeroPopChoreography(duration, false, false, live);
+        assert.equal(card.underlayStartScale, 1);
+        assert.equal(card.snapDissolveDurMs > 0, live);
+        assert.ok(card.pageExitDurMs < card.flyTailDelayMs);
+        const pip = resolvePlayerHeroPopChoreography(duration, true, true, live);
+        assert.equal(pip.underlayStartScale, 0.972);
+        assert.equal(pip.snapDissolveDurMs, 0);
+      }
+    }
+    const page = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const pop = page.slice(page.indexOf('runPop: (proxy:'), page.indexOf('onPopEnded: (ok?'));
+    assert.ok(pop.includes('HeroTransition.clearHiddenSourceNode()'));
+    assert.ok(!pop.includes('setSourceNodeHidden(') && !pop.includes('hero.sourceReveal'));
+    assert.ok(page.slice(page.indexOf('runPush: (proxy:'), page.indexOf('runPop: (proxy:')).includes('setSourceNodeHidden('));
+    assert.ok(pop.includes('resolvePlayerHeroCurveParams('));
+  });
+
+  it('restores the 1.8.12 response for card returns without restoring underdamped bounce (#924)', () => {
+    for (const [speed, response] of [[PAGE_SPEED_FAST, 0.24], [PAGE_SPEED_BALANCED, 0.40],
+      [PAGE_SPEED_ELEGANT, 0.68]] as const) {
+      const close = resolvePlayerHeroCurveParams(speed, false);
+      assert.equal(close.response, response);
+      assert.ok(close.damping >= 0.95 && close.damping <= 1);
+    }
+    assert.equal(resolvePlayerHeroCurveParams(PAGE_SPEED_BALANCED, true).response, 0.38);
+  });
+
   it('returns common cards using a fixed-size surface with centered, uniform cropping (#912)', () => {
     const stage = { left: 0, top: 40, width: 390, height: 219 };
     for (const [width, height] of [[178, 103], [118, 76], [148, 92], [200, 103]]) {
@@ -61770,7 +61835,7 @@ describe('Suite 322: Bidirectional Video Hero Anti-Flash, Zero-Stretch & Smooth 
     const popCardWithSnap = resolvePlayerHeroPopChoreography(350, false, false, true);
     assert.ok(popCardWithSnap.pageExitDurMs >= 200, 'pop page fade should avoid harsh 161ms luminance shock');
     assert.ok(popCardWithSnap.snapDissolveDurMs > 0 && popCardWithSnap.snapDissolveDelayMs > 0);
-    assert.ok(popCardWithSnap.sourceRevealDelayMs < popCardWithSnap.flyTailDelayMs, 'source card must reveal before flyer fades out');
+    assert.equal(popCardWithSnap.underlayStartScale, 1, 'the source remains visible at its measured position');
     assert.ok(popCardWithSnap.flyTailDelayMs >= Math.round(350 * 0.85), 'flyer must stay opaque until near landing');
     assert.ok(popCardWithSnap.leaveDarkBarDelayMs < popCardWithSnap.pageExitDurMs);
 
@@ -61856,7 +61921,7 @@ describe('Suite 322: Bidirectional Video Hero Anti-Flash, Zero-Stretch & Smooth 
     assert.equal(playerSrc.includes('.renderGroup(!this.heroFlyUseBoxMorph)'), true);
     assert.equal(playerSrc.includes("this.sessionScope.schedulePage('hero.darkBar'"), true);
     assert.equal(playerSrc.includes("this.sessionScope.schedulePage('hero.leaveDarkBar'"), true);
-    assert.equal(playerSrc.includes("this.sessionScope.schedulePage('hero.sourceReveal'"), true);
+    assert.equal(playerSrc.includes("this.sessionScope.schedulePage('hero.sourceReveal'"), false);
     assert.equal(playerSrc.includes('if (!clearToHome && !openPlayerPage) {\n      this.commitPopWithHeroPrep(hadPushInFlight, doPop);') ||
       playerSrc.includes('if (!clearToHome && !openPlayerPage) {\r\n      this.commitPopWithHeroPrep(hadPushInFlight, doPop);'), true);
     // Preserve #700 early-reveal/renderGroup and #706 paused bg-listen toast

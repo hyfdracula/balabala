@@ -5809,7 +5809,17 @@ export class PrefsStore {
 
   static bumpWatchProgressRev(): void {
     PrefsStore.watchProgressRevSeq += 1;
-    AppStorage.setOrCreate(StorageKeys.WATCH_PROGRESS_REV, PrefsStore.watchProgressRevSeq);
+    const rev: number = PrefsStore.watchProgressRevSeq;
+    if (Motion.remainingTransitionMs('player_hero_pop') > 0) {
+      // 进度已写入缓存。只推迟封面进度条的全局刷新，连续更新只发布最后一次。
+      void Motion.awaitTransitionSettle(900).then(() => {
+        if (rev === PrefsStore.watchProgressRevSeq) {
+          AppStorage.setOrCreate(StorageKeys.WATCH_PROGRESS_REV, rev);
+        }
+      });
+      return;
+    }
+    AppStorage.setOrCreate(StorageKeys.WATCH_PROGRESS_REV, rev);
   }
 
   static loadProgressSec(bvid: string, cid: number = 0): number {

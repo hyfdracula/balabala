@@ -241,6 +241,8 @@ interface BigImgNaturalSize {
 @Component
 struct Index {
   @Provide('stack') stack: NavPathStack = new NavPathStack();
+  // Navigation 自行监听路由变化。固定同一实例，避免每次出栈都重建原生标题栏的自定义内容。
+  private readonly navHostStack: NavPathStack = this.stack;
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('playerFullscreenActive') playerFullscreenActive: boolean = false;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -4695,7 +4697,7 @@ struct Index {
       if (!this.privacyAccepted) {
         this.privacyGateView()
       } else {
-        Navigation(this.stack) {
+        Navigation(this.navHostStack) {
         Stack() {
           ForEach([this.themeRev], (_rev: number) => {
             ShellPage()

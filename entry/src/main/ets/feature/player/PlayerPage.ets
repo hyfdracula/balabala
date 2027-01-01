@@ -1048,6 +1048,7 @@ import { IDLE_SHEET_OPTS, FlyerTransform, StageCoverLayout, CommentTimestampJump
 import {
   HeroPopSurfaceSnapPolicy,
   PlayerHeroFlyerPlan,
+  PlayerHeroSpringCurveParams,
   PlayerHeroReturnCrop,
   PlayerHeroPopChoreography,
   PlayerHeroPushChoreography,
@@ -1055,6 +1056,7 @@ import {
   resolveHeroPushEffectiveSurfaceMountDelayMs,
   resolvePlayerInfoPanelRevealFadeMs,
   resolvePlayerHeroFlyerBg,
+  resolvePlayerHeroCurveParams,
   resolvePlayerHeroFlyerPlan,
   resolvePlayerHeroReturnCrop,
   resolvePlayerHeroFlyerSurfaceBg,
@@ -5423,12 +5425,15 @@ export struct PlayerPage {
           toPip,
           this.heroPopSnap !== null
         );
-        if (!toPip && this.heroSource !== null) {
-          HeroTransition.setSourceNodeHidden(this.heroSource.nodeId, true);
+        // 播放页淡出时原卡片已在下方。不要等飞行层临近落点才恢复封面。
+        if (!toPip) {
+          HeroTransition.clearHiddenSourceNode();
         }
 
-        this.flushStartFrame(() => {
-          HeroTransition.applyActiveUnderlayScale(choreo.underlayStartScale);
+        const applyStart = (): void => {
+          if (choreo.underlayStartScale !== 1) {
+            HeroTransition.applyActiveUnderlayScale(choreo.underlayStartScale);
+          }
           this.heroFlyCover = this.resolvedStageCover();
           this.heroPopFrozen = true;
           this.heroFlyCropped = crop !== null;
@@ -5453,7 +5458,13 @@ export struct PlayerPage {
           this.heroPageOpacity = 1;
           this.heroOverlayOpacity = 1;
           this.heroActive = true;
-        });
+        };
+        if (toPip) {
+          this.flushStartFrame(applyStart);
+        } else {
+          // animateTo 在进入动画闭包前提交起始布局，避免再做一次零时长同步布局。
+          applyStart();
+        }
 
         const useSpringClose: boolean = Motion.isFlagship(this.motionMode);
         if (useSpringClose) {
@@ -5465,9 +5476,6 @@ export struct PlayerPage {
           done();
         });
         if (!toPip) {
-          this.sessionScope.schedulePage('hero.sourceReveal', choreo.sourceRevealDelayMs, () => {
-            HeroTransition.clearHiddenSourceNode();
-          });
           this.sessionScope.schedulePage('hero.leaveDarkBar', choreo.leaveDarkBarDelayMs, () => {
             if (!this.pageDisposed && this.popCommitted) {
               SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
@@ -5480,9 +5488,10 @@ export struct PlayerPage {
         }
 
         try {
-          // 120Hz 高优先级临界阻尼零过冲归位（实播帧柔溶回封面 + 源卡片无重影衔接 + 底层首页平滑回弹归位）
+          // 仅卡片返回使用 1.8.12 的响应时长，保留高阻尼，避免共享曲线影响搜索、Story 和小窗。
+          const spring: PlayerHeroSpringCurveParams = resolvePlayerHeroCurveParams(Motion.currentAnimSpeed(), false);
           this.getUIContext().animateTo(useSpringClose ? {
-            curve: HeroTransition.playerCloseCurveFor(),
+            curve: toPip ? HeroTransition.playerCloseCurveFor() : curves.springMotion(spring.response, spring.damping),
             expectedFrameRateRange: Motion.highPriorityFrameRate(),
             onFinish: () => {
               done();
@@ -5517,7 +5526,9 @@ export struct PlayerPage {
               this.heroFlyRadius = endPlan.radius;
             }
             this.heroScrimAlpha = 0;
-            HeroTransition.applyActiveUnderlayScale(1.0);
+            if (choreo.underlayStartScale !== 1) {
+              HeroTransition.applyActiveUnderlayScale(1.0);
+            }
           });
           this.getUIContext().animateTo({
             duration: choreo.pageExitDurMs,
@@ -5526,14 +5537,16 @@ export struct PlayerPage {
           }, () => {
             this.heroPageOpacity = 0;
           });
-          // 播控叠层先于整页更快淡出，让退场焦点回到实播帧/封面归位，杜绝进度条信息滞留闪跳
-          this.getUIContext().animateTo({
-            duration: choreo.overlayExitDurMs,
-            curve: Motion.smoothDecelFor(),
-            expectedFrameRateRange: Motion.highPriorityFrameRate()
-          }, () => {
-            this.heroOverlayOpacity = 0;
-          });
+          // 返回卡片时让控件跟随整页淡出，避免在页面缓存内部再逐帧刷新一层。
+          if (toPip) {
+            this.getUIContext().animateTo({
+              duration: choreo.overlayExitDurMs,
+              curve: Motion.smoothDecelFor(),
+              expectedFrameRateRange: Motion.highPriorityFrameRate()
+            }, () => {
+              this.heroOverlayOpacity = 0;
+            });
+          }
           if (!toPip && this.heroPopSnap !== null && choreo.snapDissolveDurMs > 0) {
             this.getUIContext().animateTo({
               duration: choreo.snapDissolveDurMs,
@@ -10956,6 +10969,7 @@ export struct PlayerPage {
     this.fsFloatingPanel = '';
     this.layoutAdjustOpen = false;
     this.resetTransientGestureState();
+    Motion.beginTransitionPriority('player_hero_pop', 900);
     this.persistCurrentProgressNow();
     this.progressPersistedOnExit = true;
     const livePosNow: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
@@ -10992,7 +11006,6 @@ export struct PlayerPage {
     const wasFullscreen: boolean = this.isFullscreen;
     this.popCommitted = true;
     this.pageActive = false;
-    Motion.beginTransitionPriority('player_hero_pop', 900);
     this.bgListenState.reset();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     if (wasFullscreen) {
