@@ -959,6 +959,9 @@ export struct InAppPipOverlay {
   }
 
   private resolvePipHdrBoost(controllerHdr: boolean, ctrl: AvPlayerController | null): boolean {
+    if (this.payload !== undefined && this.payload.isLive === true) {
+      return controllerHdr;
+    }
     const cfg: AppSettings = PrefsStore.settings();
     const bundle: PlayStreamBundle | null = ctrl !== null ? ctrl.getActiveStreamBundle() : this.handoffBundle;
     const bundleCanDv: boolean = bundle === null || canBundlePlayDolbyVision(

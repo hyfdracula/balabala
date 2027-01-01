@@ -73,6 +73,7 @@ import {
   getVpeSdr2HdrProbeTier,
   hasAnySdrColorHardwareSupport,
   isNativeSystemAiHdrConfirmedReady,
+  VPE_PROBE_TIER_EXACT,
   isSdrColorModeSelectable,
   isSystemAiHdrProbeDone,
   isVpeSdr2HdrHardwareSupported,
@@ -523,12 +524,12 @@ const SDR_FULL_COLOR_OPTS: PickOption[] = [
   {
     id: SDR_FULL_COLOR_AI_HDR,
     label: '系统 AI-HDR（原生轻量）',
-    desc: '优先启用鸿蒙 HdrType.AIHDR 原生提亮（支持 4K 且零额外解码开销）；若屏幕未上报 VIDEO_AIHDR 或系统侧未开启画质增强，\u22643000\u00d73000 视频将自动桥接硬件 VPE BT.2020 升转生效'
+    desc: '优先使用系统 AI-HDR 提亮，支持 4K。系统通道未激活时，符合条件的视频会尝试 VPE 增强。'
   },
   {
     id: SDR_FULL_COLOR_VPE_BT2020,
     label: 'VPE 硬件 BT.2020 HLG（真转换）',
-    desc: '调用鸿蒙 VPE 硬件管线将 SDR 实时升转为 BT.2020 HLG 10-bit 并开启 HDR 峰值提亮；超 3000×3000（如 4K）或不支持设备自动回退系统 AI-HDR / 原 SDR'
+    desc: '通过硬件将 SDR 视频转换为 BT.2020。分辨率超限或转换失败时尝试系统 AI-HDR，若不可用则保持原生 SDR。'
   }
 ];
 
@@ -769,7 +770,9 @@ export struct SettingsPlayerPage {
     if (this.aiHdrSupported && this.sysAiHdrEnabled !== null) {
       parts.push('系统全彩：' + (this.sysAiHdrEnabled ? '已开启' : '未开启'));
     }
-    parts.push('VPE BT.2020：' + (this.vpeHardwareSupported ? '支持' : '不支持'));
+    const vpeSummary: string = this.vpeProbeTier >= VPE_PROBE_TIER_EXACT
+      ? '支持' : (this.vpeHardwareSupported ? '兼容尝试' : '不支持');
+    parts.push('VPE BT.2020：' + vpeSummary);
     return parts.join(' · ');
   }
 
@@ -800,6 +803,9 @@ export struct SettingsPlayerPage {
     if (this.cfg.sdrFullColorPip) {
       scopes.push('小窗');
     }
+    if (mode === SDR_FULL_COLOR_AI_HDR && !this.sysAiHdrDone && !this.aiHdrDisplaySupported) {
+      return '已选择系统 AI-HDR，正在确认系统状态 · ' + hw;
+    }
     if (mode === SDR_FULL_COLOR_AI_HDR && !isNativeSystemAiHdrConfirmedReady(
       this.aiHdrDisplaySupported,
       this.sysAiHdrEnabled,
@@ -808,11 +814,11 @@ export struct SettingsPlayerPage {
       this.sysAiHdrDone
     )) {
       const bridgeNote: string = this.vpeHardwareSupported
-        ? '系统侧未激活，\u22643000px 将自动桥接硬件 VPE BT.2020 生效'
+        ? '系统通道未激活，符合条件的视频会尝试 VPE 增强'
         : '系统侧未激活，请在系统显示设置中打开画质增强';
-      return '已开启「系统 AI-HDR」（' + bridgeNote + '）· 范围：' + scopes.join(' / ') + '；' + hw;
+      return '已选择「系统 AI-HDR」（' + bridgeNote + '）· 范围：' + scopes.join(' / ') + '；' + hw;
     }
-    return '已开启「' + sdrFullColorShortLabel(mode) + '」· 范围：' + scopes.join(' / ') + '（原生 HDR 视频仍优先原生管线，运行时会增加耗电）；' + hw;
+    return '已选择「' + sdrFullColorShortLabel(mode) + '」· 范围：' + scopes.join(' / ') + '（原生 HDR 视频仍优先原生管线，运行时会增加耗电）；' + hw;
   }
 
   private syncFromStore(): void {
@@ -2547,7 +2553,7 @@ export struct SettingsPlayerPage {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
-                Text('系统 AI-HDR 需屏幕硬件上报 VIDEO_AIHDR（如 Mate 80 / Mate 90 系列等），VPE BT.2020 需系统开放 VPE SDR2HDR 硬件转换插件。普通原生 HDR / HDR Vivid 视频不受影响，仍通过上方「HDR 高动态范围播放」正常以原生 HDR 播放。')
+                Text('系统 AI-HDR 的可用性取决于设备和系统画质增强开关。VPE 能否转换还取决于当前视频格式。原生 HDR 视频优先使用原有画质。')
                   .fontSize(11.5)
                   .fontColor(Tokens.dim2)
                   .lineHeight(16.5)

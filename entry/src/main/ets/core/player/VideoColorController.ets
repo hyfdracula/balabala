@@ -140,7 +140,7 @@ export interface EffectiveColorPlan {
   hdrBrightness: number;
   hdrType: HdrType;
   wantWideGamut: boolean;
-  effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'off'
+  effectiveMode: string; // 实际通道或 AI-HDR 待定、未激活状态
 }
 
 export function createDefaultColorPlan(): EffectiveColorPlan {
@@ -261,21 +261,12 @@ const colorCapabilityListeners: Set<() => void> = new Set<() => void>();
 let globalSysAiHdrUnsub: (() => void) | null = null;
 let lastForegroundAiHdrRefreshTs: number = 0;
 
-/**
- * 系统 AI-HDR 探测瞬时态结果（冷启 `videoProcessing.getStatus()` 偶尔返回 aiHdrEnabled=0，
- * 之后随系统服务就绪又变为 1 - 反馈日志已实证）不能永久落盘为「关闭」：
- * 当读到 `false` 而当前屏幕未上报 VIDEO_AIHDR（兼容放行档）时，若此前尚未确认过开启，则保持
- * `null`（待定，`sysAiHdrProbeDone=false`，`isNativeSystemAiHdrConfirmedReady` 返回 true 以继续
- * 下发 HdrType.AIHDR，底层非 AIHDR 机型仍安全回退 HdrType.DEFAULT）；4s 后复核仍为 false 时
- * 确认落盘关闭（系统开关确实关闭时保留 VPE 自动桥接与准确提示）；已确认关闭后再次探测到 false
- * 保持关闭，只有系统推送/复核转 true 或此前已确认开启后回落 false 才更新最终状态。
- */
+// 兼容机型启动时的冷读或与开启通知冲突的查询仅延时复核一次。
+// 等待首次确认时保留直连 Surface，收到开启结果再提交 AIHDR 亮度。
 const SYS_AI_HDR_FALSE_RECHECK_MS: number = 4000;
 
 function isCompatAiHdrProfile(dispAiHdr: boolean, dispHdr: boolean, dispBt2020: boolean, vpeTier: number): boolean {
-  return dispAiHdr ||
-    shouldProbeSystemAiHdr(dispAiHdr, dispHdr, dispBt2020, vpeTier) &&
-      vpeTier >= VPE_PROBE_TIER_ENGINE_FALLBACK && dispHdr && dispBt2020;
+  return !dispAiHdr && shouldProbeSystemAiHdr(dispAiHdr, dispHdr, dispBt2020, vpeTier);
 }
 
 function notifyColorCapabilityListeners(): void {
@@ -297,7 +288,8 @@ export function applySystemAiHdrStatusPush(enabled: boolean, isInitialSnapshot: 
   const upd: SystemAiHdrStatusUpdate = resolveSystemAiHdrPushUpdate(
     enabled, cachedSysAiHdrEnabled, sysAiHdrProbeDone, dispAiHdr, isInitialSnapshot);
   if (!isInitialSnapshot || enabled || dispAiHdr) {
-    // 系统事件优先于在途查询，即使推送与缓存相同也不能被更旧的查询覆盖。
+    // 即使开关值未变化，权威通知也会终止前一次冲突确认。
+    sysAiHdrProbeFalseCount = upd.falseCount;
     sysAiHdrRevision += 1;
     if (sysAiHdrRecheckTimer >= 0) {
       clearTimeout(sysAiHdrRecheckTimer);
@@ -348,8 +340,13 @@ function releaseGlobalSysAiHdrSubscriptionIfIdle(): void {
   if (sysAiHdrRecheckTimer >= 0) {
     clearTimeout(sysAiHdrRecheckTimer);
     sysAiHdrRecheckTimer = -1;
-    sysAiHdrProbeFalseCount = 0;
   }
+  sysAiHdrRevision += 1;
+  sysAiHdrProbeInFlight = null;
+  sysAiHdrProbeFalseCount = 0;
+  // 退订期间系统设置可能变化，下一次播放不能复用这次的开关结论。
+  cachedSysAiHdrEnabled = null;
+  sysAiHdrProbeDone = false;
   const unsub: () => void = globalSysAiHdrUnsub;
   globalSysAiHdrUnsub = null;
   try {
@@ -364,10 +361,11 @@ function releaseGlobalSysAiHdrSubscriptionIfIdle(): void {
  *   所有宿主卸载后自动注销 `videoProcessing.offStatusChange`。
  */
 export function subscribeColorCapabilityChange(cb: () => void): () => void {
+  const firstListener: boolean = colorCapabilityListeners.size === 0;
   colorCapabilityListeners.add(cb);
   if (sysAiHdrProbeStarted) {
     ensureGlobalSysAiHdrSubscription();
-    if (!sysAiHdrProbeDone && sysAiHdrRecheckTimer < 0 && sysAiHdrProbeInFlight === null) {
+    if ((firstListener || !sysAiHdrProbeDone) && sysAiHdrRecheckTimer < 0 && sysAiHdrProbeInFlight === null) {
       sysAiHdrProbeFalseCount = 0;
       void probeSystemAiHdrEnabled(false);
     }
@@ -389,6 +387,12 @@ export function refreshSystemAiHdrOnForeground(rawMode: string): void {
   if (norm === SDR_FULL_COLOR_OFF) {
     return;
   }
+  refreshSystemAiHdrIfStale();
+}
+
+// VPE 拒绝首帧时也复核一次，避免系统服务延迟就绪后一直停在 SDR。
+// 与前台刷新共用节流，避免竖屏连刷时反复查询。
+export function refreshSystemAiHdrIfStale(): void {
   const now: number = Date.now();
   if (now - lastForegroundAiHdrRefreshTs < 1200) {
     return;
@@ -433,10 +437,18 @@ export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Pr
   let deferredRecheck: boolean = false;
   const task: Promise<boolean | null> = (async (): Promise<boolean | null> => {
     let rawEnabled: boolean | null = null;
+    let timeoutId: number = -1;
     try {
-      rawEnabled = await SafeArea.querySystemAiHdrEnabled(true);
+      const timeout: Promise<boolean | null> = new Promise<boolean | null>((resolve) => {
+        timeoutId = setTimeout(() => resolve(null), 2000);
+      });
+      rawEnabled = await Promise.race([SafeArea.querySystemAiHdrEnabled(true), timeout]);
     } catch (_e) {
       rawEnabled = null;
+    } finally {
+      if (timeoutId >= 0) {
+        clearTimeout(timeoutId);
+      }
     }
     if (revision !== sysAiHdrRevision) {
       return cachedSysAiHdrEnabled;
@@ -453,7 +465,7 @@ export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Pr
     sysAiHdrProbeDone = upd.done;
     sysAiHdrProbeFalseCount = upd.falseCount;
 
-    if (upd.done && sysAiHdrRecheckTimer >= 0) {
+    if (!upd.pending && sysAiHdrRecheckTimer >= 0) {
       clearTimeout(sysAiHdrRecheckTimer);
       sysAiHdrRecheckTimer = -1;
     }
@@ -592,7 +604,9 @@ export function resolveEffectiveColorPlan(
     aiHdrSupported: aiHdrSupported,
     vpeHardwareSupported: vpeSupported,
     vpeRuntimeFailed: vpeRuntimeFailed,
-    aiHdrNativeReady: aiHdrNativeReady
+    aiHdrNativeReady: aiHdrNativeReady,
+    aiHdrPending: needSdrProbe && !sysAiHdrProbeDone && cachedSysAiHdrEnabled === null &&
+      !SafeArea.isDisplayAiHdrSupported()
   });
   return {
     surfaceKind: plan.surfaceKind,
@@ -811,8 +825,9 @@ export class VideoColorStageHost {
   }
 
   markFailed(kind: 'vpe'): void {
-    if (kind === 'vpe') {
+    if (kind === 'vpe' && !this.vpeFailed) {
       this.vpeFailed = true;
+      refreshSystemAiHdrIfStale();
     }
   }
 

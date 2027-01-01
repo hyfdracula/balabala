@@ -8,6 +8,7 @@
 export const SDR_FULL_COLOR_OFF: string = 'off';
 export const SDR_FULL_COLOR_AI_HDR: string = 'ai_hdr';
 export const SDR_FULL_COLOR_VPE_BT2020: string = 'vpe_bt2020';
+export const SDR_FULL_COLOR_AI_HDR_PENDING: string = 'ai_hdr_pending';
 export const SDR_FULL_COLOR_AI_HDR_INACTIVE: string = 'ai_hdr_inactive';
 
 export const SDR_FULL_COLOR_MODES: string[] = [
@@ -99,7 +100,7 @@ export function sdrColorVpeProbeStatusText(vpeSupported: boolean, probeTier: num
   if (probeTier >= VPE_PROBE_TIER_EXACT) {
     return '支持（系统已声明 SDR2HDR，\u22643000\u00D73000 生效，超 3000px 自动回退）';
   }
-  return '支持（已就绪 VPE 硬件转换引擎，\u22643000\u00D73000 生效，异常自动回退）';
+  return '兼容尝试（已就绪 VPE 硬件转换引擎，未声明 SDR2HDR，异常自动回退）';
 }
 
 /**
@@ -234,14 +235,9 @@ function buildSystemAiHdrStatusUpdate(
 /**
  * 归并一次系统 AI-HDR 状态探测结果（MediaKit `videoProcessing.getStatus()`）：
  * - `true`：立即确认系统侧已开启；
- * - `false` 且屏幕未上报 `VIDEO_AIHDR`：处于兼容放行档，冷启/系统服务尚未就绪时可能瞬时返回 `false`
- *   （诊断日志实证：系统开关实际开启，但重启进程后 `getStatus` 仍连续返回 0）。因此只要此前尚未确认过开启，
- *   且仍处于待定阶段，则首拍保持待定（`enabled=null, done=false`），让上层继续优先下发原生 `HdrType.AIHDR`
- *   并安排一次 4s 后复核；复核仍为 `false` 时确认落盘关闭（恢复 VPE 自动桥接与准确提示）；
- *   已确认关闭（`prevEnabled===false && prevDone===true`）后再次探测到 `false` 必须保持关闭，
- *   不得倒退回待定乐观态；此前已确认开启后回落为 `false` 同样视为真实关闭；
- * - `false` 且屏幕已上报 `VIDEO_AIHDR`：屏幕声明了原生 AI-HDR 通道，按权威结果直接确认关闭（保留 VPE 自动桥接）；
- * - `null`（接口不可用/异常）：保留已确认状态；从未确认且屏幕未上报 `VIDEO_AIHDR` 时保持待定。
+ * - 兼容设备上，首次关闭读数可能来自尚未就绪的服务。保留当前状态，延时复核一次。
+ *   开启通知之后的首次冲突读数同样复核。已确认关闭或屏幕明确声明支持时不延迟关闭。
+ * - 查询失败不覆盖已确认的开关。连续无法读取时结束等待，由播放策略选择 VPE 或 SDR。
  */
 export function resolveSystemAiHdrProbeUpdate(
   rawEnabled: boolean | null,
@@ -254,19 +250,18 @@ export function resolveSystemAiHdrProbeUpdate(
     return buildSystemAiHdrStatusUpdate(true, true, 0, false, false, prevEnabled, prevDone);
   }
   if (rawEnabled === false) {
-    if (!displayAiHdrReported && !prevDone && prevEnabled !== true && prevFalseCount === 0) {
-      return buildSystemAiHdrStatusUpdate(null, false, 1, true, true, prevEnabled, prevDone);
+    if (!displayAiHdrReported && prevEnabled !== false && prevFalseCount === 0) {
+      return buildSystemAiHdrStatusUpdate(prevEnabled, prevDone, 1, true, true, prevEnabled, prevDone);
     }
     return buildSystemAiHdrStatusUpdate(
       false, true, prevFalseCount + 1, false, false, prevEnabled, prevDone);
   }
   if (prevEnabled !== null) {
     return buildSystemAiHdrStatusUpdate(
-      prevEnabled, prevDone, prevFalseCount, false, false, prevEnabled, prevDone);
+      prevEnabled, prevDone, 0, false, false, prevEnabled, prevDone);
   }
-  if (!displayAiHdrReported) {
-    return buildSystemAiHdrStatusUpdate(
-      null, false, prevFalseCount + 1, true, prevFalseCount === 0, prevEnabled, prevDone);
+  if (!displayAiHdrReported && !prevDone && prevFalseCount === 0) {
+    return buildSystemAiHdrStatusUpdate(null, false, 1, true, true, prevEnabled, prevDone);
   }
   return buildSystemAiHdrStatusUpdate(null, true, prevFalseCount, false, false, prevEnabled, prevDone);
 }
@@ -314,13 +309,13 @@ export function sdrColorAiHdrProbeStatusText(
     return '支持（屏幕已上报 VIDEO_AIHDR，可触发原生 HdrType.AIHDR 提亮）';
   }
   if (aiHdrProbeTier >= AI_HDR_PROBE_TIER_EXACT && sysAiHdrEnabled === true) {
-    return '支持（系统 MediaKit 已确认 AI-HDR 就绪，将启用原生 HdrType.AIHDR 提亮）';
+    return '系统 MediaKit 已确认开关开启，播放时将请求 AI-HDR 提亮';
   }
   if (aiHdrProbeTier >= AI_HDR_PROBE_TIER_EXACT) {
     return '兼容放行（屏幕未上报 VIDEO_AIHDR）';
   }
   if (aiHdrProbeTier >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK) {
-    return '兼容放行（屏幕未上报 VIDEO_AIHDR，系统未激活 HdrType.AIHDR 时 \u22643000px 视频将自动桥接 VPE BT.2020 生效）';
+    return '兼容放行（屏幕未上报 VIDEO_AIHDR，系统 HdrType.AIHDR 未激活时会尝试 VPE 增强）';
   }
   return '当前屏幕不支持（需硬件支持 VIDEO_AIHDR）';
 }
@@ -340,13 +335,25 @@ export function sdrColorSysAiHdrStatusText(
   }
   if (sysAiHdrEnabled === false) {
     return displayAiHdrReported
-      ? '系统侧未开启（需在系统显示设置中开启；\u22643000px 将自动桥接 VPE 升转）'
-      : '系统侧返回未开启（请检查系统「显示和亮度」全彩/画质增强开关；\u22643000px 将自动桥接 VPE 升转）';
+      ? '系统侧未开启（可在系统显示设置中检查画质增强）'
+      : '系统侧返回未开启（请检查系统「显示和亮度」中的画质增强开关）';
   }
   if (!sysAiHdrProbeDone) {
     return '系统状态待确认（将优先尝试系统 AI-HDR 通道）';
   }
   return '当前系统未开放该只读状态';
+}
+
+// MediaKit 返回数字枚举，部分固件返回名称。负值和未知占位符不能触发 HDR 提亮。
+export function isHdrTrackMetadata(raw: Object | undefined | null): boolean {
+  if (raw === undefined || raw === null) {
+    return false;
+  }
+  const tag: string = String(raw).trim().toLowerCase();
+  if (/^[0-9]+$/.test(tag)) {
+    return Number(tag) > 0;
+  }
+  return /^(av_hdr_type_)?(hdr|hdr10\+?|hdr10_plus|vivid|hdr_vivid|hlg|pq|dolby[ _-]?vision)$/.test(tag);
 }
 
 export interface PureColorPlanInput {
@@ -360,6 +367,7 @@ export interface PureColorPlanInput {
   vpeHardwareSupported: boolean;
   vpeRuntimeFailed: boolean;
   aiHdrNativeReady?: boolean;
+  aiHdrPending?: boolean;
 }
 
 export interface PureColorPlan {
@@ -484,6 +492,9 @@ export function sdrFullColorToolboxStatusHint(
   if (nativeHdrActive) {
     return '原生 HDR 优先生效中';
   }
+  if (effectiveMode === SDR_FULL_COLOR_AI_HDR_PENDING) {
+    return '系统 AI-HDR 状态待确认';
+  }
   const sel: string = normalizeSdrFullColorMode(selectedMode);
   if (!hasAnySdrColorHardwareSupport(caps)) {
     return sel === SDR_FULL_COLOR_OFF ? '当前设备不支持硬件全彩管线' : '当前设备不支持，已回退关闭';
@@ -584,6 +595,9 @@ export function sdrFullColorToolboxExplainNote(
   if (sel === SDR_FULL_COLOR_OFF) {
     return '';
   }
+  if (effectiveMode === SDR_FULL_COLOR_AI_HDR_PENDING) {
+    return '正在确认系统 AI-HDR 状态，暂时保持原生 SDR。';
+  }
   const streamWord: string = isLive ? '直播流' : '视频';
   if (!hasAnySdrColorHardwareSupport(caps)) {
     return '当前设备未开放 SDR 硬件全彩管线，当前以原生 SDR 播放（未增强；原生 HDR 视频不受影响）。';
@@ -622,7 +636,7 @@ export function sdrFullColorToolboxExplainNote(
       if (caps.vpeHardwareSupported) {
         return '系统 AI-HDR 未激活，自动桥接硬件 VPE 亦未能生效，当前以原生 SDR 播放（未增强）；可切换清晰度重试或在系统「显示和亮度」检查画质增强开关。';
       }
-      return '已请求系统 AI-HDR 但系统侧暂未激活，当前以原生 SDR 播放（未增强）；请在系统「显示和亮度」检查画质增强开关。';
+      return '系统 AI-HDR 暂未激活，当前以原生 SDR 播放（未增强）；请在系统「显示和亮度」检查画质增强开关。';
     }
     return '当前设备暂不支持系统 AI-HDR，当前以原生 SDR 播放（未增强）。';
   }
@@ -704,6 +718,9 @@ export function sdrFullColorStatusHint(
   if (sel === SDR_FULL_COLOR_OFF) {
     return '默认关闭 · 原生 SDR';
   }
+  if (effectiveMode === SDR_FULL_COLOR_AI_HDR_PENDING) {
+    return '系统 AI-HDR 状态待确认';
+  }
   if (sel === SDR_FULL_COLOR_AI_HDR && effectiveMode === SDR_FULL_COLOR_VPE_BT2020) {
     return '系统 AI-HDR 未激活 · 已切 VPE BT.2020';
   }
@@ -715,6 +732,9 @@ export function sdrFullColorStatusHint(
   }
   if (effectiveMode !== '' && effectiveMode !== sel && effectiveMode !== 'native_hdr') {
     return '当前回退：' + sdrFullColorShortLabel(effectiveMode);
+  }
+  if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+    return '已请求系统 AI-HDR 提亮';
   }
   return '已生效：' + sdrFullColorShortLabel(sel);
 }
@@ -731,6 +751,9 @@ export function formatSdrColorApplyToast(
   if (nativeHdrActive) {
     return '已保存设置（当前为原生 HDR，保持原生画质）';
   }
+  if (effectiveMode === SDR_FULL_COLOR_AI_HDR_PENDING) {
+    return '已保存设置，正在确认系统 AI-HDR 状态';
+  }
   if (sel === SDR_FULL_COLOR_AI_HDR && effectiveMode === SDR_FULL_COLOR_VPE_BT2020) {
     return '系统 AI-HDR 未激活，已自动切换硬件 VPE BT.2020 升转';
   }
@@ -738,10 +761,13 @@ export function formatSdrColorApplyToast(
     if (sel === SDR_FULL_COLOR_VPE_BT2020) {
       return '当前画面暂不支持 VPE 升转，且系统 AI-HDR 未激活，已保持原生 SDR';
     }
-    return '已发送 AI-HDR 请求（系统侧暂未激活，请在系统显示设置开启画质增强）';
+    return '已保存设置，系统 AI-HDR 未激活，当前保持原生 SDR';
   }
   if (effectiveMode !== sel) {
     return '当前视频/设备不支持所选管线，已自动回退：' + sdrFullColorShortLabel(effectiveMode);
+  }
+  if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+    return '已请求系统 AI-HDR 提亮';
   }
   return '已开启全彩增强：' + sdrFullColorShortLabel(sel);
 }
@@ -751,11 +777,14 @@ export function formatSdrColorFallbackToast(
   effectiveMode: string
 ): string {
   if (failedKind === 'vpe') {
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR_PENDING) {
+      return '硬件 VPE 升转不可用，正在确认系统 AI-HDR 状态';
+    }
     if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
       return '硬件 VPE 升转不可用，已回退系统 AI-HDR';
     }
     if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
-      return '硬件 VPE 升转不可用，已尝试回退系统 AI-HDR（需系统侧开启）';
+      return '硬件 VPE 升转不可用，当前保持原生 SDR（AI-HDR 需系统侧开启）';
     }
     return '硬件 VPE 升转不可用，已回退原生画面';
   }
@@ -816,6 +845,20 @@ export function shouldBypassVideoStageBlurForHdr(
     effectiveColorMode === SDR_FULL_COLOR_VPE_BT2020;
 }
 
+// 仅确认可用时向同一块 Surface 下发 AIHDR。待定和失效时必须撤销旧属性，
+// 否则系统恢复后 ArkUI 可能合并两次相同的亮度请求。
+function directAiHdrPlan(ready: boolean, pending: boolean): PureColorPlan {
+  const active: boolean = ready && !pending;
+  return {
+    surfaceKind: 'direct',
+    hdrBrightness: active ? 1.0 : 0.0,
+    hdrKind: active ? 'aihdr' : 'default',
+    wantWideGamut: false,
+    effectiveMode: pending ? SDR_FULL_COLOR_AI_HDR_PENDING :
+      (active ? SDR_FULL_COLOR_AI_HDR : SDR_FULL_COLOR_AI_HDR_INACTIVE)
+  };
+}
+
 /**
  * 决策当前视频舞台的色彩增强与 HDR 亮度方案：
  * - 自绘制 `XComponent(SURFACE)`（AVPlayer 硬解 / 硬件 VPE）由 RenderService 直接从视频 SurfaceBuffer 读取
@@ -850,14 +893,8 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
 
   if (mode === SDR_FULL_COLOR_AI_HDR) {
     if (input.aiHdrSupported) {
-      if (aiHdrNativeReady) {
-        return {
-          surfaceKind: 'direct',
-          hdrBrightness: 1.0,
-          hdrKind: 'aihdr',
-          wantWideGamut: false,
-          effectiveMode: SDR_FULL_COLOR_AI_HDR
-        };
+      if (aiHdrNativeReady || input.aiHdrPending) {
+        return directAiHdrPlan(aiHdrNativeReady, input.aiHdrPending === true);
       }
       if (!input.vpeRuntimeFailed && input.vpeHardwareSupported && isVpeResolutionEligible(input.videoW, input.videoH)) {
         return {
@@ -868,13 +905,7 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
           effectiveMode: SDR_FULL_COLOR_VPE_BT2020
         };
       }
-      return {
-        surfaceKind: 'direct',
-        hdrBrightness: 1.0,
-        hdrKind: 'aihdr',
-        wantWideGamut: false,
-        effectiveMode: SDR_FULL_COLOR_AI_HDR_INACTIVE
-      };
+      return directAiHdrPlan(false, false);
     }
     return {
       surfaceKind: 'direct',
@@ -896,13 +927,7 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
       };
     }
     if (input.aiHdrSupported) {
-      return {
-        surfaceKind: 'direct',
-        hdrBrightness: 1.0,
-        hdrKind: 'aihdr',
-        wantWideGamut: false,
-        effectiveMode: aiHdrNativeReady ? SDR_FULL_COLOR_AI_HDR : SDR_FULL_COLOR_AI_HDR_INACTIVE
-      };
+      return directAiHdrPlan(aiHdrNativeReady, input.aiHdrPending === true);
     }
     return {
       surfaceKind: 'direct',

@@ -6473,6 +6473,62 @@ describe('22. PlaybackTransport & SystemMediaBridge state machines (Dolby/HDR, P
     indexRange: '101-200'
   });
 
+  it('HDR专项 keeps 10-bit SDR eligible for enhancement while preserving explicit HDR and Dolby', () => {
+    const tenBit = mkTrack(120, 'hev1.2.4.L153.90');
+    const dv = mkTrack(126, 'dvh1.05.06');
+    assert.equal(isHdrTrack(tenBit), false);
+    assert.equal(isHdrTrack(mkTrack(80, 'av01.0.08M.10.0.110.01.01.01.0')), false);
+    assert.equal(isHdrTrack(mkTrack(80, 'av01.0.08M.10.0.110.09.16.09.0')), true);
+    assert.equal(isHdrTrack(mkTrack(80, 'av01.0.08M.10.0.110.09.18.09.0')), true);
+    assert.equal(isHdrTrack(mkTrack(125, tenBit.codecs)), true);
+    assert.equal(isHdrTrack(mkTrack(126, tenBit.codecs)), true);
+    assert.equal(isHdrTrack(dv), true);
+    const cfg = defaultAppSettings();
+    cfg.hdrPlayEnabled = true;
+    const pool = [dv, tenBit, mkTrack(80, 'avc1.640032', 1920, 1080)];
+    assert.equal(PlaybackTransport.pickHdrFallbackTrack(pool, dv, 'auto', cfg, true)?.id, 120);
+  });
+
+  it('HDR专项 advances the runtime alternate from HDR to SDR and clears it on the SDR retry', () => {
+    const cfg = defaultAppSettings();
+    cfg.hdrPlayEnabled = true;
+    const ctrl = Object.create(AvPlayerController.prototype);
+    const dv = mkTrack(126, 'dvh1.08.06');
+    const hdr = mkTrack(125, 'hev1.2.4.L153.90');
+    const sdr = mkTrack(120, 'hev1.1.6.L150.90');
+    const bundle = { dashVideos: [dv, hdr, sdr] };
+    const old = SafeArea.isDisplayHdrSupported;
+    try {
+      SafeArea.isDisplayHdrSupported = () => true;
+      ctrl.prepareHdrFallback(bundle, dv, null, cfg);
+      assert.equal(ctrl.fallbackAltTrack.id, 125);
+      ctrl.prepareHdrFallback(bundle, hdr, null, cfg);
+      assert.equal(ctrl.fallbackAltTrack.id, 120);
+      ctrl.prepareHdrFallback(bundle, sdr, null, cfg);
+      assert.equal(ctrl.fallbackAltTrack, null);
+      assert.equal(ctrl.fallbackAltBundle, null);
+    } finally {
+      SafeArea.isDisplayHdrSupported = old;
+    }
+  });
+
+  it('HDR专项 caps SDR fallback at 4K and never retries the same HDR alternate after a codec switch', () => {
+    const cfg = defaultAppSettings();
+    cfg.hdrPlayEnabled = true;
+    const dv = mkTrack(126, 'dvh1.05.06');
+    const av1 = mkTrack(125, 'av01.0.12M.10.0.110.09.16.09.0');
+    const hdr = mkTrack(125, 'hev1.2.4.L153.90');
+    const uhd = mkTrack(120, 'hev1.1.6.L150.90');
+    const eightK = mkTrack(127, 'hev1.1.6.L180.90', 7680, 4320);
+    const pool = [eightK, dv, hdr, av1, uhd];
+    assert.equal(PlaybackTransport.pickHdrFallbackTrack(pool, hdr, 'auto', cfg, true)?.id, 120);
+    assert.equal(PlaybackTransport.pickHdrFallbackTrack([eightK, dv], dv, 'auto', cfg, true), null);
+    const retry = PlaybackTransport.pickStage1SafeTrack({ dashVideos: pool } as any, [av1], null,
+      cfg, true, 125, false, true);
+    assert.equal(retry.codecs, hdr.codecs);
+    assert.equal(PlaybackTransport.pickHdrFallbackTrack(pool, retry, 'auto', cfg, true)?.id, 120);
+  });
+
   it('enforces strict 126 -> 125 -> 120 Dolby Vision/HDR fallback and keeps 125 on Stage 1 proxy retry', () => {
     const cfg = defaultAppSettings();
     cfg.hdrPlayEnabled = true;
@@ -10072,7 +10128,8 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
     assert.equal(formatSdrColorApplyToast('gl_vivid', 'off', false), '已关闭全彩视频增强');
     assert.equal(formatSdrColorApplyToast('vpe_bt2020', 'native_hdr', true), '已保存设置（当前为原生 HDR，保持原生画质）');
     assert.equal(formatSdrColorApplyToast('vpe_bt2020', 'ai_hdr', false), '当前视频/设备不支持所选管线，已自动回退：系统 AI-HDR');
-    assert.equal(formatSdrColorApplyToast('ai_hdr', 'ai_hdr', false), '已开启全彩增强：系统 AI-HDR');
+    assert.equal(formatSdrColorApplyToast('ai_hdr', 'ai_hdr', false), '已请求系统 AI-HDR 提亮');
+    assert.equal(sdrFullColorStatusHint('ai_hdr', 'ai_hdr', false), '已请求系统 AI-HDR 提亮');
     assert.equal(formatSdrColorFallbackToast('vpe', 'ai_hdr'), '硬件 VPE 升转不可用，已回退系统 AI-HDR');
     assert.equal(formatSdrColorFallbackToast('vpe', 'off'), '硬件 VPE 升转不可用，已回退原生画面');
   });
@@ -35788,7 +35845,10 @@ describe('Suite 173: HDR Video Playback GPU Optimization, HWC Opaque Surface Har
     assert.equal(storySrc.includes('Mat.storyOrb(this.isStoryRailGlassActive(),'), true);
     assert.equal(storySrc.includes('Mat.storyOrbEffect(this.isStoryRailGlassActive(),'), true);
     assert.equal(storySrc.includes('Mat.storyOrb(this.hdsOn,'), false, 'StoryPage action rail orbs must route through isStoryRailGlassActive()');
-    assert.equal(liveSrc.includes('shouldBypassVideoStageBlurForHdr(false, this.colorPlan.effectiveMode)'), true);
+    assert.ok(liveSrc.includes("shouldBypassVideoStageBlurForHdr(this.colorPlan.effectiveMode === 'native_hdr', this.colorPlan.effectiveMode)"));
+    assert.ok(liveSrc.includes('nativeHdrActive: this.avCtrl !== null && this.avCtrl.isHdrActive()'));
+    assert.ok(liveSrc.includes('onHdrStateChange:'));
+    assert.ok(liveSrc.includes("isHdrActive: this.colorPlan.effectiveMode === 'native_hdr'"));
     assert.equal(pipSrc.includes('shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode)'), true);
 
     assert.equal(playerSrc.includes('if (this.heroDanmakuMounted && this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive())'), true);
@@ -53426,8 +53486,8 @@ describe('Suite 269: AI-HDR Native Readiness Arbitration, Auto VPE BT.2020 Bridg
     const inactive4k = resolvePureColorPlan({ ...mate90Base, videoW: 3840, videoH: 2160 });
     assert.deepEqual(inactive4k, {
       surfaceKind: 'direct',
-      hdrBrightness: 1.0,
-      hdrKind: 'aihdr',
+      hdrBrightness: 0.0,
+      hdrKind: 'default',
       wantWideGamut: false,
       effectiveMode: SDR_FULL_COLOR_AI_HDR_INACTIVE
     });
@@ -53435,7 +53495,8 @@ describe('Suite 269: AI-HDR Native Readiness Arbitration, Auto VPE BT.2020 Bridg
 
     const vpeFailed = resolvePureColorPlan({ ...mate90Base, vpeRuntimeFailed: true });
     assert.equal(vpeFailed.surfaceKind, 'direct');
-    assert.equal(vpeFailed.hdrKind, 'aihdr');
+    assert.equal(vpeFailed.hdrKind, 'default');
+    assert.equal(vpeFailed.hdrBrightness, 0);
     assert.equal(vpeFailed.effectiveMode, SDR_FULL_COLOR_AI_HDR_INACTIVE);
 
     const noVpe = resolvePureColorPlan({ ...mate90Base, vpeHardwareSupported: false });
@@ -53464,7 +53525,8 @@ describe('Suite 269: AI-HDR Native Readiness Arbitration, Auto VPE BT.2020 Bridg
       videoH: 2160
     });
     assert.equal(vpe4kInactiveAi.surfaceKind, 'direct');
-    assert.equal(vpe4kInactiveAi.hdrKind, 'aihdr');
+    assert.equal(vpe4kInactiveAi.hdrKind, 'default');
+    assert.equal(vpe4kInactiveAi.hdrBrightness, 0);
     assert.equal(vpe4kInactiveAi.effectiveMode, SDR_FULL_COLOR_AI_HDR_INACTIVE);
   });
 
@@ -88815,6 +88877,163 @@ describe('Suite 475: system AI-HDR cold-start transient false must not evict nat
 });
 
 
+describe('HDR专项 playback state', () => {
+  it('checks conflicting polls twice, but accepts a live off event immediately', () => {
+    const conflict = resolveSystemAiHdrProbeUpdate(false, true, true, false, 0);
+    assert.equal(conflict.enabled, true);
+    assert.equal(conflict.scheduleRecheck, true);
+    assert.equal(resolveSystemAiHdrProbeUpdate(false, true, true, false, conflict.falseCount).enabled, false);
+    assert.equal(resolveSystemAiHdrPushUpdate(false, true, true, false, false).enabled, false);
+    assert.equal(resolveSystemAiHdrProbeUpdate(false, true, true, true, 0).enabled, false);
+    const first = resolveSystemAiHdrProbeUpdate(null, null, false, false, 0);
+    const last = resolveSystemAiHdrProbeUpdate(null, null, false, false, first.falseCount);
+    assert.equal(last.done, true);
+    assert.equal(last.scheduleRecheck, false);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, null, true, true, last.done), false);
+  });
+
+  it('makes activation change the actual component attributes after startup or VPE rejection', () => {
+    const options = { rawMode: SDR_FULL_COLOR_AI_HDR, nativeHdrActive: false, vrActive: false,
+      audioOnly: false, videoW: 1920, videoH: 1080, aiHdrSupported: true,
+      vpeHardwareSupported: true, vpeRuntimeFailed: true };
+    const pending = resolvePureColorPlan({ ...options, aiHdrPending: true });
+    assert.equal(pending.effectiveMode, 'ai_hdr_pending');
+    assert.match(sdrFullColorStatusHint(options.rawMode, pending.effectiveMode, false), /确认/);
+    assert.match(formatSdrColorApplyToast(options.rawMode, pending.effectiveMode, false), /确认/);
+    assert.notEqual(sdrFullColorToolboxHintTone(options.rawMode, pending.effectiveMode, false), 'active');
+    for (const rawMode of [SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_VPE_BT2020]) {
+      const inactive = resolvePureColorPlan({ ...options, rawMode, aiHdrNativeReady: false });
+      const active = resolvePureColorPlan({ ...options, rawMode, aiHdrNativeReady: true });
+      for (const plan of [pending, inactive]) {
+        assert.equal(plan.hdrBrightness, 0);
+        assert.equal(plan.hdrKind, 'default');
+        assert.equal(plan.surfaceKind, active.surfaceKind);
+      }
+      assert.equal(active.hdrBrightness, 1);
+      assert.equal(active.hdrKind, 'aihdr');
+    }
+    assert.equal(resolvePureColorPlan({ ...options, aiHdrPending: true, nativeHdrActive: true }).effectiveMode, 'native_hdr');
+  });
+
+  it('ignores invalid metadata and an HDR description returned by a replaced player or source', async () => {
+    const rules = await import('../entry/src/main/ets/core/player/VideoColorRules.ets');
+    for (const tag of [undefined, null, false, -1, 'unknown', '0', 'false', 'av_hdr_type_none', 'sdr']) {
+      assert.equal(rules.isHdrTrackMetadata(tag), false, String(tag));
+    }
+    for (const tag of [1, '1', 'av_hdr_type_vivid', 'HLG', 'HDR10', 'Dolby Vision']) {
+      assert.equal(rules.isHdrTrackMetadata(tag), true, String(tag));
+    }
+    for (const field of ['attemptGen', 'sourceGen', 'player', 'audioOnlyActive']) {
+      let inspected = false;
+      const av = { getTrackDescription: async () => [{ get 0() { inspected = true; return 1; } }] };
+      const ctrl = Object.assign(Object.create(AvPlayerController.prototype),
+        { player: av, loadGen: 4, attemptGen: 1, sourceGen: 2, audioOnlyActive: false });
+      const task = ctrl.probeTrackHdr(av, 4);
+      ctrl[field] = field === 'player' ? null : field === 'audioOnlyActive' ? true : 9;
+      await task;
+      assert.equal(inspected, false, field);
+    }
+  });
+
+  it('replays a cold negative, delayed positive, contradictory poll and real toggle on the playback controller', async (t) => {
+    const color = await import('../entry/src/main/ets/core/player/VideoColorController.ets');
+    const savedType = Object.getOwnPropertyDescriptor(globalThis, 'HdrType');
+    const mock = t.mock;
+    const events: boolean[] = [];
+    let push = (_enabled: boolean) => {};
+    let raw = false;
+    let queries = 0;
+    // HarmonyOS timers return numeric handles. Node's mock timers return objects.
+    const timers = new Map<number, { callback: () => void, delay: number }>();
+    let handle = 0;
+    mock.method(globalThis, 'setTimeout', (callback: () => void, delay: number) => {
+      timers.set(++handle, { callback, delay });
+      return handle;
+    });
+    mock.method(globalThis, 'clearTimeout', (id: number) => timers.delete(id));
+    mock.method(SafeArea, 'isDisplayAiHdrSupported', () => false);
+    mock.method(SafeArea, 'isDisplayHdrSupported', () => true);
+    mock.method(SafeArea, 'isDisplayBt2020Supported', () => true);
+    mock.method(SafeArea, 'querySystemAiHdrEnabled', async () => { queries++; return raw; });
+    mock.method(SafeArea, 'subscribeSystemAiHdrStatus', (cb: (v: boolean) => void) => {
+      push = cb;
+      return () => {};
+    });
+    Object.defineProperty(globalThis, 'HdrType', { value: { DEFAULT: 0, AIHDR: 1 }, configurable: true });
+    const plan = () => color.resolveEffectiveColorPlan('ai_hdr', false, false, false, 1920, 1080, true);
+    const stop = color.subscribeColorCapabilityChange(() => events.push(color.getCachedSystemAiHdrEnabled() === true));
+    try {
+      await color.probeSystemAiHdrEnabled(true);
+      push(false);
+      assert.equal(color.isSystemAiHdrProbeDone(), false);
+      raw = true;
+      assert.equal(timers.size, 1);
+      const [id, timer] = Array.from(timers)[0];
+      assert.equal(timer.delay, 4000);
+      timers.delete(id);
+      timer.callback();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(queries, 2);
+      assert.equal(plan().hdrType, 1);
+      raw = false;
+      await color.probeSystemAiHdrEnabled(true);
+      assert.equal(plan().hdrBrightness, 1);
+      push(true);
+      await color.probeSystemAiHdrEnabled(true);
+      assert.equal(plan().hdrType, 1);
+      push(false);
+      assert.equal(plan().hdrBrightness, 0);
+      push(true);
+      assert.equal(plan().hdrBrightness, 1);
+      assert.equal(timers.size, 0);
+      assert.equal(queries, 4);
+      assert.deepEqual(events, [true, false, true]);
+    } finally {
+      stop();
+      if (savedType) Object.defineProperty(globalThis, 'HdrType', savedType);
+      else Reflect.deleteProperty(globalThis, 'HdrType');
+    }
+  });
+
+  it('refreshes after the last listener leaves and discards old in-flight replies', async () => {
+    const color = await import('../entry/src/main/ets/core/player/VideoColorController.ets');
+    const replies: Array<(v: boolean | null) => void> = [];
+    const restore = { isDisplayAiHdrSupported: SafeArea.isDisplayAiHdrSupported,
+      isDisplayHdrSupported: SafeArea.isDisplayHdrSupported, isDisplayBt2020Supported: SafeArea.isDisplayBt2020Supported,
+      querySystemAiHdrEnabled: SafeArea.querySystemAiHdrEnabled, subscribeSystemAiHdrStatus: SafeArea.subscribeSystemAiHdrStatus };
+    let stop = () => {};
+    try {
+      Object.assign(SafeArea, { isDisplayAiHdrSupported: () => false, isDisplayHdrSupported: () => true,
+        isDisplayBt2020Supported: () => true, subscribeSystemAiHdrStatus: () => () => {},
+        querySystemAiHdrEnabled: () => new Promise(resolve => replies.push(resolve)) });
+      stop = color.subscribeColorCapabilityChange(() => {});
+      const old = color.probeSystemAiHdrEnabled(true);
+      stop();
+      stop = color.subscribeColorCapabilityChange(() => {});
+      const fresh = color.probeSystemAiHdrEnabled(true);
+      assert.equal(replies.length, 2);
+      replies[1](true);
+      await fresh;
+      replies[0](false);
+      await old;
+      assert.equal(color.getCachedSystemAiHdrEnabled(), true);
+      color.applySystemAiHdrStatusPush(false);
+      stop();
+      stop = color.subscribeColorCapabilityChange(() => {});
+      assert.equal(replies.length, 3);
+      const next = color.probeSystemAiHdrEnabled(true);
+      color.applySystemAiHdrStatusPush(true);
+      replies[2](false);
+      await next;
+      assert.equal(color.getCachedSystemAiHdrEnabled(), true);
+    } finally {
+      stop();
+      replies.forEach(reply => reply(null));
+      Object.assign(SafeArea, restore);
+    }
+  });
+});
+
 function videoShareHostSource(): string {
   return fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/VideoShareSheetHost.ets'), 'utf8');
 }
@@ -88867,7 +89086,8 @@ describe('Playback integration (#870 / #876 / #877)', () => {
     assert.equal(shouldDeferAiHdrProbe(false, true, true), false);
     assert.equal(shouldDeferAiHdrProbe(false, false, false), false);
     assert.equal(resolveSystemAiHdrPushUpdate(false, true, true, false, true).enabled, true);
-    assert.equal(resolveSystemAiHdrProbeUpdate(false, true, true, false, 0).enabled, false);
+    assert.equal(resolveSystemAiHdrProbeUpdate(false, true, true, false, 0).enabled, true);
+    assert.equal(resolveSystemAiHdrProbeUpdate(false, true, true, false, 1).enabled, false);
   });
 
   it('shares one sheet implementation and one color subscription across playback surfaces', () => {

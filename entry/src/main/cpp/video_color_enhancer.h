@@ -62,6 +62,7 @@ private:
     std::mutex mu_;
     bool cleaned_ = false;
     bool started_ = false;
+    int32_t compatFormat_ = -1;
     std::atomic<bool> hasError_{false};
     std::atomic<int32_t> lastError_{0};
 

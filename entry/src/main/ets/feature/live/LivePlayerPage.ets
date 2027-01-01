@@ -152,6 +152,7 @@ import {
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
+  probeSystemAiHdrEnabled,
   refreshSystemAiHdrOnForeground,
   SDR_FULL_COLOR_OFF,
   SdrColorCapabilities,
@@ -1403,7 +1404,7 @@ export struct LivePlayerPage {
   }
 
   private isControlsImmersiveActive(): boolean {
-    if (shouldBypassVideoStageBlurForHdr(false, this.colorPlan.effectiveMode)) {
+    if (shouldBypassVideoStageBlurForHdr(this.colorPlan.effectiveMode === 'native_hdr', this.colorPlan.effectiveMode)) {
       return false;
     }
     return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
@@ -1807,7 +1808,7 @@ export struct LivePlayerPage {
   private syncColorDisplayState(): void {
     const outcome: ColorStageSyncOutcome = this.colorHost.syncPlan({
       rawMode: PrefsStore.settings().sdrFullColorMode,
-      nativeHdrActive: false,
+      nativeHdrActive: this.avCtrl !== null && this.avCtrl.isHdrActive(),
       vrActive: false,
       audioOnly: this.audioOnlyMode,
       videoW: this.videoW,
@@ -1850,8 +1851,12 @@ export struct LivePlayerPage {
     const nextCfg: AppSettings = PrefsStore.settings();
     nextCfg.sdrFullColorMode = normalized;
     PrefsStore.saveSettings(nextCfg);
+    if (normalized !== SDR_FULL_COLOR_OFF) {
+      void probeSystemAiHdrEnabled(true);
+    }
     this.syncColorDisplayState();
-    Toast.playerInfo(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode, false));
+    Toast.playerInfo(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode,
+      this.colorPlan.effectiveMode === 'native_hdr'));
   }
 
   private onKeepScreenOnDepChange(): void {
@@ -2710,6 +2715,11 @@ export struct LivePlayerPage {
           this.isBuffering = false;
         }
       },
+      onHdrStateChange: (_isHdr: boolean) => {
+        if (!this.pageDisposed) {
+          this.syncColorDisplayState();
+        }
+      },
       onVideoSize: (w: number, h: number) => {
         if (!this.pageDisposed && w > 0 && h > 0) {
           this.updateLiveVideoDimensions(w, h);
@@ -3133,6 +3143,7 @@ export struct LivePlayerPage {
         this.avCtrl.setLiveStreamMode(true);
         this.syncAvCtrlBgPlayPolicy();
         this.avCtrl.rebindCallbacks(this.buildPlayerCallbacks());
+        this.syncColorDisplayState();
         this.pipCtrl.bindAvCtrl(this.avCtrl);
         this.bindLivePipAutoFallback(this.avCtrl);
         this.avCtrl.syncLiveAudioBoostFromPrefs();
@@ -5022,7 +5033,7 @@ export struct LivePlayerPage {
       currentQualityLabel: resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn),
       liveAudioBoostMode: this.liveAudioBoostMode,
       liveLoudnessGainDb: this.liveLoudnessGainDb,
-      isHdrActive: false,
+      isHdrActive: this.colorPlan.effectiveMode === 'native_hdr',
       sdrFullColorMode: this.playbackRev >= 0 ? PrefsStore.settings().sdrFullColorMode : SDR_FULL_COLOR_OFF,
       sdrFullColorEffective: this.colorPlan.effectiveMode,
       sdrFullColorSystemAiHdrEnabled: getCachedSystemAiHdrEnabled(),

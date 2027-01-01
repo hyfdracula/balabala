@@ -863,7 +863,8 @@ export class PlaybackTransport {
     let bestSdrScore: number = -1;
     for (let i = 0; i < tracks.length; i++) {
       const t: VideoStreamTrack = tracks[i];
-      if (isHdrTrack(t) || isDolbyVisionTrack(t)) {
+      // 回退不能反向升到 8K，避免再次超出解码能力和产生额外流量。
+      if (t.id > 120 || isHdrTrack(t) || isDolbyVisionTrack(t)) {
         continue;
       }
       const sc: number = PlaybackTransport.codecPriorityScore(t.codecs, preferCodec, false, PlaybackTransport.isUhdTrack(t));

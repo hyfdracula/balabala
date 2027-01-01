@@ -133,6 +133,7 @@ import {
   ColorSurfaceKind,
   createDefaultColorPlan,
   EffectiveColorPlan,
+  refreshSystemAiHdrIfStale,
   refreshSystemAiHdrOnForeground,
   resolveEffectiveColorPlan,
   resolveNativeHdrBoostActive,
@@ -3066,8 +3067,11 @@ export struct StoryPage {
     if (slot === undefined) {
       return;
     }
-    if (kind === 'vpe') {
+    if (kind === 'vpe' && !slot.colorVpeFailed) {
       slot.colorVpeFailed = true;
+      if (slot === this.activeSlot()) {
+        refreshSystemAiHdrIfStale();
+      }
     }
     DiagLog.record('COLOR', 'story fallback kind=' + kind + ' id=' + itemId);
     this.syncActiveColorState();

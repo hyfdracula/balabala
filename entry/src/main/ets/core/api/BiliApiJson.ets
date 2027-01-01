@@ -221,7 +221,18 @@ export function isHdrCodec(codecs: string): boolean {
 }
 
 export function isHdrTrack(track: VideoStreamTrack): boolean {
-  return isHdrQuality(track.id) || isHdrCodec(track.codecs);
+  // 10 位编码能力不等于 HDR 信号。普通档的 HEVC Main 10、AV1 10-bit SDR
+  // 仍可走全彩增强，容器未标明的 HDR 由 AVPlayer 在 prepared 后补充识别。
+  if (isHdrQuality(track.id) || isDolbyVisionCodec(track.codecs)) {
+    return true;
+  }
+  const codec: string = track.codecs.trim().toLowerCase();
+  if (codec.startsWith('av01.')) {
+    // AV1 codec string 的第八段为 transferCharacteristics，16 为 PQ，18 为 HLG。
+    const parts: string[] = codec.split('.');
+    return parts.length >= 8 && (parts[7] === '16' || parts[7] === '18');
+  }
+  return false;
 }
 
 export function parseDashTrack(raw: Record<string, Object>): VideoStreamTrack | null {

@@ -14,6 +14,7 @@ import {
 } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
+import { isHdrTrackMetadata } from './VideoColorRules';
 import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrTrack } from '../api/BiliVideoApi';
 import {
   AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
@@ -1283,9 +1284,12 @@ export class AvPlayerController implements SystemMediaHost {
     if (this.disposed || gen !== this.loadGen || this.activeIsHdr || this.pureAudioStream || this.audioOnlyActive) {
       return;
     }
+    const attempt: number = this.attemptGen;
+    const source: number = this.sourceGen;
     try {
       const tracks: Array<media.MediaDescription> = await av.getTrackDescription();
-      if (this.disposed || gen !== this.loadGen) {
+      if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || source !== this.sourceGen ||
+        av !== this.player || this.activeIsHdr || this.pureAudioStream || this.audioOnlyActive) {
         return;
       }
       for (let i = 0; i < tracks.length; i++) {
@@ -1295,18 +1299,10 @@ export class AvPlayerController implements SystemMediaHost {
           continue;
         }
         const hdrRaw: Object | undefined = desc[media.MediaDescriptionKey.MD_KEY_HDR_TYPE];
-        if (hdrRaw !== undefined && hdrRaw !== null) {
-          if (typeof hdrRaw === 'number' && hdrRaw > 0) {
-            this.playerLastHdrMode = AVPLAYER_HDR_MODE_HDR;
-            this.notifyHdrState(true);
-            return;
-          }
-          const s: string = String(hdrRaw).trim().toLowerCase();
-          if (s !== '' && s !== '0' && s !== 'none' && s !== 'sdr' && s !== 'av_hdr_type_none') {
-            this.playerLastHdrMode = AVPLAYER_HDR_MODE_HDR;
-            this.notifyHdrState(true);
-            return;
-          }
+        if (isHdrTrackMetadata(hdrRaw)) {
+          this.playerLastHdrMode = AVPLAYER_HDR_MODE_HDR;
+          this.notifyHdrState(true);
+          return;
         }
       }
     } catch (_e) {
@@ -2180,6 +2176,7 @@ export class AvPlayerController implements SystemMediaHost {
           this.callbacks.onQualityChanged(targetTrack.id, targetTrack.label);
         }
         this.notifyHdrState(recIsHdr);
+        this.prepareHdrFallback(bundle, targetTrack, audioTrack, cfg);
         this.fallbackProxyBundle = nextMode === 'proxy' ? bundle : null;
         this.fallbackProxyLadder = nextMode === 'proxy' ? [targetTrack] : [];
         this.fallbackProxyAudio = nextMode === 'proxy' ? audioTrack : null;
@@ -2688,9 +2685,6 @@ export class AvPlayerController implements SystemMediaHost {
       return;
     }
     const av: media.AVPlayer | null = this.player;
-    if (av !== null) {
-      void this.probeTrackHdr(av, gen);
-    }
     if (!this.avSessionEnabled) {
       return;
     }
@@ -4127,6 +4121,8 @@ export class AvPlayerController implements SystemMediaHost {
       if (state === 'initialized') {
         this.triggerPrepareIfReady(av, boundGen, boundAttempt);
       } else if (state === 'prepared') {
+        // 轨道色彩识别属于当前视频源，不依赖后台媒体卡片或 AVSession 的创建时机。
+        void this.probeTrackHdr(av, boundGen);
         let deferredPlayForSeek: boolean = false;
         try {
           if (!this.liveStreamMode) {
@@ -4945,7 +4941,12 @@ export class AvPlayerController implements SystemMediaHost {
       this.fallbackProxyLadder = [];
       this.fallbackProxyAudio = null;
       this.fallbackProxyQuickTrack = null;
-      let safeTrack: VideoStreamTrack = this.pickStage1SafeTrack(b, ladder, qt, PrefsStore.settings());
+      const stage1Cfg: AppSettings = PrefsStore.settings();
+      let safeTrack: VideoStreamTrack = this.pickStage1SafeTrack(b, ladder, qt, stage1Cfg);
+      // 第一阶段可能已经从杜比切到 HDR，或从 AV1 切到 HEVC。按实际重试轨道重新安排下一档。
+      if (this.fallbackAltTrack !== null) {
+        this.prepareHdrFallback(b, safeTrack, a, stage1Cfg);
+      }
       // 若直连目标轨仍需本机代理完成 Profile 8 dvh1->hvc1 init 归一化，继续保留代理模式防绕过归一化
       let effectiveStage1Mode: string = nextMode;
       if (effectiveStage1Mode === 'direct' && !SafeArea.isDisplayDolbyVisionSupported() &&
@@ -5000,6 +5001,9 @@ export class AvPlayerController implements SystemMediaHost {
       const altIsHdr: boolean = isHdrTrack(altTrack);
       this.activeVideoLadder = [altTrack];
       this.activeQualityId = altTrack.id;
+      this.activeTargetTrackWidth = altTrack.width;
+      this.activeTargetTrackHeight = altTrack.height;
+      this.activePrimaryVideoUrl = altTrack.baseUrl;
       this.pendingUpgradeTarget = null;
       if (this.callbacks.onQualityChanged !== undefined) {
         this.callbacks.onQualityChanged(altTrack.id, altTrack.label);
@@ -5356,6 +5360,10 @@ export class AvPlayerController implements SystemMediaHost {
           await this.loadDirectUrlInternal(gen, attempt, sdrMp4Url, effectiveStartMs, effectiveRebuild, false, effectiveAutoResume);
           return null;
         }
+        // 只有不兼容的杜比轨且无普通视频可回退时，禁止把 Profile 5 当 SDR 送去解码。
+        this.notifyHdrState(false);
+        this.callbacks.onError('当前设备无法播放此杜比视界片源，暂无兼容清晰度');
+        return null;
       }
       if (isDolbyVisionQuality(effectiveTarget) && !isDolbyVisionTrack(rawBest)) {
         let has125Track: boolean = false;
@@ -5403,17 +5411,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.activeSourceAudio = audioTrack;
       }
       if (targetIsHdr || isDolbyVisionTrack(targetTrack)) {
-        const altTrack: VideoStreamTrack | null = this.pickHdrFallbackTrack(
-          bundle.dashVideos,
-          rawBest,
-          cfg.preferVideoCodec,
-          cfg
-        );
-        if (altTrack !== null) {
-          this.fallbackAltBundle = bundle;
-          this.fallbackAltTrack = altTrack;
-          this.fallbackAltAudio = audioTrack;
-        }
+        this.prepareHdrFallback(bundle, rawBest, audioTrack, cfg);
       }
     }
 
@@ -5476,6 +5474,16 @@ export class AvPlayerController implements SystemMediaHost {
 
   private pickBestAudioTrack(tracks: VideoStreamTrack[], targetAudioQn: number): VideoStreamTrack {
     return PlaybackTransport.pickBestAudioTrack(tracks, targetAudioQn);
+  }
+
+  private prepareHdrFallback(
+    bundle: PlayStreamBundle, track: VideoStreamTrack, audio: VideoStreamTrack | null, cfg: AppSettings
+  ): void {
+    const alt: VideoStreamTrack | null = isHdrTrack(track) || isDolbyVisionTrack(track)
+      ? this.pickHdrFallbackTrack(bundle.dashVideos, track, cfg.preferVideoCodec, cfg) : null;
+    this.fallbackAltTrack = alt;
+    this.fallbackAltBundle = alt !== null ? bundle : null;
+    this.fallbackAltAudio = alt !== null ? audio : null;
   }
 
   private pickHdrFallbackTrack(
@@ -5690,6 +5698,9 @@ export class AvPlayerController implements SystemMediaHost {
       try {
         this.pitchSidecar.resetForNewSource();
         this.cancelActiveDashSession();
+        if (this.activeIsHdr) {
+          this.notifyHdrState(false);
+        }
         const isLocal: boolean = !isLiveStream && isLocalMediaSource(url);
         const localPath: string = isLocal ? normalizeLocalFilePath(url) : '';
         this.currentDashMode = isLiveStream ? 'live' : (isLocal ? 'local' : 'mp4');

@@ -732,6 +732,9 @@ export class SafeArea {
     return SafeArea.getSupportedHdrFormatLabels().indexOf('AIHDR') >= 0;
   }
 
+  // 播放期间查询与状态事件共用同一个处理器。最后一个宿主离开后释放引用。
+  private static aiHdrStatusProcessor: videoProcessing.VideoProcessor | null = null;
+
   /**
    * 通过鸿蒙 API 26.0.0 MediaKit videoProcessing 只读探测系统级 AI-HDR 开关状态：
    * 返回 true/false；默认仅在屏幕上报 VIDEO_AIHDR 时探测，调用方通过 `allowCompatProbe=true`
@@ -746,7 +749,7 @@ export class SafeArea {
       }
     }
     try {
-      const proc: videoProcessing.VideoProcessor = videoProcessing.createVideoProcessor();
+      const proc: videoProcessing.VideoProcessor = SafeArea.aiHdrStatusProcessor ?? videoProcessing.createVideoProcessor();
       if (proc === null || proc === undefined) {
         return null;
       }
@@ -772,13 +775,19 @@ export class SafeArea {
       if (proc === null || proc === undefined) {
         return () => {};
       }
+      let active: boolean = true;
       const listener: videoProcessing.VideoProcessorStatusCallback = (status: videoProcessing.VideoProcessorStatus) => {
-        if (status !== undefined && status.aiHdr !== undefined && typeof status.aiHdr.enabled === 'boolean') {
+        if (active && status !== undefined && status.aiHdr !== undefined && typeof status.aiHdr.enabled === 'boolean') {
           cb(status.aiHdr.enabled);
         }
       };
       proc.onStatusChange(listener);
+      SafeArea.aiHdrStatusProcessor = proc;
       return () => {
+        active = false;
+        if (SafeArea.aiHdrStatusProcessor === proc) {
+          SafeArea.aiHdrStatusProcessor = null;
+        }
         try {
           proc.offStatusChange(listener);
         } catch (_offErr) {

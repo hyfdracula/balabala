@@ -1,5 +1,6 @@
 #include "video_color_enhancer.h"
 
+#include <algorithm>
 #include <hilog/log.h>
 #include <vector>
 
@@ -23,6 +24,9 @@ std::mutex g_vpeSupportMu;
 bool g_vpeEnvInitialized = false;
 bool g_vpeSupportChecked = false;
 VpeSdr2HdrProfile g_vpeProfile{};
+// A successful Start does not guarantee the first decoded buffer will be accepted.
+// This is only a session-order hint. Never blacklist a format for other streams.
+std::atomic<int32_t> g_lastRejectedCompatFormat{-1};
 
 bool EnsureVpeEnvInitializedLocked() {
     if (g_vpeEnvInitialized) {
@@ -255,7 +259,17 @@ bool VpeColorSession::Start(std::string& outVideoSurfaceId) {
         return false;
     }
 
+    const bool compat = profile.probeInfo.tier == kVpeProbeTierEngineFallback;
+    if (compat) {
+        const int32_t rejected = g_lastRejectedCompatFormat.load();
+        auto it = std::find(profile.outFormats.begin(), profile.outFormats.end(), rejected);
+        if (it != profile.outFormats.end()) {
+            std::rotate(profile.outFormats.begin(), it + 1, profile.outFormats.end());
+        }
+    }
     for (OH_NativeBuffer_Format outFmt : profile.outFormats) {
+        lastError_.store(0);
+        hasError_.store(false);
         int32_t wRet = OH_NativeWindow_CreateNativeWindowFromSurfaceId(displaySurfaceId_, &outWindow_);
         if (wRet != 0 || outWindow_ == nullptr) {
             OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
@@ -292,21 +306,30 @@ bool VpeColorSession::Start(std::string& outVideoSurfaceId) {
         }
 
         ret = OH_VideoProcessingCallback_Create(&callback_);
-        if (ret == VIDEO_PROCESSING_SUCCESS && callback_ != nullptr) {
-            OH_VideoProcessingCallback_BindOnError(callback_, &VpeColorSession::OnErrorStatic);
+        bool attemptOk = ret == VIDEO_PROCESSING_SUCCESS && callback_ != nullptr;
+        if (attemptOk) {
+            ret = OH_VideoProcessingCallback_BindOnError(callback_, &VpeColorSession::OnErrorStatic);
+            attemptOk = ret == VIDEO_PROCESSING_SUCCESS;
+        }
+        if (attemptOk) {
             OH_VideoProcessingCallback_BindOnState(callback_, &VpeColorSession::OnStateStatic);
-            // Intentionally do NOT bind OnNewOutputBuffer so VPE directly outputs converted buffers to outWindow_.
-            OH_VideoProcessing_RegisterCallback(processor_, callback_, this);
+            // No output callback: the processor renders directly to outWindow_.
+            ret = OH_VideoProcessing_RegisterCallback(processor_, callback_, this);
+            attemptOk = ret == VIDEO_PROCESSING_SUCCESS;
+        }
+        if (!attemptOk) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, kColorLogDomain, kColorLogTag,
+                "VPE error callback unavailable ret=%{public}d", static_cast<int32_t>(ret));
         }
 
         uint64_t inSid = 0;
-        bool attemptOk = true;
-
-        ret = OH_VideoProcessing_GetSurface(processor_, &inWindow_);
-        if (ret != VIDEO_PROCESSING_SUCCESS || inWindow_ == nullptr) {
-            OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
-                "OH_VideoProcessing_GetSurface failed ret=%{public}d", static_cast<int32_t>(ret));
-            attemptOk = false;
+        if (attemptOk) {
+            ret = OH_VideoProcessing_GetSurface(processor_, &inWindow_);
+            if (ret != VIDEO_PROCESSING_SUCCESS || inWindow_ == nullptr) {
+                OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
+                    "OH_VideoProcessing_GetSurface failed ret=%{public}d", static_cast<int32_t>(ret));
+                attemptOk = false;
+            }
         }
 
         if (attemptOk) {
@@ -343,6 +366,7 @@ bool VpeColorSession::Start(std::string& outVideoSurfaceId) {
 
         if (attemptOk) {
             started_ = true;
+            compatFormat_ = compat ? static_cast<int32_t>(outFmt) : -1;
             outVideoSurfaceId = std::to_string(inSid);
             OH_LOG_Print(LOG_APP, LOG_INFO, kColorLogDomain, kColorLogTag,
                 "VPE SDR2HDR session started fmt=%{public}d displaySid=%{public}llu videoSid=%{public}s",
@@ -400,6 +424,9 @@ void VpeColorSession::StopAndCleanup() {
     cleaned_ = true;
     if (processor_ != nullptr) {
         if (started_) {
+            if (compatFormat_ >= 0 && lastError_.load() == VIDEO_PROCESSING_ERROR_INVALID_VALUE) {
+                g_lastRejectedCompatFormat.store(compatFormat_);
+            }
             OH_VideoProcessing_Stop(processor_);
             started_ = false;
         }

@@ -367,6 +367,7 @@ import {
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
+  probeSystemAiHdrEnabled,
   refreshSystemAiHdrOnForeground,
   resolveNativeHdrBoostActive,
   SDR_FULL_COLOR_OFF,
@@ -6164,6 +6165,9 @@ export struct PlayerPage {
     const nextCfg: AppSettings = PrefsStore.settings();
     nextCfg.sdrFullColorMode = normalized;
     PrefsStore.saveSettings(nextCfg);
+    if (normalized !== SDR_FULL_COLOR_OFF) {
+      void probeSystemAiHdrEnabled(true);
+    }
     this.syncColorDisplayState();
     Toast.playerInfo(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode, this.isHdrActive));
   }
