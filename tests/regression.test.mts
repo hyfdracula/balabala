@@ -2817,6 +2817,7 @@ import {
   resolvePlayerHeroCurveParams,
   resolvePlayerHeroFlyerBg,
   resolvePlayerHeroFlyerPlan,
+  resolvePlayerHeroReturnCrop,
   resolvePlayerHeroFlyerSurfaceBg,
   resolvePlayerHeroPopChoreography,
   resolvePlayerHeroPopSnapFit,
@@ -61612,6 +61613,44 @@ describe('Suite 321: Sub-Reply bindSheet Keyboard Avoid & Layered Back Parity Ac
 // Suite 322: Bidirectional Video Hero Anti-Flash, Zero-Stretch & Smooth Dark Slide (#713)
 // ============================================================================
 describe('Suite 322: Bidirectional Video Hero Anti-Flash, Zero-Stretch & Smooth Dark Slide (#713)', () => {
+
+  it('returns common cards using a fixed-size surface with centered, uniform cropping (#912)', () => {
+    const stage = { left: 0, top: 40, width: 390, height: 219 };
+    for (const [width, height] of [[178, 103], [118, 76], [148, 92], [200, 103]]) {
+      const rect = { left: 14, top: 320, width, height };
+      const plan = resolvePlayerHeroFlyerPlan(rect, 12, stage);
+      const crop = resolvePlayerHeroReturnCrop(plan, stage);
+      assert.ok(crop);
+      assert.ok(Math.abs((stage.width - crop.x) * crop.scale - width) < 1e-6);
+      assert.ok(Math.abs((stage.height - crop.y) * crop.scale - height) < 1e-6);
+      assert.ok(Math.abs(crop.radius * crop.scale - 12) < 1e-6);
+      assert.equal(Math.min(crop.x, crop.y), 0);
+      for (let t = 0; t <= 1; t += 0.125) {
+        const scale = 1 + (crop.scale - 1) * t;
+        for (const [length, cut] of [[stage.width, crop.x], [stage.height, crop.y]]) {
+          const visible = (length - cut * t) * scale;
+          const center = (length / 2 - cut * t + cut * t / 2) * scale;
+          assert.ok(Math.abs(visible / 2 - center) < 1e-6);
+        }
+      }
+    }
+    for (const [width, height, contain] of [[362, 204, false], [112, 151, true], [164, 92, true], [120, 120, false]] as const) {
+      const plan = resolvePlayerHeroFlyerPlan({ left: 8, top: 220, width, height }, 10, stage, contain);
+      assert.equal(resolvePlayerHeroReturnCrop(plan, stage), null);
+    }
+  });
+
+  it('starts a cached card return without waiting for Surface and rejects late frames (#912)', () => {
+    const page = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8').replace(/\r/g, '');
+    const prep = page.slice(page.indexOf('private commitPopWithHeroPrep('), page.indexOf('private handleBackAction('));
+    const pop = page.slice(page.indexOf('runPop: (proxy:'), page.indexOf('onPopEnded: (ok?'));
+    assert.match(prep, /this\.shouldSyncLoadCoverSrc\(this\.resolvedStageCover\(\)\)[\s\S]*?void this\.prepareHeroPopVisualsAsync\(false, true\);\s+finishPop\(\);/);
+    assert.match(pop, /if \(this\.heroCardSnapPending\) \{\s+this\.heroPopSnapSeq \+= 1;/);
+    assert.ok(pop.includes('this.heroFlyScaleX = crop.scale;') && pop.includes('this.heroFlyScaleY = crop.scale;'));
+    assert.ok(page.includes('if (this.heroPopFrozen && this.heroFlyActive)'));
+    assert.ok(page.includes('seq !== this.heroPopSnapSeq || this.pageDisposed'));
+  });
+
   it('eliminates non-uniform scale stretching across home card layouts and chooses exact boxMorph/uniform GPU plans', () => {
     const stage16x9 = { left: 0, top: 40, width: 390, height: 219 };
 
@@ -89016,6 +89055,14 @@ describe('Suite 478: Glass and home hit testing (#874 / #875)', () => {
 });
 
 describe('#878 后台听播放页避让', () => {
+  it('delays only a new video handoff bar until player return settles and cancels stale requests (#912)', () => {
+    const bar = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioMiniBar.ets'), 'utf8');
+    assert.ok(bar.includes('const returning: boolean = this.audioActive && this.audioVideoReturnMode;'));
+    assert.ok(bar.includes("returning && Motion.remainingTransitionMs('player_hero_pop') > 0"));
+    assert.ok(bar.includes('if (this.deferVideoBar)'));
+    assert.match(bar, /Motion\.awaitTransitionSettle\(520\)[\s\S]*?seq !== this.videoBarSeq[\s\S]*?this\.deferVideoBar = false;/);
+    assert.match(bar, /aboutToDisappear\(\): void \{\s*this\.videoBarSeq \+= 1;/);
+  });
   it('播放页放行后台听，保留普通听单和沉浸页限制', () => {
     assert.equal(allowsAudioMiniBarOnRoute('player', true), true);
     assert.equal(allowsAudioMiniBarOnRoute('player', false), false);

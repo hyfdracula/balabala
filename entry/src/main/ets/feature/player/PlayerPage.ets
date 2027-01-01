@@ -1047,6 +1047,7 @@ import { IDLE_SHEET_OPTS, FlyerTransform, StageCoverLayout, CommentTimestampJump
 import {
   HeroPopSurfaceSnapPolicy,
   PlayerHeroFlyerPlan,
+  PlayerHeroReturnCrop,
   PlayerHeroPopChoreography,
   PlayerHeroPushChoreography,
   resolveHeroPopSurfaceSnapPolicy,
@@ -1054,6 +1055,7 @@ import {
   resolvePlayerInfoPanelRevealFadeMs,
   resolvePlayerHeroFlyerBg,
   resolvePlayerHeroFlyerPlan,
+  resolvePlayerHeroReturnCrop,
   resolvePlayerHeroFlyerSurfaceBg,
   resolvePlayerHeroPopChoreography,
   resolvePlayerHeroPopSnapFit,
@@ -1257,6 +1259,9 @@ export struct PlayerPage {
   @State private heroFlyOpacity: number = 1;
   @State private heroFlyFit: ImageFit = ImageFit.Cover;
   @State private heroFlyUseBoxMorph: boolean = false;
+  @State private heroFlyCropped: boolean = false;
+  @State private heroFlyCropX: number = 0;
+  @State private heroFlyCropY: number = 0;
   @State private heroOverlayOpacity: number = 1;
   // 首帧上屏时的舞台封面淡出交接层（避免封面到实播画面硬切闪屏）
   @State private stageFirstFrameFadeActive: boolean = false;
@@ -1328,6 +1333,7 @@ export struct PlayerPage {
   private popHistorySnapInFlight: boolean = false;
   private deferredOrientScopeForHero: boolean = false;
   private heroPopSnapSeq: number = 0;
+  private heroCardSnapPending: boolean = false;
   private secondaryDeferredForHero: boolean = false;
   private pendingDetailAfterHero: VideoDetailModel | null = null;
   private pendingDetailCidAfterHero: number = 0;
@@ -4147,6 +4153,7 @@ export struct PlayerPage {
   }
 
   private releaseHeroPopSnap(): void {
+    this.heroCardSnapPending = false;
     this.heroPopSnapSeq += 1;
     const old: image.PixelMap | null = this.heroPopSnap;
     this.heroPopSnap = null;
@@ -4176,6 +4183,7 @@ export struct PlayerPage {
     this.heroPopSnapOpacity = 1;
     this.heroFlyActive = false;
     this.heroFlyUseBoxMorph = false;
+    this.heroFlyCropped = false;
     this.heroFlyRevealing = false;
     this.heroPushLanded = false;
     this.heroFlyOpacity = 1;
@@ -4250,6 +4258,10 @@ export struct PlayerPage {
   }
 
   private shouldRenderStageCoverNow(): boolean {
+    // 归位时封面由飞行层独占，避免在不可见的舞台上再同步解码一次。
+    if (this.heroPopFrozen && this.heroFlyActive) {
+      return false;
+    }
     return shouldRenderPlayerStageCover({
       playerShowCover: this.playerShowCover,
       firstFrameReady: this.firstFrameReady,
@@ -4608,8 +4620,9 @@ export struct PlayerPage {
     this.heroPopFrozen = true;
   }
 
-  private async prepareHeroPopVisualsAsync(forPip: boolean = false): Promise<void> {
+  private async prepareHeroPopVisualsAsync(forPip: boolean = false, parallelCard: boolean = false): Promise<void> {
     this.releaseHeroPopSnap();
+    this.heroCardSnapPending = parallelCard;
     const seq: number = this.heroPopSnapSeq;
     const snapSid: string = this.activeDisplaySurfaceIdForSnap();
     const snapPolicy: HeroPopSurfaceSnapPolicy = resolveHeroPopSurfaceSnapPolicy(
@@ -4629,6 +4642,10 @@ export struct PlayerPage {
         return;
       }
       this.heroPopSnap = captured;
+    }
+    if (parallelCard) {
+      // 保持播放表面到飞行层接管，避免单独挂载一帧静态封面与快照。
+      return;
     }
     this.heroPopSnapOpacity = 1;
     this.heroPopFrozen = true;
@@ -5069,6 +5086,7 @@ export struct PlayerPage {
       shouldHeroFlyerForceContain(this.param.isBangumi === true, this.stageCoverLayout().fit, false)
     );
     this.heroFlyCover = this.resolvedStageCover();
+    this.heroFlyCropped = false;
     this.heroFlyUseBoxMorph = startPlan.useBoxMorph;
     this.heroFlyW = startPlan.boxW;
     this.heroFlyH = startPlan.boxH;
@@ -5327,7 +5345,11 @@ export struct PlayerPage {
         this.clearHeroTimers();
         this.resetInPlaceSwitchAnim();
         const toPip: boolean = this.heroPopTargetPip;
-        if (!this.heroPopFrozen) {
+        if (this.heroCardSnapPending) {
+          this.heroPopSnapSeq += 1;
+          this.heroCardSnapPending = false;
+          // 只使用此刻已经就绪的实播帧。迟到的快照按原序号校验回收，不在飞行中换图。
+        } else if (!this.heroPopFrozen) {
           this.prepareHeroPopVisualsSyncFallback(toPip);
         }
         DiagLog.record('HERO', 'player_pop start pip=' + (toPip ? '1' : '0'));
@@ -5389,6 +5411,7 @@ export struct PlayerPage {
           startRect,
           shouldHeroFlyerForceContain(this.param.isBangumi === true, this.stageCoverLayout().fit, toPip)
         );
+        const crop: PlayerHeroReturnCrop | null = resolvePlayerHeroReturnCrop(endPlan, startRect);
         const popSnapFit: ImageFit = resolvePlayerHeroPopSnapFit(
           this.videoW, this.videoH, startRect.width, startRect.height, endPlan.fit, toPip
         );
@@ -5406,6 +5429,10 @@ export struct PlayerPage {
         this.flushStartFrame(() => {
           HeroTransition.applyActiveUnderlayScale(choreo.underlayStartScale);
           this.heroFlyCover = this.resolvedStageCover();
+          this.heroPopFrozen = true;
+          this.heroFlyCropped = crop !== null;
+          this.heroFlyCropX = 0;
+          this.heroFlyCropY = 0;
           this.heroFlyUseBoxMorph = endPlan.useBoxMorph;
           this.heroFlyW = startRect.width;
           this.heroFlyH = startRect.height;
@@ -5467,7 +5494,15 @@ export struct PlayerPage {
               done();
             }
           }, () => {
-            if (endPlan.useBoxMorph) {
+            if (crop !== null) {
+              this.heroFlyScaleX = crop.scale;
+              this.heroFlyScaleY = crop.scale;
+              this.heroFlyCropX = crop.x;
+              this.heroFlyCropY = crop.y;
+              this.heroFlyTx = targetRect.left;
+              this.heroFlyTy = targetRect.top;
+              this.heroFlyRadius = crop.radius;
+            } else if (endPlan.useBoxMorph) {
               this.heroFlyW = targetRect.width;
               this.heroFlyH = targetRect.height;
               this.heroFlyTx = targetRect.left;
@@ -20903,8 +20938,7 @@ export struct PlayerPage {
       }
     };
     if (willHeroCard) {
-      // 返回列表卡片且已出首帧时，启用 38ms 上限异步捕获实播视频帧用于飞行柔溶（杜绝实时画面硬切静态封面），
-      // 未出首帧或听视频则 0ms 直接冻结表面启动退场。
+      // 首帧前或听视频直接退场。有可用封面时截帧与导航并行，缺少底图时保留 38ms 截帧上限。
       const popSnapPolicy: HeroPopSurfaceSnapPolicy = resolveHeroPopSurfaceSnapPolicy(
         false,
         this.firstFrameReady,
@@ -20915,6 +20949,9 @@ export struct PlayerPage {
         this.releaseHeroPopSnap();
         this.heroPopSnapOpacity = 1;
         this.heroPopFrozen = true;
+        finishPop();
+      } else if (this.shouldSyncLoadCoverSrc(this.resolvedStageCover())) {
+        void this.prepareHeroPopVisualsAsync(false, true);
         finishPop();
       } else {
         void this.prepareHeroPopVisualsAsync(false).then(() => {
@@ -27826,6 +27863,37 @@ export struct PlayerPage {
     .renderGroup(this.shouldRenderGroupPanelSwiper())
   }
 
+  @Builder
+  private HeroFlyImages() {
+    if (this.heroPopTargetPip && this.heroPopSnap !== null) {
+      Image(this.heroPopSnap)
+        .width('100%')
+        .height('100%')
+        .objectFit(ImageFit.Contain)
+        .syncLoad(true)
+    } else {
+      Image(this.heroFlyCover !== '' ? this.heroFlyCover : this.resolvedStageCover())
+        .width('100%')
+        .height('100%')
+        .objectFit(this.heroFlyFit)
+        .syncLoad(this.shouldSyncLoadCoverSrc(this.heroFlyCover !== '' ? this.heroFlyCover : this.resolvedStageCover()))
+      if (this.heroPopSnap !== null) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image(this.heroPopSnap)
+            .width('100%')
+            .height('100%')
+            .objectFit(this.heroPopSnapFit)
+            .scale({ x: this.videoMirrored ? -1 : 1, y: 1 })
+            .syncLoad(true)
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.heroPopSnapFit === ImageFit.Contain ? '#000000' : Color.Transparent)
+        .opacity(this.heroPopSnapOpacity)
+      }
+    }
+  }
+
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.TopStart }) {
@@ -30907,37 +30975,29 @@ export struct PlayerPage {
         // 一镜到底独立共享封面飞行层（无拉伸裁剪盒形变 + 退场实播帧柔溶回封面 + 中性底色防闪黑）
         if (this.heroFlyActive) {
           Stack({ alignContent: Alignment.Center }) {
-            if (this.heroPopTargetPip && this.heroPopSnap !== null) {
-              Image(this.heroPopSnap)
-                .width('100%')
-                .height('100%')
-                .objectFit(ImageFit.Contain)
-                .syncLoad(true)
-            } else {
-              Image(this.heroFlyCover !== '' ? this.heroFlyCover : this.resolvedStageCover())
-                .width('100%')
-                .height('100%')
-                .objectFit(this.heroFlyFit)
-                .syncLoad(this.shouldSyncLoadCoverSrc(this.heroFlyCover !== '' ? this.heroFlyCover : this.resolvedStageCover()))
-              if (this.heroPopSnap !== null) {
+            if (this.heroFlyCropped) {
+              // 两个固定尺寸的圆角框相交，裁出目标卡片。图像反向平移一半，始终居中且无拉伸。
+              Stack({ alignContent: Alignment.Center }) {
                 Stack({ alignContent: Alignment.Center }) {
-                  Image(this.heroPopSnap)
-                    .width('100%')
-                    .height('100%')
-                    .objectFit(this.heroPopSnapFit)
-                    .scale({ x: this.videoMirrored ? -1 : 1, y: 1 })
-                    .syncLoad(true)
+                  this.HeroFlyImages()
                 }
                 .width('100%')
                 .height('100%')
-                .backgroundColor(this.heroPopSnapFit === ImageFit.Contain ? '#000000' : Color.Transparent)
-                .opacity(this.heroPopSnapOpacity)
+                .translate({ x: this.heroFlyCropX * 0.5, y: this.heroFlyCropY * 0.5 })
               }
+              .width('100%')
+              .height('100%')
+              .backgroundColor(resolvePlayerHeroFlyerSurfaceBg(this.themeDark, this.heroFlyFit))
+              .borderRadius(this.heroFlyRadius)
+              .clip(true)
+              .translate({ x: -this.heroFlyCropX, y: -this.heroFlyCropY })
+            } else {
+              this.HeroFlyImages()
             }
           }
           .width(this.heroFlyW)
           .height(this.heroFlyH)
-          .backgroundColor(resolvePlayerHeroFlyerSurfaceBg(this.themeDark, this.heroFlyFit))
+          .backgroundColor(this.heroFlyCropped ? Color.Transparent : resolvePlayerHeroFlyerSurfaceBg(this.themeDark, this.heroFlyFit))
           .borderRadius(this.heroFlyRadius)
           .clip(true)
           .scale({ x: this.heroFlyScaleX, y: this.heroFlyScaleY, centerX: 0, centerY: 0 })

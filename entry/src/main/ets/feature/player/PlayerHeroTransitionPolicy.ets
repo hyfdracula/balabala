@@ -27,6 +27,40 @@ export interface PlayerHeroFlyerPlan {
   fit: ImageFit;
 }
 
+export interface PlayerHeroReturnCrop {
+  scale: number;
+  radius: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * 普通横版卡片退场保持舞台尺寸不变，沿较长的缩放轴等比缩小。
+ * 两个同尺寸圆角框分别裁去两侧，内框移动整个差值，画面反移一半保持居中。
+ * 仅改变合成属性。小窗、海报、分栏黑边与大比例差沿用原有形变方案。
+ */
+export function resolvePlayerHeroReturnCrop(
+  plan: PlayerHeroFlyerPlan,
+  stage: HeroRectVp
+): PlayerHeroReturnCrop | null {
+  if (!plan.useBoxMorph || plan.fit !== ImageFit.Cover || plan.boxW <= plan.boxH ||
+    stage.width <= 0 || stage.height <= 0) {
+    return null;
+  }
+  const sx: number = plan.boxW / stage.width;
+  const sy: number = plan.boxH / stage.height;
+  const scale: number = Math.max(sx, sy);
+  if (!Number.isFinite(scale) || scale < 0.08 || scale >= 1 || Math.min(sx, sy) < scale * 0.8) {
+    return null;
+  }
+  return {
+    scale: scale,
+    radius: plan.radius / scale,
+    x: sx < sy ? Math.max(0, stage.width - plan.boxW / scale) : 0,
+    y: sy < sx ? Math.max(0, stage.height - plan.boxH / scale) : 0
+  };
+}
+
 export interface PlayerHeroSpringCurveParams {
   response: number;
   damping: number;

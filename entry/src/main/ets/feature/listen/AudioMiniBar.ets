@@ -131,6 +131,9 @@ export struct AudioMiniBar {
   onOpenVideo: (p: PlayerRouteParam) => void = () => {};
 
   @State private miniExpanded: boolean = false;
+  @State private deferVideoBar: boolean = false;
+  private videoBarSeq: number = 0;
+  private videoReturnActive: boolean = false;
   @State private queueSheetOpen: boolean = false;
   @State private draggingMini: boolean = false;
   @State private pressingMini: boolean = false;
@@ -153,6 +156,8 @@ export struct AudioMiniBar {
   private lastHandledExpandReq: number = 0;
 
   aboutToAppear(): void {
+    this.videoReturnActive = this.audioActive && this.audioVideoReturnMode;
+    this.deferVideoBar = false;
     this.orbRestingBottomVp = this.miniRestingBottom();
     this.syncMiniAnchorToStorage();
   }
@@ -162,6 +167,7 @@ export struct AudioMiniBar {
   }
 
   aboutToDisappear(): void {
+    this.videoBarSeq += 1;
     this.clearCollapseTimer();
     this.clearDragResetTimer();
     this.clearSwipeResetTimer();
@@ -336,7 +342,31 @@ export struct AudioMiniBar {
     this.swipeMoved = false;
   }
 
+  // 仅推迟新接续的播控条首绘，音频照常接管。避开返回首帧中胶囊隐式动画触发的全页测量。
+  private syncVideoBarMount(): void {
+    const returning: boolean = this.audioActive && this.audioVideoReturnMode;
+    if (returning === this.videoReturnActive) {
+      return;
+    }
+    this.videoReturnActive = returning;
+    const seq: number = ++this.videoBarSeq;
+    this.deferVideoBar = returning && Motion.remainingTransitionMs('player_hero_pop') > 0;
+    if (this.deferVideoBar) {
+      void Motion.awaitTransitionSettle(520).then(() => {
+        if (seq !== this.videoBarSeq) {
+          return;
+        }
+        this.deferVideoBar = false;
+        if (this.pendingAutoExpand && this.audioMiniRightMode && this.shouldShow()) {
+          this.pendingAutoExpand = false;
+          this.openMiniExpanded();
+        }
+      });
+    }
+  }
+
   private onMiniContextChanged(): void {
+    this.syncVideoBarMount();
     if (this.miniExpanded) {
       this.miniExpanded = false;
     }
@@ -427,6 +457,9 @@ export struct AudioMiniBar {
   }
 
   private shouldShow(): boolean {
+    if (this.deferVideoBar) {
+      return false;
+    }
     return shouldKeepAudioMiniBarMounted(
       this.isBaseVisible(),
       this.audioPlayerSheetOpen,
