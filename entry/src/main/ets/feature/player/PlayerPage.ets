@@ -746,6 +746,7 @@ import {
   PlayerAutoRotateModePatch,
   PlayerCompleteExitFsAction,
   PlayerForegroundPipReconcileAction,
+  PlayerFullscreenRotation,
   PlayerGravityAutoFsDecision,
   PlayerModalCloseAutoFsDecision,
   PlayerPendingExitTimeoutAction,
@@ -760,6 +761,7 @@ import {
   resolvePlayerAutoFullscreenAfterModalClose,
   resolvePlayerCompleteExitFullscreenAction,
   resolvePlayerForegroundPipReconcile,
+  resolvePlayerFullscreenRotation,
   resolvePlayerGravityAutoFullscreen,
   resolvePlayerPendingExitTimeoutAction,
   resolvePlayerPendingOrientDeferMode,
@@ -1143,6 +1145,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PLAYER_AUDIO_QUICK_TARGET) playerAudioQuickTarget: string = PrefsStore.settings().playerAudioQuickTarget;
   @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = PrefsStore.settings().verticalLandscapeFsBtn;
   @StorageLink(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN) playerFsOrientSwitchBtn: boolean = PrefsStore.settings().playerFsOrientSwitchBtn;
+  @StorageLink(StorageKeys.FULLSCREEN_AUTO_ROTATE) @Watch('onFullscreenAutoRotateChange') fullscreenAutoRotate: boolean = PrefsStore.settings().fullscreenAutoRotate;
   @StorageLink(StorageKeys.PLAYER_SWIPE_DOWN_STORY) playerSwipeDownStory: boolean = PrefsStore.settings().playerSwipeDownStory;
   @StorageLink(StorageKeys.PLAYER_LANDSCAPE_STORY_BTN) playerLandscapeStoryBtn: boolean = PrefsStore.settings().playerLandscapeStoryBtn;
   @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
@@ -11259,7 +11262,9 @@ export struct PlayerPage {
   }
 
   private onFullscreenStateChange(): void {
+    this.syncGravitySensorWatch();
     if (this.isFullscreen) {
+      SafeArea.resetGravityStableState(this.playerOrientToken);
       SafeArea.refreshCutout();
     } else if (this.fsCommentDrawerOpen || this.fsCommentDrawerMounted || this.fsCommentCompositing) {
       this.abortFsCommentDrawerImmediate(false);
@@ -19486,6 +19491,21 @@ export struct PlayerPage {
       : '旋转退出全屏将保留原详情页签');
   }
 
+  private onFullscreenAutoRotateChange(): void {
+    if (!this.isFullscreen || !this.pageActive || this.pageDisposed || this.appBackgrounded ||
+      AvPlayerController.isAppInBackground() || this.enteringPip || this.openingInAppPip ||
+      this.isSystemPipInFlight() || this.popCommitted || this.pendingExitFsToPortrait ||
+      SafeArea.isCurrentMultiWindow() || SafeArea.isLargeScreenFormFactor()) {
+      return;
+    }
+    this.gravitySuppressedTarget = '';
+    if (!this.fullscreenAutoRotate && !this.screenLocked) {
+      void SafeArea.setPlayerScreenLockOrientation(false, PrefsStore.settings().autoRotatePlayer, this.isPortraitFullscreen());
+    }
+    this.syncGravitySensorWatch();
+    SafeArea.resetGravityStableState(this.playerOrientToken);
+  }
+
   private hasPanelTab(id: string): boolean {
     for (let i = 0; i < this.panelTabs.length; i++) {
       if (this.panelTabs[i].id === id) {
@@ -19675,16 +19695,27 @@ export struct PlayerPage {
     this.syncDualColumnLayoutState();
   }
 
+  private fullscreenRotationMode(canAutoRotate: boolean): PlayerFullscreenRotation {
+    if (!this.isFullscreen) { return 'off'; }
+    return resolvePlayerFullscreenRotation({
+      isFullscreen: this.isFullscreen, enabled: this.fullscreenAutoRotate, canAutoRotate: canAutoRotate,
+      isLargeScreen: SafeArea.isLargeScreenFormFactor(), isMultiWindow: SafeArea.isCurrentMultiWindow(),
+      isLive: this.param.isLive === true
+    });
+  }
+
   private syncGravitySensorWatch(): void {
     const cfg: AppSettings = PrefsStore.settings();
+    const canAutoRotate: boolean = this.canAutoRotateFullscreen();
     const shouldWatch: boolean = playerShouldWatchGravityRotation({
+      fullscreenRotation: this.fullscreenRotationMode(canAutoRotate),
       pageActive: this.pageActive,
       pageDisposed: this.pageDisposed,
       appBackgrounded: this.appBackgrounded || AvPlayerController.isAppInBackground(),
       exitingOrPip: this.enteringPip || this.openingInAppPip || this.isSystemPipInFlight(),
       popCommitted: this.popCommitted,
       autoRotateIgnoreSysLock: cfg.autoRotateIgnoreSysLock,
-      canAutoRotate: this.canAutoRotateFullscreen()
+      canAutoRotate: canAutoRotate
     });
     if (shouldWatch) {
       SafeArea.startGravityRotationWatch(this.playerOrientToken, (orient: DeviceGravityOrient) => {
@@ -19702,15 +19733,20 @@ export struct PlayerPage {
       return;
     }
     const cfg: AppSettings = PrefsStore.settings();
+    const canAutoRotate: boolean = this.canAutoRotateFullscreen();
+    if (this.pendingExitFsToPortrait) { return; }
+    const mode: PlayerFullscreenRotation = this.fullscreenRotationMode(canAutoRotate);
+    const now: number = Date.now();
     const decision: PlayerGravityAutoFsDecision = resolvePlayerGravityAutoFullscreen({
+      fullscreenRotation: mode,
       orient: orient,
-      nowMs: Date.now(),
+      nowMs: now,
       autoRotateIgnoreSysLock: cfg.autoRotateIgnoreSysLock,
-      canAutoRotate: this.canAutoRotateFullscreen(),
+      canAutoRotate: canAutoRotate,
       isFullscreen: this.isFullscreen,
       screenLocked: this.screenLocked,
       isPortraitFullscreen: this.isPortraitFullscreen(),
-      isSystemRotationLocked: SafeArea.isSystemRotationLocked(),
+      isSystemRotationLocked: mode !== 'all' && SafeArea.isSystemRotationLocked(),
       hasBlockingModal: this.hasBlockingModalForAutoRotate(),
       gravitySuppressedTarget: this.gravitySuppressedTarget,
       autoRotateSuppressUntil: this.autoRotateSuppressUntil,
@@ -19721,12 +19757,17 @@ export struct PlayerPage {
       SafeArea.stopGravityRotationWatch(this.playerOrientToken);
       return;
     }
-    if (decision.action === 'enter') {
+    if (decision.action === 'rotate_fullscreen') {
+      void SafeArea.rotateFullscreenPlayer(this.playerOrientToken, orient);
+    } else if (decision.action === 'enter') {
       this.applyFullscreenState(true, true, true, decision.landscapeInverted);
     } else if (decision.action === 'exit') {
       this.applyFullscreenState(false, true, true, false);
     } else if (decision.action === 'set_landscape_side') {
       void SafeArea.setLandscapeSide(decision.landscapeInverted, cfg.autoRotateLargeScreenFullscreen);
+    } else if (mode !== 'off' && (now < this.autoRotateSuppressUntil || now < this.foldTransitionSuppressUntil)) {
+      // 传感器仅在稳定方向变化时回调。过渡期吃掉的事件需要重新采样一次。
+      SafeArea.resetGravityStableState(this.playerOrientToken);
     }
   }
 
@@ -19866,6 +19907,7 @@ export struct PlayerPage {
       return;
     }
     if (this.windowRotating) {
+      this.resetTransientGestureState();
       if (this.pickedDanmaku !== null) {
         this.dismissPickedDanmaku();
       }
@@ -20453,6 +20495,10 @@ export struct PlayerPage {
     const isNowLandscapeMetric: boolean = this.winWidthVp > this.winHeightVp && this.winHeightVp > 0;
     if (isNowLandscapeMetric !== this.lastWinLandscape) {
       this.beginOrientationTransition(320);
+      if (this.fullscreenRotationMode(false) === 'all' && !this.pendingExitFsToPortrait) {
+        this.sessionFsOrientOverride = isNowLandscapeMetric ? 'landscape' : 'portrait';
+        void SafeArea.syncLandscapeMultiWindowForPlayer(true, !isNowLandscapeMetric);
+      }
       if (this.hasBlockingModalForAutoRotate()) {
         this.modalBlockedOrientFlip = true;
       }
@@ -20510,7 +20556,9 @@ export struct PlayerPage {
       this.isSystemPipInFlight()) {
       return;
     }
+    const canAutoRotate: boolean = this.canAutoRotateFullscreen();
     const decision: PlayerWindowAutoFsDecision = resolvePlayerWindowAutoFullscreen({
+      fullscreenRotation: this.fullscreenRotationMode(canAutoRotate),
       winW: this.winWidthVp,
       winH: this.winHeightVp,
       isInitial: isInitial,
@@ -20518,7 +20566,7 @@ export struct PlayerPage {
       isFullscreen: this.isFullscreen,
       screenLocked: this.screenLocked,
       isLargeScreen: SafeArea.isLargeScreenFormFactor(),
-      canAutoRotate: this.canAutoRotateFullscreen(),
+      canAutoRotate: canAutoRotate,
       hasBlockingModal: this.hasBlockingModalForAutoRotate(),
       lastWinLandscape: this.lastWinLandscape,
       pendingManualOrient: this.pendingManualOrient,
@@ -20541,14 +20589,17 @@ export struct PlayerPage {
       this.isSystemPipInFlight()) {
       return;
     }
+    const canAutoRotate: boolean = this.canAutoRotateFullscreen();
+    const mode: PlayerFullscreenRotation = this.fullscreenRotationMode(canAutoRotate);
     const decision: PlayerModalCloseAutoFsDecision = resolvePlayerAutoFullscreenAfterModalClose({
+      fullscreenRotation: mode,
       winW: this.winWidthVp,
       winH: this.winHeightVp,
       nowMs: Date.now(),
       isFullscreen: this.isFullscreen,
       screenLocked: this.screenLocked,
       isLargeScreen: SafeArea.isLargeScreenFormFactor(),
-      canAutoRotate: this.canAutoRotateFullscreen(),
+      canAutoRotate: canAutoRotate,
       hasBlockingModal: this.hasBlockingModalForAutoRotate(),
       isPortraitFsPreferred: this.isPortraitFullscreen(),
       modalBlockedOrientFlip: this.modalBlockedOrientFlip,
@@ -20560,6 +20611,9 @@ export struct PlayerPage {
     this.lastWinLandscape = decision.nextLastWinLandscape;
     if (decision.clearModalBlockedFlip) {
       this.modalBlockedOrientFlip = false;
+      if (mode !== 'off') {
+        SafeArea.resetGravityStableState(this.playerOrientToken);
+      }
     }
     if (decision.action === 'enter') {
       this.applyFullscreenState(true, true);
@@ -24446,6 +24500,7 @@ export struct PlayerPage {
       autoRotateMode: this.autoRotateMode,
       autoRotateLargeScreenFs: this.autoRotateLargeScreenFs,
       autoRotateReturnComments: this.autoRotateReturnComments,
+      fullscreenAutoRotate: this.fullscreenAutoRotate,
       progressBarMode: this.currentProgressBarMode(),
       fullscreenClockMode: this.normalizeFsClockMode(),
       fullscreenClockShowTime: this.isFsStatusTimeEnabled(),
@@ -24729,6 +24784,12 @@ export struct PlayerPage {
       onToggleAutoRotateReturnComments: () => {
         this.toggleAutoRotateReturnComments();
       },
+      onToggleFullscreenAutoRotate: () => {
+        Haptics.tick();
+        const cfg: AppSettings = PrefsStore.settings();
+        cfg.fullscreenAutoRotate = !cfg.fullscreenAutoRotate;
+        PrefsStore.saveSettings(cfg);
+      },
       onToggleHideProgressBar: () => {
         this.toggleHideProgressBarQuick();
       },
@@ -24863,7 +24924,25 @@ export struct PlayerPage {
     });
   }
 
-  private ctrlTopBarLayout(): PlayerTopBarLayout {
+  private ctrlTitleLayout(): PlayerTopBarLayout {
+    // 仅标题和第二行对齐时读取静态画幅，避免各按钮重复计算或跟随捏合、平移逐帧重排。
+    const videoW: number = this.isLandscapeFullscreen() && !this.audioOnlyMode && !this.vrModeActive
+      ? this.renderVideoBox().w : 0;
+    return this.ctrlTopBarLayout(videoW);
+  }
+
+  private ctrlTopTitlePads(): PlayerTopBarSidePads {
+    const bar: PlayerTopBarLayout = this.ctrlTitleLayout();
+    return { left: bar.titlePadLeft, right: bar.titlePadRight };
+  }
+
+  private ctrlSecondRowOffset(): number {
+    if (!this.showTopBarTitle()) { return 0; }
+    const bar: PlayerTopBarLayout = this.ctrlTitleLayout();
+    return this.showOnlineInTopSecondLeft(bar) && !bar.showFsStatusLeft ? bar.titleOffset : 0;
+  }
+
+  private ctrlTopBarLayout(videoBoxWidth: number = 0): PlayerTopBarLayout {
     const slots: ResolvedPlayerControlSlots = this.resolvedControlSlots();
     const metrics: PlayerControlMetrics = this.ctrlMetrics();
     const pads: PlayerTopBarSidePads = this.ctrlTopBarSidePads();
@@ -24873,6 +24952,7 @@ export struct PlayerPage {
     const subLabel: string = playerSubtitleCtrlBtnLabel(this.aiAsrLoading, true, stageWidth, this.isPortraitTopSubtitleCompact());
     return resolvePlayerTopBarLayout({
       stageW: stageWidth,
+      videoBoxWidth: videoBoxWidth,
       sidePadLeft: pads.left,
       sidePadRight: pads.right,
       isFullscreen: this.isFullscreen,
@@ -25315,10 +25395,7 @@ export struct PlayerPage {
           }
           .layoutWeight(1)
           .constraintSize({ minWidth: 0 })
-          .padding({
-            left: this.ctrlTopBarLayout().titlePadLeft,
-            right: this.ctrlTopBarLayout().titlePadRight
-          })
+          .padding(this.ctrlTopTitlePads())
           .alignItems(VerticalAlign.Center)
           .clip(true)
           if (this.ctrlTopBarLayout().showOnlineInline) {
@@ -25769,9 +25846,7 @@ export struct PlayerPage {
         .alignItems(VerticalAlign.Center)
         .hitTestBehavior(HitTestMode.Transparent)
         .padding({
-          left: (this.showOnlineInTopSecondLeft(this.ctrlTopBarLayout()) && this.showTopBarTitle() && !this.ctrlTopBarLayout().showFsStatusLeft)
-            ? (this.ctrlTopBackSize() + (this.shouldShowHomeButton() ? (this.ctrlMetrics().topHomeSize + this.ctrlTopBarLayout().rowSpace) : 0) + this.ctrlTopBarLayout().rowSpace + this.ctrlTopBarLayout().titlePadLeft)
-            : 0
+          left: this.ctrlSecondRowOffset()
         })
       }
 

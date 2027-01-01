@@ -32,8 +32,14 @@ const WEBDAV_INFRA_KEYS: Set<string> = new Set<string>([
   'webDavFileName',
   'webDavLastSyncAt',
   'webDavBackupApiKeys',
-  'webDavAutoSync'
+  'webDavAutoSync',
+  'webDavPullOnStartup'
 ]);
+
+/** 同步时间只属于当前账号的目标文件，密码更新不改变文件身份。 */
+export function webDavTargetKey(cfg: AppSettings): string {
+  return JSON.stringify([cfg.webDavUrl, cfg.webDavRemoteDir, cfg.webDavUser, cfg.webDavFileName]);
+}
 
 function makeDecision(
   trigger: boolean,

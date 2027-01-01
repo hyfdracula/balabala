@@ -59,9 +59,12 @@ import {
   requiresManualEncryptedBackup,
   resolveWebDavAutoSyncBlocker,
   webDavAutoSyncEnableToast,
+  webDavTargetKey,
   webDavAutoSyncSkipStatus,
   webDavAutoSyncSubtitle
 } from '../entry/src/main/ets/core/net/WebDavAutoSyncRules.ets';
+import { WebDavAutoSyncService } from '../entry/src/main/ets/core/net/WebDavAutoSyncService.ets';
+import { WebDavClient } from '../entry/src/main/ets/core/net/WebDavClient.ets';
 import {
   HOME_COVER_MARGIN_CUSTOM_DEFAULT,
   HOME_COVER_MARGIN_DEFAULT_VP,
@@ -3052,11 +3055,13 @@ import {
   resolvePlayerAutoFullscreenAfterModalClose,
   resolvePlayerCompleteExitFullscreenAction,
   resolvePlayerForegroundPipReconcile,
+  resolvePlayerFullscreenRotation,
   resolvePlayerGravityAutoFullscreen,
   resolvePlayerPendingExitTimeoutAction,
   resolvePlayerPendingOrientDeferMode,
   resolvePlayerWindowAutoFullscreen
 } from '../entry/src/main/ets/feature/player/PlayerAutoRotateRules.ets';
+import { detectGravityOrientation } from '../entry/src/main/ets/common/GravityOrientation.ets';
 import { FloatingBarSpec } from '../entry/src/main/ets/common/Chrome.ets';
 import { requestThemeSwitch, resolveDark } from '../entry/src/main/ets/common/Theme.ets';
 import {
@@ -29668,6 +29673,139 @@ describe('Suite 143: Offline Cache Gallery Save, Auto-Sync & Share Kit (#499)', 
 // ============================================================================
 // Suite 144: VOD & Live Unified Auto-Rotate Fullscreen, Gravity & Toolbox (#500)
 // ============================================================================
+describe('Fullscreen rotation without leaving the player (#887)', () => {
+  const watch = {
+    pageActive: true, pageDisposed: false, appBackgrounded: false, exitingOrPip: false,
+    popCommitted: false, autoRotateIgnoreSysLock: false, canAutoRotate: true
+  };
+  const gravity = {
+    orient: 'landscape_inverted', nowMs: 5000, autoRotateIgnoreSysLock: false,
+    canAutoRotate: true, isFullscreen: true, screenLocked: false, isPortraitFullscreen: false,
+    isSystemRotationLocked: false, hasBlockingModal: false, gravitySuppressedTarget: '',
+    autoRotateSuppressUntil: 0, foldTransitionSuppressUntil: 0, fullscreenRotation: 'landscape'
+  } as const;
+  const inPlace = { ...gravity, canAutoRotate: false, isSystemRotationLocked: true, fullscreenRotation: 'all' } as const;
+  const win = {
+    winW: 391, winH: 844, nowMs: 5000, isInitial: false, isFullscreen: true, screenLocked: false,
+    isLargeScreen: false, canAutoRotate: true, hasBlockingModal: false, lastWinLandscape: true,
+    pendingManualOrient: '', autoRotateSuppressUntil: 0, foldTransitionSuppressUntil: 0,
+    isPortraitFsPreferred: false, modalBlockedOrientFlip: true
+  } as const;
+
+  it('detects four cardinal orientations while rejecting flat, diagonal and invalid gravity samples', () => {
+    assert.equal(detectGravityOrientation(0, 9.8, 0), 'portrait');
+    assert.equal(detectGravityOrientation(0, -9.8, 0), 'portrait_inverted');
+    assert.equal(detectGravityOrientation(9.8, 0, 0), 'landscape');
+    assert.equal(detectGravityOrientation(-9.8, 0, 0), 'landscape_inverted');
+    assert.equal(detectGravityOrientation(1, 0, 9.6), '');
+    assert.equal(detectGravityOrientation(7, 7, 0), '');
+    assert.equal(detectGravityOrientation(0, 0, 0), '');
+    assert.equal(detectGravityOrientation(Number.NaN, 0, 0), '');
+  });
+
+  it('limits rotation to phone and cover-screen VOD fullscreen, leaving large screens and live alone', () => {
+    const phone = { isFullscreen: true, enabled: true, canAutoRotate: false, isLargeScreen: false,
+      isMultiWindow: false, isLive: false };
+    assert.equal(resolvePlayerFullscreenRotation(phone), 'all');
+    assert.equal(resolvePlayerFullscreenRotation({ ...phone, enabled: false, canAutoRotate: true }), 'landscape');
+    for (const change of [{ isFullscreen: false }, { isLargeScreen: true }, { isMultiWindow: true },
+      { isLive: true }, { enabled: false }]) {
+      assert.equal(resolvePlayerFullscreenRotation({ ...phone, ...change }), 'off');
+    }
+  });
+
+  it('observes both landscape sides with system rotation enabled, respecting both locks', () => {
+    assert.equal(playerShouldWatchGravityRotation({ ...watch, fullscreenRotation: 'landscape' }), true);
+    for (const orient of ['landscape', 'landscape_inverted'] as const) {
+      const result = resolvePlayerGravityAutoFullscreen({ ...gravity, orient });
+      assert.equal(result.action, 'set_landscape_side');
+      assert.equal(result.landscapeInverted, orient === 'landscape_inverted');
+    }
+    for (const change of [{ isSystemRotationLocked: true }, { screenLocked: true }, { hasBlockingModal: true },
+      { isPortraitFullscreen: true }, { orient: 'portrait' }, { orient: 'portrait_inverted' }] as const) {
+      assert.equal(resolvePlayerGravityAutoFullscreen({ ...gravity, ...change }).action, 'noop');
+    }
+    assert.equal(resolvePlayerGravityAutoFullscreen({ ...gravity, autoRotateIgnoreSysLock: true }).action,
+      'set_landscape_side');
+  });
+
+  it('rotates in place even when automatic entry is disabled, never on the details page or in PiP', () => {
+    const active = { ...watch, fullscreenRotation: 'all', canAutoRotate: false } as const;
+    assert.equal(playerShouldWatchGravityRotation(active), true);
+    for (const change of [{ pageActive: false }, { appBackgrounded: true }, { pageDisposed: true },
+      { exitingOrPip: true }, { popCommitted: true }, { fullscreenRotation: 'off' }] as const) {
+      assert.equal(playerShouldWatchGravityRotation({ ...active, ...change }), false);
+    }
+    for (const orient of ['portrait', 'portrait_inverted', 'landscape', 'landscape_inverted'] as const) {
+      assert.equal(resolvePlayerGravityAutoFullscreen({ ...inPlace, orient, isPortraitFullscreen: true }).action,
+        'rotate_fullscreen');
+    }
+    assert.equal(resolvePlayerGravityAutoFullscreen({ ...inPlace, isFullscreen: false }).action, 'stop_watch');
+    assert.equal(resolvePlayerGravityAutoFullscreen({ ...inPlace, orient: 'portrait', canAutoRotate: true,
+      autoRotateIgnoreSysLock: true }).action, 'rotate_fullscreen');
+    for (const change of [{ screenLocked: true }, { hasBlockingModal: true }, { foldTransitionSuppressUntil: 6000 },
+      { autoRotateSuppressUntil: 6000 }, { gravitySuppressedTarget: 'landscape' }] as const) {
+      assert.equal(resolvePlayerGravityAutoFullscreen({ ...inPlace, ...change }).action, 'noop');
+    }
+    const held = resolvePlayerGravityAutoFullscreen({ ...inPlace, orient: 'portrait', gravitySuppressedTarget: 'portrait' });
+    assert.equal(held.action, 'noop');
+    assert.equal(held.nextGravitySuppressedTarget, 'portrait');
+    assert.equal(resolvePlayerGravityAutoFullscreen({ ...inPlace, gravitySuppressedTarget: 'portrait' })
+      .nextGravitySuppressedTarget, '');
+  });
+
+  it('keeps portrait fullscreen for window changes and modal dismissal only when opted in', () => {
+    assert.equal(resolvePlayerWindowAutoFullscreen(win).action, 'exit');
+    assert.equal(resolvePlayerAutoFullscreenAfterModalClose(win).action, 'exit');
+    const keep = { ...win, fullscreenRotation: 'all' } as const;
+    assert.equal(resolvePlayerWindowAutoFullscreen(keep).action, 'noop');
+    assert.equal(resolvePlayerWindowAutoFullscreen(keep).nextLastWinLandscape, false);
+    assert.equal(resolvePlayerAutoFullscreenAfterModalClose(keep).action, 'noop');
+    assert.equal(resolvePlayerAutoFullscreenAfterModalClose(keep).clearModalBlockedFlip, true);
+  });
+
+  it('maps both settings modes and the VOD toolbox to the same rotation preference (#887)', () => {
+    const item = SETTINGS_SEARCH_INDEX.find(x => x.id === 'sr_player_fullscreen_auto_rotate');
+    assert.equal(item?.route, 'settings_player');
+    assert.equal(item?.simpleId, 'play_settings');
+    assert.equal(item?.anchorId, 'screen_panel');
+    assert.ok(matchSettingsSearchRank(item!, '全屏内旋转', false, false) > 0);
+    const root = path.join(REPO_ROOT, 'entry/src/main/ets/feature');
+    const settings = fs.readFileSync(path.join(root, 'settings/SettingsPlayerPages.ets'), 'utf8');
+    const toolbox = fs.readFileSync(path.join(root, 'player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const player = fs.readFileSync(path.join(root, 'player/PlayerPage.ets'), 'utf8');
+    for (const id of ['settings_player_fullscreen_auto_rotate', 'settings_player_fullscreen_auto_rotate_simple']) {
+      assert.equal(settings.split(".id('" + id + "')").length, 2);
+    }
+    assert.equal(toolbox.split(".id('player_more_fullscreen_auto_rotate')").length, 2);
+    assert.ok(player.includes('fullscreenAutoRotate: this.fullscreenAutoRotate'));
+    assert.ok(player.includes('cfg.fullscreenAutoRotate = !cfg.fullscreenAutoRotate'));
+  });
+
+  it('defaults off and persists independently through the playback domain, backup and reset', () => {
+    const defaults = defaultAppSettings();
+    assert.equal(defaults.fullscreenAutoRotate, false);
+    const enabled = { ...defaults, fullscreenAutoRotate: true };
+    assert.equal(classifyPrefsFieldDomain('fullscreenAutoRotate'), 'playback');
+    assert.equal(computeChangedPrefsDomains(defaults, enabled).playback, true);
+    assert.equal(JSON.parse(buildCloudBackupBundleJson(enabled, false, [], [])).settings.fullscreenAutoRotate, true);
+    assert.equal(buildResetAppSettings(enabled, defaults).fullscreenAutoRotate, false);
+    const saved = PrefsStore.settings();
+    try {
+      enabled.autoRotatePlayer = false;
+      enabled.autoRotateIgnoreSysLock = false;
+      PrefsStore.saveSettings(enabled);
+      assert.equal(AppStorage.get(StorageKeys.FULLSCREEN_AUTO_ROTATE), true);
+      assert.equal(PrefsStore.settings().autoRotatePlayer, false);
+      assert.equal(PrefsStore.settings().autoRotateIgnoreSysLock, false);
+      PrefsStore.saveSettings(defaults);
+      assert.equal(AppStorage.get(StorageKeys.FULLSCREEN_AUTO_ROTATE), false);
+    } finally {
+      PrefsStore.saveSettings(saved);
+    }
+  });
+});
+
 describe('Suite 144: LivePlayerPage & PlayerPage Unified Auto-Rotate Fullscreen, Gravity & Toolbox (#500)', () => {
   it('evaluates auto-rotate eligibility, gravity watch, initial landscape entry & mode patches cleanly', () => {
     assert.equal(playerCanAutoRotateFullscreen({
@@ -80818,7 +80956,7 @@ describe('Suite 425: Player Top Bar Title Layout & Horizontal Width Budget (#815
     assert.equal(pStale.left, 22);
   });
 
-  it('protects title breathing gap and readable width across clean, classic_top, comment-drawer split & 125% scaled top bars', () => {
+  function cleanTopBarInput() {
     const cleanMetrics = resolvePlayerControlMetrics({
       isFullscreen: true,
       isWideFullscreenBar: true,
@@ -80827,8 +80965,7 @@ describe('Suite 425: Player Top Bar Title Layout & Horizontal Width Budget (#815
       controlChromeStyle: 'pill'
     });
 
-    // 1. Default clean landscape fullscreen (823vp): hits Tier 0, keeps all controls + breathing gap from back arrow
-    const rClean = resolvePlayerTopBarLayout({
+    return {
       stageW: 823,
       sidePadLeft: 22,
       sidePadRight: 22,
@@ -80863,7 +81000,62 @@ describe('Suite 425: Player Top Bar Title Layout & Horizontal Width Budget (#815
       wantScreenshot: true,
       wantSleepInline: false,
       sleepTextLen: 5
-    });
+    };
+  }
+
+  it('recomputes the second-row title offset after a half turn with asymmetric cutouts (#882, #887)', () => {
+    const base = cleanTopBarInput();
+    for (const sidePadLeft of [22, 46]) {
+      const input = { ...base, hasHomeBtn: true, sidePadLeft, sidePadRight: 68 - sidePadLeft,
+        videoBoxWidth: computeVideoRenderBox(823, 374, 1920, 1080, '4:3').w };
+      const bar = resolvePlayerTopBarLayout(input);
+      assert.equal(bar.titleOffset, base.metrics.topBackSize + base.metrics.topHomeSize + 2 * bar.rowSpace + bar.titlePadLeft);
+      assert.equal(sidePadLeft + bar.titleOffset, Math.ceil((823 - input.videoBoxWidth) / 2) + 8);
+    }
+  });
+
+  it('keeps the title inside the centered picture without moving controls (#882)', () => {
+    const cleanInput = cleanTopBarInput();
+    const rClean = resolvePlayerTopBarLayout(cleanInput);
+    for (const mode of ['fit', '16:9', '4:3', '1:1', 'fill', 'stretch']) {
+      const videoBoxWidth = computeVideoRenderBox(823, 374, 1920, 1080, mode).w;
+      const bar = resolvePlayerTopBarLayout({ ...cleanInput, videoBoxWidth });
+      const start = cleanInput.sidePadLeft + cleanInput.metrics.topBackSize + bar.rowSpace + bar.titlePadLeft;
+      const inset = (823 - videoBoxWidth) / 2;
+      assert.ok(start >= inset + 8, `${mode}: title starts at ${start}vp, video edge at ${inset}vp`);
+      assert.ok(start + bar.availableTitleWidth <= 823 - inset - 8);
+      assert.ok(bar.availableTitleWidth >= bar.minProtectedTitleWidth);
+      assert.equal(bar.estimatedFixedWidth, rClean.estimatedFixedWidth);
+      if (videoBoxWidth >= 823) assert.deepEqual(bar, rClean);
+    }
+    const home = { ...cleanInput, hasHomeBtn: true, sidePadLeft: 46 };
+    assert.deepEqual(resolvePlayerTopBarLayout({ ...home, videoBoxWidth: 665 }), resolvePlayerTopBarLayout(home));
+    for (const videoBoxWidth of [0, -1, NaN, Infinity]) {
+      assert.deepEqual(resolvePlayerTopBarLayout({ ...cleanInput, videoBoxWidth }), rClean);
+    }
+  });
+
+  it('protects the title minimum on narrow stages and leaves non-fullscreen bars unchanged (#882)', () => {
+    for (const stageW of [374, 477, 600, 823, 960, 1280]) {
+      const metrics = resolvePlayerControlMetrics({
+        stageW, isFullscreen: true, isWideFullscreenBar: stageW >= 520,
+        controlScalePct: 125, controlChromeStyle: 'pill'
+      });
+      const input = { ...cleanTopBarInput(), stageW, metrics, isWideFullscreenBar: stageW >= 520 };
+      const normal = resolvePlayerTopBarLayout(input);
+      const narrow = resolvePlayerTopBarLayout({ ...input, videoBoxWidth: 100 });
+      assert.equal(narrow.compactTier, normal.compactTier);
+      assert.equal(narrow.availableTitleWidth, narrow.minProtectedTitleWidth);
+      const embedded = { ...input, isFullscreen: false };
+      assert.deepEqual(resolvePlayerTopBarLayout({ ...embedded, videoBoxWidth: 100 }), resolvePlayerTopBarLayout(embedded));
+    }
+  });
+
+  it('protects title breathing gap and readable width across clean, classic_top, comment-drawer split & 125% scaled top bars', () => {
+    // 1. Default clean landscape fullscreen (823vp): hits Tier 0, keeps all controls + breathing gap from back arrow
+    const cleanInput = cleanTopBarInput();
+    const cleanMetrics = cleanInput.metrics;
+    const rClean = resolvePlayerTopBarLayout(cleanInput);
     assert.equal(rClean.compactTier, 0);
     assert.ok(rClean.rowSpace + rClean.titlePadLeft >= 12, 'title must keep >=12vp separation from back button');
     assert.ok(rClean.availableTitleWidth >= 480);
@@ -86504,6 +86696,190 @@ describe('Suite 462: Home Filter Video Tag Rules (#859)', () => {
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, label + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+describe('WebDAV startup pull (#885)', () => {
+  const ready = () => ({
+    ...defaultAppSettings(), webDavUrl: 'https://dav.example.com/', webDavRemoteDir: 'config',
+    webDavUser: 'test', webDavPass: 'local', webDavPullOnStartup: true, webDavLastSyncAt: 20
+  });
+  const backup = (at = 30) => JSON.stringify({
+    schema: BACKUP_SCHEMA_V1, schemaVersion: 1, exportedAt: at,
+    settings: { themeMode: 'dark', fullscreenAutoRotate: true, webDavUrl: 'https://other.example.com/', webDavAutoSync: false,
+      webDavPullOnStartup: false, webDavBackupApiKeys: true, webDavLastSyncAt: 999,
+      aiBaseUrl: 'https://other.example.com/', aiApiKey: 'other', webDavPass: 'other' },
+    blockedKeywords: ['cloud']
+  });
+  const response = (body: string) => ({ ok: true, body, statusCode: 200, message: '' });
+
+  it('defaults off, persists as general, stays local on import/reset and never triggers a PUT by itself', async () => {
+    const def = defaultAppSettings();
+    assert.equal(def.webDavPullOnStartup, false);
+    assert.equal(classifyPrefsFieldDomain('webDavPullOnStartup'), 'general');
+    const cfg = ready();
+    cfg.webDavAutoSync = true;
+    assert.equal(decideWebDavAutoSync(cfg, { ...cfg, webDavPullOnStartup: false }).reason, 'infra_only');
+    assert.equal(buildResetAppSettings(cfg, def).webDavPullOnStartup, true);
+    assert.equal(buildResetAppSettings(cfg, def, { keepCredentials: false }).webDavPullOnStartup, false);
+    PrefsStore.saveSettings(cfg);
+    try {
+      assert.equal(AppStorage.get('webDavPullOnStartup'), true);
+      const raw = PrefsStore.exportCloudBackupJson(false);
+      assert.equal(JSON.parse(raw).settings.webDavPullOnStartup, true);
+      PrefsStore.saveSettings(def);
+      assert.equal((await PrefsStore.importCloudBackupJson(raw)).ok, true);
+      assert.equal(PrefsStore.settings().webDavPullOnStartup, false);
+      assert.equal(PrefsStore.settings().webDavAutoSync, false);
+    } finally {
+      PrefsStore.saveSettings(defaultAppSettings());
+    }
+  });
+
+  it('pulls once after load, applies a newer bundle live, suppresses echo and resumes normal upload', async () => {
+    const original = WebDavClient.downloadBackup;
+    const keywords = PrefsStore.loadBlockedKeywords();
+    let gets = 0;
+    WebDavClient.downloadBackup = async () => { gets++; return response(backup()); };
+    const cfg = { ...ready(), webDavAutoSync: true, aiApiKey: 'local', themeMode: 'light' };
+    PrefsStore.saveSettings(cfg);
+    WebDavAutoSyncService.install();
+    PrefsStore.setSettingsMutatedHook(() => WebDavAutoSyncService.onSettingsMutated());
+    PrefsStore.setAuxPrefsMutatedHook(() => WebDavAutoSyncService.onBackupContentMutated());
+    try {
+      await WebDavAutoSyncService.pullOnStartup();
+      await WebDavAutoSyncService.pullOnStartup();
+      assert.equal(gets, 1);
+      const next = PrefsStore.settings();
+      assert.equal(next.themeMode, 'dark');
+      assert.match(String(AppStorage.get('themeReq')), /^dark\|/);
+      assert.ok(PrefsStore.loadBlockedKeywords().includes('cloud'));
+      assert.equal(next.webDavLastSyncAt, 30);
+      assert.equal(next.fullscreenAutoRotate, true);
+      assert.equal(AppStorage.get(StorageKeys.FULLSCREEN_AUTO_ROTATE), true);
+      assert.equal(resolvePlayerFullscreenRotation({ isFullscreen: true, enabled: next.fullscreenAutoRotate,
+        canAutoRotate: false, isLargeScreen: false, isMultiWindow: false, isLive: false }), 'all');
+      for (const k of ['webDavPullOnStartup', 'webDavAutoSync', 'webDavBackupApiKeys', 'webDavPass',
+        'webDavUser', 'webDavUrl', 'webDavRemoteDir', 'webDavFileName', 'aiApiKey', 'aiBaseUrl']) {
+        assert.equal(next[k], cfg[k], k);
+      }
+      assert.equal(WebDavAutoSyncService.getStatusText(), '');
+      PrefsStore.saveSettings({ ...next, themeMode: 'light' });
+      assert.match(WebDavAutoSyncService.getStatusText(), /等待自动上传/);
+    } finally {
+      WebDavClient.downloadBackup = original;
+      PrefsStore.setSettingsMutatedHook(null);
+      PrefsStore.setAuxPrefsMutatedHook(null);
+      WebDavAutoSyncService.cancelScheduled();
+      PrefsStore.saveBlockedKeywords(keywords);
+      PrefsStore.saveSettings(defaultAppSettings());
+    }
+  });
+
+  it('applies ordinary settings without a passphrase or upload opt-in, leaving encrypted keys for manual restore', async () => {
+    const original = WebDavClient.downloadBackup;
+    const cfg = { ...ready(), aiApiKey: 'local', webDavBackupApiKeys: true };
+    const raw = JSON.stringify({
+      schema: BACKUP_SCHEMA_V1, exportedAt: 21,
+      encryptedSecrets: { salt: 's', iv: 'i', tag: 't', ct: 'c' },
+      settings: { webDavAutoSync: true, webDavPullOnStartup: false, themeMode: 'dark', aiApiKey: '' }
+    });
+    assert.equal(PrefsStore.inspectCloudBackup(raw).hasEncryptedSecrets, true);
+    PrefsStore.saveSettings(cfg);
+    WebDavClient.downloadBackup = async () => response(raw);
+    try {
+      WebDavAutoSyncService.install();
+      await WebDavAutoSyncService.pullOnStartup();
+      const after = PrefsStore.settings();
+      assert.equal(after.themeMode, 'dark');
+      assert.equal(after.aiApiKey, 'local');
+      assert.equal(after.webDavAutoSync, false);
+      assert.equal(after.webDavPullOnStartup, true);
+      assert.equal(after.webDavLastSyncAt, 21);
+      assert.equal((await PrefsStore.importCloudBackupJson(raw)).needPassphrase, true);
+    } finally {
+      WebDavClient.downloadBackup = original;
+      PrefsStore.saveSettings(defaultAppSettings());
+    }
+  });
+
+  it('skips disabled/incomplete, stale, unsupported and failed requests and discards late responses', async () => {
+    const original = WebDavClient.downloadBackup;
+    const cfg = ready();
+    let gets = 0;
+    const boot = async () => {
+      WebDavAutoSyncService.install();
+      await WebDavAutoSyncService.pullOnStartup();
+    };
+    try {
+      WebDavClient.downloadBackup = async () => { gets++; return response(backup()); };
+      PrefsStore.saveSettings({ ...cfg, webDavPullOnStartup: false });
+      await boot();
+      PrefsStore.saveSettings({ ...cfg, webDavPass: '' });
+      await boot();
+      assert.equal(gets, 0);
+      PrefsStore.saveSettings(cfg);
+      const unchanged = PrefsStore.settings();
+      for (const raw of [backup(0), backup(19), backup(20), 'bad', '{}', '{"themeMode":"dark"}',
+        PrefsStore.exportFilterRulesJson(), backup().replace('"schemaVersion":1', '"schemaVersion":2'),
+        backup().replace('"schemaVersion":1', '"schemaVersion":"2"'),
+        backup().replace('"schemaVersion":1', '"schemaVersion":1.5'),
+        JSON.stringify({ schema: BACKUP_SCHEMA_V1, exportedAt: 30, themeMode: 'dark' })]) {
+        WebDavClient.downloadBackup = async () => response(raw);
+        await boot();
+        assert.equal(PrefsStore.settings(), unchanged);
+      }
+      WebDavClient.downloadBackup = async () => { throw new Error('offline'); };
+      await boot();
+      assert.equal(PrefsStore.settings(), unchanged);
+      PrefsStore.setSettingsMutatedHook(() => WebDavAutoSyncService.onSettingsMutated());
+      for (const cancel of [() => WebDavAutoSyncService.cancelScheduled(),
+        () => WebDavAutoSyncService.onBackupContentMutated(),
+        () => PrefsStore.saveSettings({ ...cfg, themeMode: 'light' })]) {
+        WebDavClient.downloadBackup = async () => { cancel(); return response(backup()); };
+        await boot();
+        assert.equal(PrefsStore.settings().webDavLastSyncAt, 20);
+      }
+      assert.equal(PrefsStore.settings().themeMode, 'light');
+    } finally {
+      WebDavClient.downloadBackup = original;
+      PrefsStore.setSettingsMutatedHook(null);
+      PrefsStore.saveSettings(defaultAppSettings());
+    }
+  });
+
+  it('discards a response for another target even without a settings callback (#885)', async () => {
+    const original = WebDavClient.downloadBackup;
+    const saved = PrefsStore.settings();
+    const cfg = ready();
+    try {
+      assert.equal(webDavTargetKey(cfg), webDavTargetKey({ ...cfg, webDavPass: 'changed' }));
+      for (const key of ['webDavUrl', 'webDavRemoteDir', 'webDavUser', 'webDavFileName']) {
+        PrefsStore.saveSettings(cfg);
+        WebDavAutoSyncService.install();
+        WebDavClient.downloadBackup = async () => {
+          PrefsStore.saveSettings({ ...cfg, [key]: 'changed', webDavLastSyncAt: 0 });
+          return response(backup());
+        };
+        await WebDavAutoSyncService.pullOnStartup();
+        assert.equal(PrefsStore.settings().webDavLastSyncAt, 0);
+        assert.equal(PrefsStore.settings().fullscreenAutoRotate, false);
+      }
+    } finally {
+      WebDavClient.downloadBackup = original;
+      PrefsStore.saveSettings(saved);
+    }
+  });
+
+  it('exposes a searchable toggle in the shared backup page', () => {
+    const item = SETTINGS_SEARCH_INDEX.find(x => x.id === 'sr_webdav_startup_pull');
+    assert.equal(item?.simpleId, 'webdav');
+    assert.equal(item?.route, 'settings_webdav');
+    assert.ok(matchSettingsSearchRank(item!, '自动拉取', false, false) > 0);
+    const src = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWebDavPage.ets'), 'utf8');
+    assert.ok(src.includes(".id('webdav_startup_pull_toggle')"));
+    assert.ok(src.includes("this.recordAnchor('" + item!.anchorId + "', n)"));
   });
 });
 

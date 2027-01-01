@@ -197,12 +197,14 @@ export default class EntryAbility extends UIAbility {
       SleepTimerManager.shared().registerStopHandler('core_cast_manager', () => {
         void CastManager.shared().pauseIfPlaying();
       });
+    });
+    this.runInitStep('settings_sync', () => {
       WebDavAutoSyncService.install();
       PrefsStore.setSettingsMutatedHook(() => {
+        WebDavAutoSyncService.onSettingsMutated();
         if (PrefsStore.isPrivacyAccepted() && PrefsStore.isPrefsTelemetryEnabled()) {
           PrefsTelemetryClient.scheduleAfterSettingsMutated();
         }
-        WebDavAutoSyncService.onSettingsMutated();
       });
       PrefsStore.setAuxPrefsMutatedHook(() => {
         WebDavAutoSyncService.onBackupContentMutated();
@@ -812,6 +814,9 @@ export default class EntryAbility extends UIAbility {
       this.coldLaunchIncomingPending = false;
       disposePendingColdLaunchSplash();
       void this.configureRestoredWindowChrome(windowStage, wasColdSystemRestored);
+      if (wasColdSystemRestored) {
+        this.pullSettingsAfterLoad();
+      }
       return;
     }
     void this.setupWindowAndLoad(windowStage);
@@ -888,6 +893,14 @@ export default class EntryAbility extends UIAbility {
       hilog.error(0x0000, TAG, 'configureRestoredWindowChrome failed: %{public}s', JSON.stringify(err));
       DiagLog.record('ERR', 'restore chrome: ' + String(err));
     }
+  }
+
+  private pullSettingsAfterLoad(): void {
+    this.runInitStep('webdav_startup_pull', () => {
+      if (PrefsStore.isPrivacyAccepted()) {
+        void WebDavAutoSyncService.pullOnStartup();
+      }
+    });
   }
 
   private async setupWindowAndLoad(windowStage: window.WindowStage): Promise<void> {
@@ -970,6 +983,7 @@ export default class EntryAbility extends UIAbility {
           SafeArea.setKeyboardResize(win);
           SafeArea.reconcileNonPlayerOrientation(false);
         });
+        this.pullSettingsAfterLoad();
       });
     } catch (err) {
       if (gen === this.windowStageGen) {
@@ -982,6 +996,9 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     DiagLog.record('APP', 'onDestroy');
+    WebDavAutoSyncService.cancelStartupPull();
+    PrefsStore.setSettingsMutatedHook(null);
+    PrefsStore.setAuxPrefsMutatedHook(null);
     this.windowStageGen++;
     this.mainContentLoaded = false;
     this.windowLoadInFlight = false;

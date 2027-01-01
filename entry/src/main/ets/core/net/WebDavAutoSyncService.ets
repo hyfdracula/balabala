@@ -5,11 +5,13 @@ import {
   WebDavAutoSyncDecision,
   decideWebDavAutoSync,
   decideWebDavAutoSyncForContentChange,
+  isWebDavAutoSyncConfigReady,
+  webDavTargetKey,
   webDavAutoSyncSkipStatus
 } from './WebDavAutoSyncRules';
 
 /**
- * WebDAV 设置改动自动上传服务：
+ * WebDAV 冷启动拉取与设置改动自动上传服务：
  * - 监听 PrefsStore 设置与备份内容变更，防抖合并后异步上传最新常规备份包；
  * - 上传期间再次发生变更会排入下一轮，避免并发 PUT 与丢更新；
  * - 手动上传/云端恢复前可取消待执行队列，避免重复上行覆盖；
@@ -22,6 +24,9 @@ export class WebDavAutoSyncService {
   private static uploading: boolean = false;
   private static pendingAfterUpload: boolean = false;
   private static statusText: string = '';
+  private static startupPending: boolean = false;
+  private static pullGeneration: number = 0;
+  private static applyingPull: boolean = false;
 
   private static cloneSettings(src: AppSettings): AppSettings {
     try {
@@ -37,6 +42,8 @@ export class WebDavAutoSyncService {
 
   static install(): void {
     WebDavAutoSyncService.installed = true;
+    WebDavAutoSyncService.pullGeneration++;
+    WebDavAutoSyncService.startupPending = PrefsStore.settings().webDavPullOnStartup;
     WebDavAutoSyncService.clearTimer();
     WebDavAutoSyncService.pendingAfterUpload = false;
     if (PrefsStore.settings().webDavAutoSync) {
@@ -45,6 +52,46 @@ export class WebDavAutoSyncService {
       WebDavAutoSyncService.lastSnapshot = null;
     }
     WebDavAutoSyncService.publishStatus('');
+  }
+
+  static cancelStartupPull(): void {
+    WebDavAutoSyncService.startupPending = false;
+    WebDavAutoSyncService.pullGeneration++;
+  }
+
+  /** 每次 Ability 创建只消费一次。窗口重建不重拉，本机编辑或手动同步优先于迟到的响应。 */
+  static async pullOnStartup(): Promise<void> {
+    if (!WebDavAutoSyncService.startupPending) {
+      return;
+    }
+    WebDavAutoSyncService.startupPending = false;
+    const generation: number = WebDavAutoSyncService.pullGeneration;
+    try {
+      const cfg: AppSettings = PrefsStore.settings();
+      if (!cfg.webDavPullOnStartup || WebDavAutoSyncService.uploading || !isWebDavAutoSyncConfigReady(cfg)) {
+        return;
+      }
+      const target: string = webDavTargetKey(cfg);
+      const res: WebDavResult = await WebDavClient.downloadBackup(
+        cfg.webDavUrl, cfg.webDavUser, cfg.webDavPass, cfg.webDavFileName, cfg.webDavRemoteDir
+      );
+      if (!res.ok || generation !== WebDavAutoSyncService.pullGeneration ||
+        target !== webDavTargetKey(PrefsStore.settings())) {
+        return;
+      }
+      // 仅在同步写入期间抑制设置与屏蔽词等变更回传，网络等待期间仍处理本机编辑。
+      WebDavAutoSyncService.applyingPull = true;
+      try {
+        PrefsStore.importWebDavStartupBackup(res.body);
+      } finally {
+        WebDavAutoSyncService.applyingPull = false;
+        if (PrefsStore.settings().webDavAutoSync) {
+          WebDavAutoSyncService.captureSnapshot();
+        }
+      }
+    } catch (_e) {
+      // 离线或服务异常不打断启动，下次冷启动再尝试。
+    }
   }
 
   private static clearTimer(): void {
@@ -93,6 +140,10 @@ export class WebDavAutoSyncService {
   }
 
   static onSettingsMutated(): void {
+    if (WebDavAutoSyncService.applyingPull) {
+      return;
+    }
+    WebDavAutoSyncService.cancelStartupPull();
     if (!WebDavAutoSyncService.installed) {
       WebDavAutoSyncService.install();
       return;
@@ -120,9 +171,10 @@ export class WebDavAutoSyncService {
   }
 
   static onBackupContentMutated(): void {
-    if (!WebDavAutoSyncService.installed) {
+    if (!WebDavAutoSyncService.installed || WebDavAutoSyncService.applyingPull) {
       return;
     }
+    WebDavAutoSyncService.cancelStartupPull();
     const decision: WebDavAutoSyncDecision = decideWebDavAutoSyncForContentChange(PrefsStore.settings());
     WebDavAutoSyncService.handleDecision(decision);
   }
@@ -143,6 +195,7 @@ export class WebDavAutoSyncService {
     WebDavAutoSyncService.uploading = true;
     WebDavAutoSyncService.publishStatus('正在自动上传云端备份...');
     try {
+      const target: string = webDavTargetKey(cfg);
       const payload: string = PrefsStore.exportCloudBackupJson(false);
       const res: WebDavResult = await WebDavClient.uploadBackup(
         cfg.webDavUrl,
@@ -154,7 +207,7 @@ export class WebDavAutoSyncService {
       );
       if (res.ok) {
         const latest: AppSettings = PrefsStore.settings();
-        if (latest.webDavAutoSync) {
+        if (latest.webDavAutoSync && target === webDavTargetKey(latest)) {
           latest.webDavLastSyncAt = Date.now();
           PrefsStore.saveSettings(latest);
           WebDavAutoSyncService.publishStatus('已自动上传最新备份到云端');
@@ -176,6 +229,7 @@ export class WebDavAutoSyncService {
   }
 
   static cancelScheduled(): void {
+    WebDavAutoSyncService.cancelStartupPull();
     WebDavAutoSyncService.clearTimer();
     WebDavAutoSyncService.pendingAfterUpload = false;
   }

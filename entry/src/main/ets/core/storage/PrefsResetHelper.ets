@@ -164,6 +164,7 @@ export function buildResetAppSettings(
     next.webDavLastSyncAt = current.webDavLastSyncAt;
     next.webDavBackupApiKeys = current.webDavBackupApiKeys;
     next.webDavAutoSync = current.webDavAutoSync;
+    next.webDavPullOnStartup = current.webDavPullOnStartup;
 
     next.aiProvider = current.aiProvider;
     next.aiBaseUrl = current.aiBaseUrl;

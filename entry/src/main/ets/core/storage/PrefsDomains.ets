@@ -181,6 +181,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'autoRotatePlayer',
   'autoRotatePlayerMigratedV2',
   'autoRotateIgnoreSysLock',
+  'fullscreenAutoRotate',
   'autoRotateLargeScreenFullscreen',
   'lockNonPlayerPortrait',
   'playerPanelLayoutMode',

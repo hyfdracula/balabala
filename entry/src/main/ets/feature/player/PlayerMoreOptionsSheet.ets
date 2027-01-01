@@ -239,6 +239,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop autoRotateMode: string = 'off';
   @Prop autoRotateLargeScreenFs: boolean = false;
   @Prop autoRotateReturnComments: boolean = false;
+  @Prop fullscreenAutoRotate: boolean = false;
   @Prop progressBarMode: string = 'always';
   @Prop fullscreenClockMode: string = 'off';
   @Prop fullscreenClockShowTime: boolean = true;
@@ -342,6 +343,7 @@ export struct PlayerMoreOptionsSheetView {
   onSetAutoRotateMode: (rm: string) => void = () => {};
   onToggleAutoRotateLargeScreenFs: () => void = () => {};
   onToggleAutoRotateReturnComments: () => void = () => {};
+  onToggleFullscreenAutoRotate: () => void = () => {};
   onToggleHideProgressBar: () => void = () => {};
   onSetProgressBarMode: (pm: string) => void = () => {};
   onSetFullscreenClockMode: (cm: string) => void = () => {};
@@ -2521,6 +2523,26 @@ export struct PlayerMoreOptionsSheetView {
           }
         }.width('100%')
       }.width('100%')
+
+      if (!this.isLive) {
+        Row({ space: 12 }) {
+          Column({ space: 4 }) {
+            Text('全屏内旋转').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+            Text('手机全屏时忽略系统旋转锁定，转竖也不退出')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim)
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          Text(this.fullscreenAutoRotate ? '已开启' : '已关闭')
+            .id('player_more_fullscreen_auto_rotate')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.fullscreenAutoRotate ? Tokens.accentInk : Tokens.fg)
+            .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.fullscreenAutoRotate ? Tokens.accent : Tokens.surface2)
+            .onClick(() => { this.onToggleFullscreenAutoRotate(); })
+        }.width('100%')
+      }
 
       // 4.5 播放进度条显示（常显底条 / 仅控条显示 / 完全隐藏）
       if (!this.isLive) {

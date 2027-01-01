@@ -4210,6 +4210,17 @@ export struct SettingsPlayerPage {
                   }
                 })
                 .id('settings_player_lock_non_player_portrait_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.a_360_rotation'),
+                  title: '全屏内旋转',
+                  subtitle: '手机全屏时忽略系统旋转锁定，转回竖屏仍保持全屏。不影响非全屏播放和直播。',
+                  isOn: this.cfg.fullscreenAutoRotate,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenAutoRotate = v; }); }
+                })
+                .id('settings_player_fullscreen_auto_rotate_simple')
               }
             }
             .width('100%')
@@ -4392,7 +4403,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.a_360_rotation'),
                   title: '横屏视频旋转自动全屏',
-                  subtitle: '播放横屏视频或直播时，设备横置自动全屏，竖置自动退出全屏返回详情/聊天室',
+                  subtitle: '播放横屏视频或直播时，横置自动全屏，竖置默认退出全屏。只想手动进入全屏可关闭此项。',
                   isOn: this.cfg.autoRotatePlayer,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),
@@ -4402,13 +4413,24 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.lock_open'),
                   title: '忽略系统旋转锁定（重力感应）',
-                  subtitle: '系统锁定竖屏时，仍通过重力感应随手机横竖旋转自动切换全屏',
+                  subtitle: '系统锁定竖屏时，横置也会自动进入全屏。侧躺时不想自动进入可关闭此项。',
                   isOn: this.cfg.autoRotateIgnoreSysLock,
                   disabled: !this.cfg.autoRotatePlayer,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotateIgnoreSysLock = v; }); }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait_rotate'),
+                  title: '全屏内旋转',
+                  subtitle: '手机和折叠外屏全屏播放时，忽略系统旋转锁定，横竖切换或翻转 180 度都保持全屏。不影响非全屏播放和直播。',
+                  isOn: this.cfg.fullscreenAutoRotate,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenAutoRotate = v; }); }
+                })
+                .id('settings_player_fullscreen_auto_rotate')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.full_screen_tv'),

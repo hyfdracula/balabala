@@ -12,6 +12,8 @@ import { ThemePalette, Tokens } from '../../common/Tokens';
 import { LanSettingsSyncService } from '../../core/net/LanSettingsSyncService';
 import { WebDavAutoSyncService } from '../../core/net/WebDavAutoSyncService';
 import {
+  isWebDavAutoSyncConfigReady,
+  webDavTargetKey,
   webDavAutoSyncEnableToast,
   webDavAutoSyncSubtitle
 } from '../../core/net/WebDavAutoSyncRules';
@@ -82,6 +84,7 @@ export struct SettingsWebDavPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
   @StorageLink('webDavAutoSyncStatus') autoSyncStatus: string = '';
+  @StorageProp('webDavPullOnStartup') pullOnStartup: boolean = false;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private showPass: boolean = false;
@@ -223,7 +226,13 @@ export struct SettingsWebDavPage {
     if (this.statusMsg !== '') {
       this.statusMsg = '';
     }
-    this.save(mutator);
+    this.save((c: AppSettings) => {
+      const before: string = webDavTargetKey(c);
+      mutator(c);
+      if (before !== webDavTargetKey(c)) {
+        c.webDavLastSyncAt = 0;
+      }
+    });
   }
 
   private applyServerPreset(serverUrl: string): void {
@@ -421,10 +430,12 @@ export struct SettingsWebDavPage {
     WebDavAutoSyncService.setExternalStatus('');
     this.busy = true;
     this.statusMsg = withEncryptedKeys ? '正在上传加密备份到云端...' : '正在打包并上传云端备份...';
+    const target: string = webDavTargetKey(this.cfg);
     const res: WebDavResult = await WebDavClient.uploadBackup(
       this.cfg.webDavUrl, this.cfg.webDavUser, this.cfg.webDavPass, this.cfg.webDavFileName, payload, this.cfg.webDavRemoteDir
     );
     this.busy = false;
+    if (target !== webDavTargetKey(PrefsStore.settings())) { return; }
     this.statusMsg = res.message;
     if (res.ok) {
       this.save((c: AppSettings) => { c.webDavLastSyncAt = Date.now(); });
@@ -517,6 +528,7 @@ export struct SettingsWebDavPage {
     }
     this.busy = true;
     this.statusMsg = '正在从 WebDAV 拉取远端备份...';
+    const target: string = webDavTargetKey(this.cfg);
     const savedUrl: string = this.cfg.webDavUrl;
     const savedRemoteDir: string = this.cfg.webDavRemoteDir;
     const savedUser: string = this.cfg.webDavUser;
@@ -525,6 +537,7 @@ export struct SettingsWebDavPage {
 
     const res: WebDavResult = await WebDavClient.downloadBackup(savedUrl, savedUser, savedPass, savedFile, savedRemoteDir);
     this.busy = false;
+    if (target !== webDavTargetKey(PrefsStore.settings())) { return; }
     if (!res.ok) {
       this.statusMsg = res.message;
       Haptics.warn();
@@ -1513,6 +1526,21 @@ export struct SettingsWebDavPage {
                 }
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_down_circle'),
+                  title: '启动时自动拉取云端设置',
+                  subtitle: isWebDavAutoSyncConfigReady(this.cfg)
+                    ? '启动时静默应用较新的备份，保留本机连接信息和密钥。恢复密钥请手动拉取'
+                    : '补全服务地址、用户名和应用密码后，启动时静默应用较新的备份',
+                  isOn: this.pullOnStartup,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_wd_sync', 360),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.webDavPullOnStartup = v; });
+                  }
+                })
+                  .id('webdav_startup_pull_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.lock_fill'),
                   title: '备份时加密包含 API Key',
                   subtitle: this.apiKeyToggleSubtitle(),
@@ -1572,7 +1600,8 @@ export struct SettingsWebDavPage {
               .border(settingsGroupBorder(
                 this.playerInfoBoxStyle,
                 this.hdsOn,
-                this.highlightAnchor === 'webdav_apikey' || this.highlightAnchor === 'webdav_autosync',
+                this.highlightAnchor === 'webdav_apikey' || this.highlightAnchor === 'webdav_autosync' ||
+                  this.highlightAnchor === 'webdav_startup_pull',
                 this.winWidthVp,
                 this.pal
               ))
@@ -1594,6 +1623,7 @@ export struct SettingsWebDavPage {
                 this.wave.record('c_wd_sync', n);
                 this.recordAnchor('webdav_apikey', n);
                 this.recordAnchor('webdav_autosync', n);
+                this.recordAnchor('webdav_startup_pull', n);
               })
 
               SettingsGroupTitle({

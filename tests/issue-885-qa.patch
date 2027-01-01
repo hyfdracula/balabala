@@ -1,0 +1,100 @@
+--- a/qa_lab/phase1_deep.py
++++ b/qa_lab/phase1_deep.py
+@@ -686,2 +686,42 @@
+     ctx.drv.return_to_shell_home()
++
++
++def case_settings_webdav_startup_pull(ctx: CaseContext) -> None:
++    """#885 启动拉取可独立开关，巡检后还原，不触发真实云端同步。"""
++    if not _open_settings_home(ctx):
++        return
++    drv = ctx.drv
++
++    def switch(nodes: list):
++        row = drv.find(nodes, node_id="webdav_startup_pull_toggle")
++        if row is None:
++            return None
++        return drv.find(nodes, node_type="Toggle", min_y=row.top, max_y=row.bottom,
++                        min_x=row.left, max_x=row.right)
++
++    try:
++        wd, _, _, _ = drv.scroll_and_find(node_id="settings_webdav_row", max_swipes=6, tag="wd_pull_entry")
++        if not ctx.expect(wd is not None, "未找到设置导入导出与多设备同步入口"):
++            return
++        drv.click(wd.cx, wd.cy, wait=1.4)
++        row, nodes, _, _ = drv.scroll_and_find(node_id="webdav_startup_pull_toggle", max_swipes=8, tag="wd_pull")
++        initial = switch(nodes)
++        if not ctx.expect(row is not None and initial is not None and initial.checked is not None,
++                          "未找到启动时自动拉取云端设置开关或无法读取状态"):
++            return
++        ctx.snap("webdav_startup_pull_before")
++        try:
++            drv.click(initial.cx, initial.cy, wait=0.8)
++            changed, _, _ = ctx.snap("webdav_startup_pull_after")
++            current = switch(changed)
++            ctx.expect(current is not None and current.checked is not None and current.checked != initial.checked,
++                       "启动自动拉取开关未切换")
++        finally:
++            current = switch(drv.dump_layout(tag="wd_pull_check")[0])
++            if current is not None and current.checked is not None and current.checked != initial.checked:
++                drv.click(current.cx, current.cy, wait=0.8)
++            restored = switch(drv.dump_layout(tag="wd_pull_restore")[0])
++            ctx.expect(restored is not None and restored.checked == initial.checked, "启动自动拉取未恢复初始状态")
++    finally:
++        drv.return_to_shell_home()
+
+@@ -1526,2 +1566,9 @@
+         CaseSpec(
++            case_id="p1_settings_webdav_startup_pull",
++            module="settings_special",
++            title="WebDAV 启动时自动拉取云端设置（#885）",
++            expected="开关可独立切换，不弹读取窗口，测试后恢复原值",
++            fn=case_settings_webdav_startup_pull,
++        ),
++        CaseSpec(
+             case_id="p1_settings_webdav_auto_sync",
+--- a/qa_lab/coverage_sync.py
++++ b/qa_lab/coverage_sync.py
+@@ -52,3 +52,3 @@
+     "settings_blacklist": ["p1_settings_group_b", "p1_settings_blacklist_and_home_filter"],
+-    "settings_webdav": ["p1_settings_group_c_and_search", "p1_settings_webdav_json_roundtrip", "p1_settings_webdav_auto_sync"],
++    "settings_webdav": ["p1_settings_group_c_and_search", "p1_settings_webdav_json_roundtrip", "p1_settings_webdav_auto_sync", "p1_settings_webdav_startup_pull"],
+     "settings_mine_display": ["p1_settings_group_c_and_search"],
+--- a/qa_lab/coverage_manifest.json
++++ b/qa_lab/coverage_manifest.json
+@@ -6,6 +6,6 @@
+     "routes": 45,
+-    "settings_pages": 217,
++    "settings_pages": 218,
+     "toolbox_tiles": 23,
+-    "app_settings_keys": 454,
+-    "explicit_phase1_cases": 53,
++    "app_settings_keys": 455,
++    "explicit_phase1_cases": 54,
+     "uncovered_routes": 4,
+@@ -206,3 +206,4 @@
+       "p1_settings_webdav_json_roundtrip",
+-      "p1_settings_webdav_auto_sync"
++      "p1_settings_webdav_auto_sync",
++      "p1_settings_webdav_startup_pull"
+     ],
+@@ -431,2 +432,3 @@
+     "sr_webdav_autosync": "WebDAV 改动设置自动上传备份（多端自动同步）",
++    "sr_webdav_startup_pull": "WebDAV 启动时自动拉取云端设置",
+     "sr_mine_shortcuts": "我的页顶部快捷入口自定义（历史记录 / 收藏 / 稍后再看 / 追番 / 缓存 / AI 总结 / 笔记）",
+@@ -947,2 +949,3 @@
+     "webDavPass",
++    "webDavPullOnStartup",
+     "webDavRemoteDir",
+@@ -990,5 +993,9 @@
+     "added_routes": [],
+-    "added_settings_pages": {},
++    "added_settings_pages": {
++      "sr_webdav_startup_pull": "WebDAV 启动时自动拉取云端设置"
++    },
+     "added_toolbox_tiles": [],
+-    "added_settings_keys": []
++    "added_settings_keys": [
++      "webDavPullOnStartup"
++    ]
+   }

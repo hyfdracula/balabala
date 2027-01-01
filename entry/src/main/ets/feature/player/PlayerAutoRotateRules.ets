@@ -5,10 +5,13 @@
  * - 统一收口手动进退全屏后的反向抑制窗口、折叠屏开合过渡抑制与半模态弹窗防抢切逻辑。
  */
 
+import { GravityOrientation } from '../../common/GravityOrientation';
+
 export type PlayerPendingManualOrient = '' | 'landscape' | 'portrait';
-export type PlayerGravityOrientLike = 'portrait' | 'landscape' | 'landscape_inverted';
+export type PlayerGravityOrientLike = GravityOrientation;
+export type PlayerFullscreenRotation = 'off' | 'landscape' | 'all';
 export type PlayerWindowAutoFsAction = 'noop' | 'enter' | 'exit';
-export type PlayerGravityAutoFsAction = 'noop' | 'stop_watch' | 'enter' | 'exit' | 'set_landscape_side';
+export type PlayerGravityAutoFsAction = 'noop' | 'stop_watch' | 'enter' | 'exit' | 'set_landscape_side' | 'rotate_fullscreen';
 export type PlayerCompleteExitFsAction = 'noop' | 'exit_now' | 'defer_until_foreground';
 export type PlayerPendingExitTimeoutAction = 'commit_exit' | 'abort_keep_fullscreen';
 export type PlayerPendingOrientDeferMode = 'none' | 'wait_landscape' | 'wait_portrait';
@@ -30,7 +33,17 @@ export interface PlayerAutoRotateCapInput {
   autoRotateLargeScreenFullscreen: boolean;
 }
 
+export interface PlayerFullscreenRotationInput {
+  isFullscreen: boolean;
+  enabled: boolean;
+  canAutoRotate: boolean;
+  isLargeScreen: boolean;
+  isMultiWindow: boolean;
+  isLive: boolean;
+}
+
 export interface PlayerGravityWatchInput {
+  fullscreenRotation?: PlayerFullscreenRotation;
   pageActive: boolean;
   pageDisposed: boolean;
   appBackgrounded: boolean;
@@ -71,6 +84,7 @@ export interface PlayerAutoRotateModePatch {
 }
 
 export interface PlayerWindowAutoFsInput {
+  fullscreenRotation?: PlayerFullscreenRotation;
   winW: number;
   winH: number;
   isInitial: boolean;
@@ -94,6 +108,7 @@ export interface PlayerWindowAutoFsDecision {
 }
 
 export interface PlayerGravityAutoFsInput {
+  fullscreenRotation?: PlayerFullscreenRotation;
   orient: PlayerGravityOrientLike;
   nowMs: number;
   autoRotateIgnoreSysLock: boolean;
@@ -115,6 +130,7 @@ export interface PlayerGravityAutoFsDecision {
 }
 
 export interface PlayerModalCloseAutoFsInput {
+  fullscreenRotation?: PlayerFullscreenRotation;
   winW: number;
   winH: number;
   nowMs: number;
@@ -148,15 +164,24 @@ export function playerCanAutoRotateFullscreen(input: PlayerAutoRotateCapInput): 
   return true;
 }
 
-/** 判定当前是否应保持重力/加速度计方向监听（仅在「忽略系统旋转锁定」且前台活跃时开启）。 */
+/** 全屏内跟随独立于横置自动进全屏。大屏、多窗和直播继续使用原有的方向策略。 */
+export function resolvePlayerFullscreenRotation(input: PlayerFullscreenRotationInput): PlayerFullscreenRotation {
+  if (!input.isFullscreen || input.isLargeScreen || input.isMultiWindow || input.isLive) {
+    return 'off';
+  }
+  if (input.enabled) { return 'all'; }
+  return input.canAutoRotate ? 'landscape' : 'off';
+}
+
+/** 前台活跃时按需监听，详情页只有原来的重力进退模式可以订阅。 */
 export function playerShouldWatchGravityRotation(input: PlayerGravityWatchInput): boolean {
   return input.pageActive &&
     !input.pageDisposed &&
     !input.appBackgrounded &&
     !input.exitingOrPip &&
     !input.popCommitted &&
-    input.autoRotateIgnoreSysLock &&
-    input.canAutoRotate;
+    ((input.autoRotateIgnoreSysLock && input.canAutoRotate) ||
+      input.fullscreenRotation === 'landscape' || input.fullscreenRotation === 'all');
 }
 
 /** 判定直板机/外屏在已处于横屏态进入播放页或直播间时是否应直接落地全屏，避免出现横屏半屏挤压。 */
@@ -301,7 +326,8 @@ export function resolvePlayerWindowAutoFullscreen(
         nextAutoRotateSuppressUntil: nextSuppressUntil
       };
     }
-  } else if (!isNowLandscape && input.isFullscreen && !input.screenLocked && !input.isInitial && wasLandscape) {
+  } else if (!isNowLandscape && input.isFullscreen && input.fullscreenRotation !== 'all' &&
+    !input.screenLocked && !input.isInitial && wasLandscape) {
     return {
       action: 'exit',
       nextLastWinLandscape: isNowLandscape,
@@ -318,19 +344,23 @@ export function resolvePlayerWindowAutoFullscreen(
 }
 
 /**
- * 根据重力传感器物理朝向解算自动进退全屏及 180 度正反横屏切换（无视系统旋转锁定通道）。
+ * 全屏内转向优先于进退全屏。普通跟随系统模式只补偿等宽高的正反横屏翻转。
  */
 export function resolvePlayerGravityAutoFullscreen(
   input: PlayerGravityAutoFsInput
 ): PlayerGravityAutoFsDecision {
-  if (!input.autoRotateIgnoreSysLock || !input.canAutoRotate) {
+  const gravityEntry: boolean = input.autoRotateIgnoreSysLock && input.canAutoRotate;
+  const rotateInPlace: boolean = input.isFullscreen && input.fullscreenRotation === 'all';
+  const followSide: boolean = input.isFullscreen && input.fullscreenRotation === 'landscape' && input.canAutoRotate;
+  if (!gravityEntry && !rotateInPlace && !followSide) {
     return {
       action: 'stop_watch',
       landscapeInverted: false,
       nextGravitySuppressedTarget: input.gravitySuppressedTarget
     };
   }
-  if (input.nowMs < input.foldTransitionSuppressUntil || input.nowMs < input.autoRotateSuppressUntil) {
+  if (input.nowMs < input.foldTransitionSuppressUntil || input.nowMs < input.autoRotateSuppressUntil ||
+    (input.orient === 'portrait_inverted' && !rotateInPlace)) {
     return {
       action: 'noop',
       landscapeInverted: false,
@@ -350,10 +380,17 @@ export function resolvePlayerGravityAutoFullscreen(
     }
     nextSuppressed = '';
   }
-  if (input.hasBlockingModal) {
+  if (input.hasBlockingModal || input.screenLocked) {
     return {
       action: 'noop',
       landscapeInverted: false,
+      nextGravitySuppressedTarget: nextSuppressed
+    };
+  }
+  if (rotateInPlace) {
+    return {
+      action: 'rotate_fullscreen',
+      landscapeInverted: input.orient === 'landscape_inverted',
       nextGravitySuppressedTarget: nextSuppressed
     };
   }
@@ -366,7 +403,8 @@ export function resolvePlayerGravityAutoFullscreen(
         nextGravitySuppressedTarget: nextSuppressed
       };
     }
-    if (!input.screenLocked && !input.isPortraitFullscreen && input.isSystemRotationLocked) {
+    if (!input.isPortraitFullscreen && ((followSide && !input.isSystemRotationLocked) ||
+      (gravityEntry && input.isSystemRotationLocked))) {
       return {
         action: 'set_landscape_side',
         landscapeInverted: inverted,
@@ -379,7 +417,7 @@ export function resolvePlayerGravityAutoFullscreen(
       nextGravitySuppressedTarget: nextSuppressed
     };
   }
-  if (input.isFullscreen && !input.screenLocked && !input.isPortraitFullscreen) {
+  if (gravityEntry && input.isFullscreen && !input.isPortraitFullscreen) {
     return {
       action: 'exit',
       landscapeInverted: false,
@@ -445,7 +483,7 @@ export function resolvePlayerAutoFullscreenAfterModalClose(
         clearModalBlockedFlip: true
       };
     }
-  } else if (!isNowLandscape && input.isFullscreen && !input.screenLocked &&
+  } else if (!isNowLandscape && input.isFullscreen && input.fullscreenRotation !== 'all' && !input.screenLocked &&
     !input.isPortraitFsPreferred && input.modalBlockedOrientFlip) {
     return {
       action: 'exit',

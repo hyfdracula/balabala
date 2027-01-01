@@ -270,7 +270,8 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'homeBgMode', 'homeBgLocalPath', 'homeBgRandomPath', 'homeBgColor', 'homeBgOpacity', 'homeBgDim', 'homeBgPosX', 'homeBgPosY',
   'longPressSpeed', 'longPressHideControls', 'longPressHudScalePct', 'longPressHudShowSpeeds', 'longPressHudShowHint', 'longPressHudAutoHideMode', 'longPressHudAutoHideMs', 'sponsorBlockOn', 'sponsorShowBarSegments', 'sponsorSkipFadeOn', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'dynDetailTopBarAutoHide', 'blockDynLive', 'dynLotteryFilterMode',
   'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'mainCommentInputMode', 'commentWordSearch', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
-  'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuFontScale', 'danmakuAvoidTopControls', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir', 'webDavAutoSync',
+  'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuFontScale', 'danmakuAvoidTopControls', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir', 'webDavAutoSync', 'webDavPullOnStartup',
+  'fullscreenAutoRotate',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar', 'playerPanelLayoutMode',
   'mineModules', 'searchLandingOrder', 'listenPlaylistOrder', 'homeTabs', 'homeZonePinned', 'liveAreaOrder', 'audioOnlyMode', 'autoBgListenOnLeave', 'liveBgPlay', 'liveAutoPlayOnEnter', 'liveAutoBgListenOnLeave', 'playerSubRoutePlayMode', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
   'playerSeasonShowPreview', 'playerInfoBoxStyle', 'playerPanelTopRounded', 'homeCoverAspectRatio', 'homeCoverMarginEnabled', 'homeCoverMarginVp', 'immersiveCoverOn', 'immersiveCoverAutoPlay', 'immersiveCoverInterestRandom', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'playerIntroCollapseChapters', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerCommentSwipeFreeDock', 'playerHideStatusBar', 'largeScreenDirectFullscreen', 'lockNonPlayerPortrait', 'playerNonFsFillAdaptive', 'playerLandscapeFsFillKeepFit', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'playerShowCover', 'storyCompleteMode', 'autoPlayNext', 'portraitFsNoAutoNextRelated', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'bgOfflineDownload', 'autoSaveCacheToGallery', 'imageSaveLocation', 'offlinePlayExpandList', 'carAutoLargeScreen', 'openBiliLinks', 'clipboardLinkPrompt', 'clipboardLinkPromptScope',
@@ -507,6 +508,40 @@ export function inspectCloudBackupJson(raw: string, knownSettingKeys?: string[])
   } catch (_e) {
     return emptyInspectResult('JSON 语法格式无效，请检查文件内容是否完整');
   }
+}
+
+// 无时间戳的旧文件和更新版本的格式仍可手动检查导入，不参与静默覆盖。
+export function isNewerWebDavBackup(info: BackupInspectResult, lastSyncAt: number): boolean {
+  return info.valid && info.kind === 'full_bundle' && info.schema === BACKUP_SCHEMA_V1 &&
+    info.schemaVersion === BACKUP_SCHEMA_VERSION && info.exportedAt > Math.max(0, lastSyncAt);
+}
+
+export function keepLocalWebDavSettings(prev: AppSettings, next: AppSettings, startup: boolean): void {
+  // 所有导入入口均须在首次落盘前保留本机选择，避免变更监听短暂开启上传。
+  next.webDavAutoSync = prev.webDavAutoSync;
+  next.webDavPullOnStartup = prev.webDavPullOnStartup;
+  if (startup || prev.webDavPullOnStartup || prev.webDavAutoSync) {
+    next.webDavUrl = prev.webDavUrl;
+    next.webDavRemoteDir = prev.webDavRemoteDir;
+    next.webDavUser = prev.webDavUser;
+    next.webDavPass = prev.webDavPass;
+    next.webDavFileName = prev.webDavFileName;
+    next.webDavBackupApiKeys = prev.webDavBackupApiKeys;
+    next.webDavLastSyncAt = prev.webDavLastSyncAt;
+  }
+  if (!startup) {
+    return;
+  }
+  // 不把本机密钥、私人 ID 带到备份指定的其他服务，也不接收备份里的明文密钥。
+  next.aiApiKey = prev.aiApiKey;
+  next.aiBaseUrl = prev.aiBaseUrl;
+  next.aiProvider = prev.aiProvider;
+  next.asrApiKey = prev.asrApiKey;
+  next.asrBaseUrl = prev.asrBaseUrl;
+  next.asrProvider = prev.asrProvider;
+  next.sponsorUserId = prev.sponsorUserId;
+  next.sponsorBlockServer = prev.sponsorBlockServer;
+  next.appIcon = prev.appIcon;
 }
 
 export function inspectFilterRulesJson(raw: string): BackupInspectResult {

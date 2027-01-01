@@ -82,7 +82,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、竖屏模式（Story 连刷）、后台播放、直播独立自动/后台播放与后台听直播、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏直接全屏、分栏与评论区调节、发现视频音乐、小窗播控、车机大屏流转、直播音量增强、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、全屏内旋转、竖屏模式（Story 连刷）、后台播放、直播独立自动/后台播放与后台听直播、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏直接全屏、分栏与评论区调节、发现视频音乐、小窗播控、车机大屏流转、直播音量增强、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕显示位置与区域、避让顶栏、样式外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/进度与亮度震感/长按倍速、双指放大进退全屏与画面缩放、Story 单击纯净与两侧亮音、智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -114,7 +114,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '同步与通用',
     items: [
-      { id: 'webdav', title: '设置导入导出与多设备同步', subtitle: '导出/导入设置 JSON 文件、局域网多设备直连同步、系统分享备份、坚果云 / Alist 云端同步与屏蔽规则导入导出' },
+      { id: 'webdav', title: '设置导入导出与多设备同步', subtitle: '设置与屏蔽规则导入导出、局域网直连、系统分享、WebDAV 自动上传与启动时自动拉取' },
       { id: 'mine_modules', title: '我的页显示设置', subtitle: '顶部快捷入口自定义、底部模块排序、稍后再看预览、消息中心与大会员徽标' },
       { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 微信 / 浏览器 / 系统分享唤起引导与首页剪贴板直达' },
@@ -761,6 +761,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'lock_non_player_portrait',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_fullscreen_auto_rotate',
+    title: '全屏内旋转',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '全屏旋转 横竖切换 保持全屏 不退出全屏 翻转 180度 倒置 反向横屏 重力感应 忽略系统旋转锁定 侧躺',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
     basic: true,
     simpleId: 'play_settings'
   },
@@ -1938,6 +1949,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '同步与通用',
     route: 'settings_webdav',
     anchorId: 'webdav_autosync',
+    basic: false,
+    simpleId: 'webdav'
+  },
+  {
+    id: 'sr_webdav_startup_pull',
+    title: 'WebDAV 启动时自动拉取云端设置',
+    subtitle: '同步与通用 → 设置导入导出与多设备同步 → 密钥安全与云端同步',
+    keywords: 'WebDAV 启动时 冷启动 打开应用 自动拉取 自动读取 自动下载 自动恢复 静默更新 云端设置 多端同步 自动同步',
+    group: '同步与通用',
+    route: 'settings_webdav',
+    anchorId: 'webdav_startup_pull',
     basic: false,
     simpleId: 'webdav'
   },

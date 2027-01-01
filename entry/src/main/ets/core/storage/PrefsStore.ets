@@ -519,6 +519,8 @@ import {
   hasAnyConfiguredApiKey,
   inspectCloudBackupJson,
   inspectFilterRulesJson,
+  isNewerWebDavBackup,
+  keepLocalWebDavSettings,
   mergeBackupNumberLists,
   mergeBackupSettingsJsonPayload,
   mergeBackupStringLists,
@@ -894,6 +896,7 @@ export interface AppSettings extends DockCustomSnapshot {
   autoRotatePlayer: boolean;
   autoRotatePlayerMigratedV2: boolean; // 一次性将历史未生效的默认 false 迁移为默认开启横屏自动全屏
   autoRotateIgnoreSysLock: boolean; // 忽略系统旋转锁定，通过重力感应随横竖屏自动进退全屏
+  fullscreenAutoRotate: boolean; // 手机全屏内跟随重力转向，保持全屏，不改变详情页自动进入策略
   autoRotateLargeScreenFullscreen: boolean; // 平板/折叠屏展开态也支持横置旋转自动全屏（关闭保留现有左右分栏效果）
   lockNonPlayerPortrait: boolean; // 非播放页（首页/动态/我的/搜索/设置等）与 Story/竖屏视频播放页锁定竖屏禁用自动旋转（默认关闭）
   playerPanelLayoutMode: PlayerPanelLayoutMode; // 大屏/折叠屏播放页信息区布局模式：'auto' 按窗口宽度三态自适应（默认）| 'bottom_dual' 宽屏优先下方双栏 | 'single' 仅宽屏分栏（关闭下方双栏）
@@ -1152,6 +1155,7 @@ export interface AppSettings extends DockCustomSnapshot {
   webDavLastSyncAt: number;
   webDavBackupApiKeys: boolean; // 全量备份与 WebDAV 上传时加密包含 AI / 语音转写 API Key（默认关闭）
   webDavAutoSync: boolean; // 设置改动后自动上传 WebDAV 云端备份（默认关闭）
+  webDavPullOnStartup: boolean; // 本机冷启动时静默应用较新的云端设置
 
   // 我的页自定义
   mineShowWatchLaterPreview: boolean;
@@ -1380,6 +1384,7 @@ export function defaultAppSettings(): AppSettings {
     autoRotatePlayer: true,
     autoRotatePlayerMigratedV2: true,
     autoRotateIgnoreSysLock: false,
+    fullscreenAutoRotate: false,
     autoRotateLargeScreenFullscreen: false,
     lockNonPlayerPortrait: LOCK_NON_PLAYER_PORTRAIT_DEFAULT,
     playerPanelLayoutMode: PLAYER_PANEL_LAYOUT_DEFAULT,
@@ -1631,6 +1636,7 @@ export function defaultAppSettings(): AppSettings {
     webDavLastSyncAt: 0,
     webDavBackupApiKeys: false,
     webDavAutoSync: false,
+    webDavPullOnStartup: false,
 
     mineShowWatchLaterPreview: true,
     mineCardOrder: ['bento', 'history', 'watch_later', 'favorites'],
@@ -2599,6 +2605,7 @@ export class PrefsStore {
           out.autoRotatePlayerMigratedV2 = true;
         }
         out.autoRotateIgnoreSysLock = mergeBool('autoRotateIgnoreSysLock', def.autoRotateIgnoreSysLock);
+        out.fullscreenAutoRotate = mergeBool('fullscreenAutoRotate', def.fullscreenAutoRotate);
         out.autoRotateLargeScreenFullscreen = mergeBool(
           'autoRotateLargeScreenFullscreen',
           def.autoRotateLargeScreenFullscreen
@@ -3208,6 +3215,7 @@ export class PrefsStore {
         out.webDavLastSyncAt = mergeNum('webDavLastSyncAt', def.webDavLastSyncAt);
         out.webDavBackupApiKeys = mergeBool('webDavBackupApiKeys', def.webDavBackupApiKeys);
         out.webDavAutoSync = mergeBool('webDavAutoSync', def.webDavAutoSync);
+        out.webDavPullOnStartup = mergeBool('webDavPullOnStartup', def.webDavPullOnStartup);
 
         out.mineShowWatchLaterPreview = mergeBool('mineShowWatchLaterPreview', def.mineShowWatchLaterPreview);
         const rawMineOrder = parsed['mineCardOrder'];
@@ -3472,6 +3480,10 @@ export class PrefsStore {
         }
         return out;
       } catch (_e) {
+        if (isOverride) {
+          // 导入失败交由调用方中止，不能将出厂默认值当作解析成功的备份。
+          throw new Error('配置解析失败');
+        }
       }
     }
 
@@ -3569,6 +3581,7 @@ export class PrefsStore {
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
     next.webDavAutoSync = next.webDavAutoSync === true;
+    next.webDavPullOnStartup = next.webDavPullOnStartup === true;
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
     next.glassDockOn = normalizeGlassRegionFlag(next.glassDockOn, GLASS_DOCK_ON_DEFAULT);
     next.glassTopBarOn = normalizeGlassRegionFlag(next.glassTopBarOn, GLASS_TOP_BAR_ON_DEFAULT);
@@ -4055,6 +4068,7 @@ export class PrefsStore {
   /** 将全部影响全局 UI 的设置实时广播至 AppStorage，免重启秒生效 */
   static syncRuntimeAppStorage(cfg: AppSettings): void {
     Haptics.enabled = cfg.haptics;
+    AppStorage.setOrCreate('webDavPullOnStartup', cfg.webDavPullOnStartup);
     AppStorage.setOrCreate(StorageKeys.BRIGHTNESS_HAPTICS, cfg.brightnessHaptics);
     AppStorage.setOrCreate(StorageKeys.SEEK_HAPTICS, cfg.seekHaptics);
     AppStorage.setOrCreate(StorageKeys.VOLUME_SLIDE_SENSITIVITY, normalizeVolumeSlideSensitivity(cfg.volumeSlideSensitivity));
@@ -4331,6 +4345,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.STORY_AUTO_ALL_VIDEOS, cfg.storyAutoAllVideos);
     AppStorage.setOrCreate(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN, cfg.verticalLandscapeFsBtn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN, cfg.playerFsOrientSwitchBtn);
+    AppStorage.setOrCreate(StorageKeys.FULLSCREEN_AUTO_ROTATE, cfg.fullscreenAutoRotate);
     AppStorage.setOrCreate(StorageKeys.LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT, cfg.landscapeFsSwipeDownPortrait);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SWIPE_DOWN_STORY, cfg.playerSwipeDownStory);
     AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_STORY_BTN, cfg.playerLandscapeStoryBtn);
@@ -6554,12 +6569,25 @@ export class PrefsStore {
   }
 
   static importSettingsJson(raw: string, strategy: BackupImportStrategy = 'overwrite'): boolean {
+    return PrefsStore.applySettingsJson(raw, strategy, false);
+  }
+
+  /** 只合并常规设置，不解密、不询问口令。整个写入流程同步完成，避免中途覆盖用户编辑。 */
+  static importWebDavStartupBackup(raw: string): boolean {
+    return PrefsStore.applySettingsJson(raw, 'merge', true);
+  }
+
+  private static applySettingsJson(raw: string, strategy: BackupImportStrategy, startup: boolean): boolean {
     const clean: string = raw.trim();
     if (clean === '') {
       return false;
     }
     const inspect: BackupInspectResult = inspectCloudBackupJson(clean, PrefsStore.knownSettingKeys());
     if (!inspect.valid || inspect.kind === 'filter_rules') {
+      return false;
+    }
+    const prev: AppSettings = PrefsStore.settings();
+    if (startup && (!prev.webDavPullOnStartup || !isNewerWebDavBackup(inspect, prev.webDavLastSyncAt))) {
       return false;
     }
     try {
@@ -6571,16 +6599,26 @@ export class PrefsStore {
         parsed['settings'] !== null &&
         typeof parsed['settings'] === 'object' &&
         !Array.isArray(parsed['settings']);
+      // 手动导入允许兼容旧格式，静默导入只接受明确的当前版本或由 schema 推导的版本。
+      if (startup && (!hasSettingsWrapper ||
+        (parsed['schemaVersion'] !== undefined && parsed['schemaVersion'] !== inspect.schemaVersion))) {
+        return false;
+      }
       const incomingSettingsObj: Record<string, Object> = hasSettingsWrapper
         ? (parsed['settings'] as Record<string, Object>)
         : parsed;
       const mergedObj: Record<string, Object> = mergeBackupSettingsJsonPayload(
-        PrefsStore.settings(),
+        prev,
         incomingSettingsObj,
         strategy
       );
       const mergedJson: string = JSON.stringify(mergedObj);
       const normalized: AppSettings = PrefsStore.loadSettingsFromDisk(mergedJson);
+      keepLocalWebDavSettings(prev, normalized, startup);
+      if (startup) {
+        normalized.webDavLastSyncAt = inspect.exportedAt;
+        PrefsStore.normalizeImportedFont(normalized);
+      }
       if (hasSettingsWrapper) {
         if (Array.isArray(parsed['blockedMids'])) {
           const nextMids: number[] = mergeBackupNumberLists(
@@ -6608,6 +6646,9 @@ export class PrefsStore {
         }
       }
       PrefsStore.saveSettings(normalized);
+      if (startup) {
+        PrefsStore.applyImportedVisualState(prev, PrefsStore.settings());
+      }
       return true;
     } catch (_e) {
       return false;
@@ -6786,18 +6827,10 @@ export class PrefsStore {
       restored.sponsorUserId = savedSponsorUserId;
     }
 
-    // 跨设备或重装换包名后若自定义弹幕字体文件在本机沙箱不存在，自动安全回退默认字体，避免残留无效路径
+    const fontWarn: string = PrefsStore.normalizeImportedFont(restored);
     let warningMsg: string = inspect.warningMsg;
-    if (PrefsStore.ready && restored.danmakuFontFamily === 'custom') {
-      const fontOk: boolean = restored.danmakuCustomFontPath !== '' &&
-        DanmakuFontManager.ensureCustomFontLoaded(restored.danmakuCustomFontPath);
-      if (!fontOk) {
-        restored.danmakuFontFamily = DANMAKU_FONT_DEFAULT;
-        restored.danmakuCustomFontPath = '';
-        restored.danmakuCustomFontName = '';
-        const fontWarn: string = '自定义弹幕字体文件未随 JSON 迁移，已回退默认字体';
-        warningMsg = warningMsg !== '' ? (warningMsg + '；' + fontWarn) : fontWarn;
-      }
+    if (fontWarn !== '') {
+      warningMsg = warningMsg !== '' ? (warningMsg + '；' + fontWarn) : fontWarn;
     }
 
     PrefsStore.saveSettings(restored);
@@ -6810,6 +6843,21 @@ export class PrefsStore {
       warningMsg: warningMsg,
       strategy: strategy
     };
+  }
+
+  // 跨设备或重装换包名后若自定义弹幕字体文件在本机沙箱不存在，自动安全回退默认字体。
+  private static normalizeImportedFont(restored: AppSettings): string {
+    if (PrefsStore.ready && restored.danmakuFontFamily === 'custom') {
+      const fontOk: boolean = restored.danmakuCustomFontPath !== '' &&
+        DanmakuFontManager.ensureCustomFontLoaded(restored.danmakuCustomFontPath);
+      if (!fontOk) {
+        restored.danmakuFontFamily = DANMAKU_FONT_DEFAULT;
+        restored.danmakuCustomFontPath = '';
+        restored.danmakuCustomFontName = '';
+        return '自定义弹幕字体文件未随 JSON 迁移，已回退默认字体';
+      }
+    }
+    return '';
   }
 
   /** 导出独立屏蔽过滤规则包（对齐 PiliNara 规则分享与迁移） */

@@ -148,6 +148,8 @@ export function resolvePlayerTopBarHorizontalPads(input: PlayerTopBarSidePadsInp
 
 export interface PlayerTopBarLayoutInput {
   stageW: number;
+  /** 横屏全屏居中画面的实际宽度（vp），仅标题及与其对齐的第二行需要。 */
+  videoBoxWidth?: number;
   sidePadLeft: number;
   sidePadRight: number;
   isFullscreen: boolean;
@@ -218,6 +220,8 @@ export interface PlayerTopBarLayout {
   demoteSleepToSecondRow: boolean;
   estimatedFixedWidth: number;
   availableTitleWidth: number;
+  /** 相对顶栏内容区的标题起点，供第二行观看人数对齐。 */
+  titleOffset: number;
   minProtectedTitleWidth: number;
   usableWidth: number;
 }
@@ -274,21 +278,25 @@ interface TopBarCandidateState {
   showSleepInline: boolean;
 }
 
+function titleSlotOffset(input: PlayerTopBarLayoutInput, st: TopBarCandidateState): number {
+  const m: PlayerControlMetrics = input.metrics;
+  let offset: number = m.topBackSize + st.rowSpace;
+  if (input.hasHomeBtn) {
+    offset += m.topHomeSize + st.rowSpace;
+  }
+  if (st.showFsStatusLeft) {
+    offset += estimateFsStatusPillWidth(input.fsStatusItemCount, input.isWideFullscreenBar,
+      m.scale, m.minimalChrome) + st.rowSpace;
+  }
+  return offset;
+}
+
 function estimateTopBarFixedWidth(input: PlayerTopBarLayoutInput, st: TopBarCandidateState): number {
   const m: PlayerControlMetrics = input.metrics;
   const fontScaleGuard: number = 1.06;
-  let width: number = m.topBackSize + m.topActionSize; // 返回键 + 更多键（始终保留）
-  // 返回键 + (标题槽位或 Blank) + 更多键 = 3 个基础子项
-  let childCount: number = 3;
-
-  if (input.hasHomeBtn) {
-    width += m.topHomeSize;
-    childCount += 1;
-  }
-  if (st.showFsStatusLeft) {
-    width += estimateFsStatusPillWidth(input.fsStatusItemCount, input.isWideFullscreenBar, m.scale, m.minimalChrome);
-    childCount += 1;
-  }
+  // 标题左侧按钮与间距已计入前缀，余下标题槽和更多键。
+  let width: number = titleSlotOffset(input, st) + m.topActionSize;
+  let childCount: number = 2;
   if (st.showOnlineInline) {
     const onlineRawW: number = m.onlinePadH * 2 + m.onlineDotSize + (input.isWideFullscreenBar ? 5 : 4) +
       Math.ceil(estimateTextVisualWidth(Math.max(4, input.onlineTextLen), m.onlineFont, false) * fontScaleGuard);
@@ -373,6 +381,10 @@ function estimateTopBarFixedWidth(input: PlayerTopBarLayoutInput, st: TopBarCand
   return Math.ceil(width + Math.max(0, childCount - 1) * st.rowSpace);
 }
 
+function safeTopBarSidePad(value: number): number {
+  return Number.isFinite(value) && value >= 0 ? value : 10;
+}
+
 function finalizeTopBarLayout(
   input: PlayerTopBarLayoutInput,
   tier: number,
@@ -381,14 +393,28 @@ function finalizeTopBarLayout(
   minTitleW: number
 ): PlayerTopBarLayout {
   const fixedW: number = estimateTopBarFixedWidth(input, st);
-  const titleInsetW: number = input.showTitle ? (st.titlePadLeft + st.titlePadRight) : 0;
-  const availTitleW: number = input.showTitle ? Math.max(0, usableW - fixedW - titleInsetW) : 0;
+  const prefix: number = titleSlotOffset(input, st);
+  const slotWidth: number = usableW - fixedW;
+  let titleLeft: number = input.showTitle ? st.titlePadLeft : 0;
+  let titleRight: number = input.showTitle ? st.titlePadRight : 0;
+  const videoW: number = input.videoBoxWidth ?? 0;
+  if (input.showTitle && input.isFullscreen && Number.isFinite(input.stageW) && videoW > 0 && videoW < input.stageW) {
+    // #882: 返回键锚定舞台，标题则避开居中画面两侧的黑边。只用标题余量，不挤走按钮或改变分档。
+    const frameInset: number = Math.ceil((input.stageW - videoW) / 2) + 8;
+    const slotLeft: number = safeTopBarSidePad(input.sidePadLeft) + prefix;
+    const slotRight: number = slotLeft + slotWidth;
+    const spare: number = Math.max(0, slotWidth - titleLeft - titleRight - minTitleW);
+    const extraLeft: number = Math.min(spare, Math.max(0, frameInset - slotLeft - titleLeft));
+    titleLeft += extraLeft;
+    titleRight += Math.min(spare - extraLeft, Math.max(0, slotRight - titleRight - (input.stageW - frameInset)));
+  }
+  const availTitleW: number = input.showTitle ? Math.max(0, slotWidth - titleLeft - titleRight) : 0;
   return {
     compactTier: tier,
     rowSpace: st.rowSpace,
     pillPadH: st.pillPadH,
-    titlePadLeft: input.showTitle ? st.titlePadLeft : 0,
-    titlePadRight: input.showTitle ? st.titlePadRight : 0,
+    titlePadLeft: titleLeft,
+    titlePadRight: titleRight,
     showFsStatusLeft: st.showFsStatusLeft,
     demoteFsStatusLeftToSecondRow: input.wantFsStatusLeft && !st.showFsStatusLeft,
     showFsStatusRight: st.showFsStatusRight,
@@ -414,6 +440,7 @@ function finalizeTopBarLayout(
     showSleepInline: st.showSleepInline,
     demoteSleepToSecondRow: input.wantSleepInline && !st.showSleepInline,
     estimatedFixedWidth: fixedW,
+    titleOffset: prefix + titleLeft,
     availableTitleWidth: availTitleW,
     minProtectedTitleWidth: minTitleW,
     usableWidth: usableW
@@ -432,8 +459,8 @@ export function resolvePlayerTopBarLayout(input: PlayerTopBarLayoutInput): Playe
   const safeW: number = Number.isFinite(input.stageW) && input.stageW > 100
     ? input.stageW
     : (input.isFullscreen ? 800 : 390);
-  const safeLeft: number = Number.isFinite(input.sidePadLeft) && input.sidePadLeft >= 0 ? input.sidePadLeft : 10;
-  const safeRight: number = Number.isFinite(input.sidePadRight) && input.sidePadRight >= 0 ? input.sidePadRight : 10;
+  const safeLeft: number = safeTopBarSidePad(input.sidePadLeft);
+  const safeRight: number = safeTopBarSidePad(input.sidePadRight);
   const usableW: number = Math.max(160, Math.floor(safeW - safeLeft - safeRight));
   const m: PlayerControlMetrics = input.metrics;
   const minTitleW: number = resolveMinProtectedTitleWidth(input.showTitle, usableW, input.isFullscreen);

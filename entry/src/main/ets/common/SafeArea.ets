@@ -24,6 +24,7 @@ import {
 } from './CarDisplayPolicy';
 import { DiagLog } from './DiagLog';
 import { DisplayScale } from './DisplayScale';
+import { detectGravityOrientation, GravityOrientation } from './GravityOrientation';
 import {
   FREE_WINDOW_DECOR_HEIGHT_VP,
   FreeWindowFullscreenAction,
@@ -71,7 +72,7 @@ const INSET_PREF_STORE: string = 'balabala_cfg';
 const GRAVITY_SAMPLE_INTERVAL_NS: number = 100000000; // 100ms (10Hz)
 const GRAVITY_STABLE_DEBOUNCE_MS: number = 320;
 
-export type DeviceGravityOrient = 'portrait' | 'landscape' | 'landscape_inverted';
+export type DeviceGravityOrient = GravityOrientation;
 
 /** 窗口坐标系（vp）下的单个物理挖孔矩形。 */
 export interface CutoutRectVp {
@@ -326,24 +327,7 @@ export class SafeArea {
     if (SafeArea.gravityCallback === null) {
       return;
     }
-    if (!Number.isFinite(gx) || !Number.isFinite(gy) || !Number.isFinite(gz)) {
-      return;
-    }
-    // 设备平放桌面/床面（重力主要沿 Z 轴）时保持当前状态，防误触发
-    if ((gx * gx + gy * gy) * 3 < gz * gz) {
-      SafeArea.gravityPending = '';
-      return;
-    }
-    const rawDeg: number = 90 - Math.round(Math.atan2(gy, -gx) / Math.PI * 180);
-    const deg: number = ((rawDeg % 360) + 360) % 360;
-    let detected: string = '';
-    if (deg <= 30 || deg >= 330) {
-      detected = 'portrait';
-    } else if (deg >= 60 && deg <= 120) {
-      detected = 'landscape_inverted';
-    } else if (deg >= 240 && deg <= 300) {
-      detected = 'landscape';
-    }
+    const detected: DeviceGravityOrient | '' = detectGravityOrientation(gx, gy, gz);
     if (detected === '') {
       SafeArea.gravityPending = '';
       return;
@@ -366,7 +350,7 @@ export class SafeArea {
     const cb: ((orient: DeviceGravityOrient) => void) | null = SafeArea.gravityCallback;
     if (cb !== null) {
       try {
-        cb(detected as DeviceGravityOrient);
+        cb(detected);
       } catch (_e) {
       }
     }
@@ -394,7 +378,7 @@ export class SafeArea {
     };
 
   /**
-   * 订阅重力传感器（缺省自动降级至加速度计低通滤波），用于「忽略系统旋转锁定」模式感知手机物理横竖屏。
+   * 订阅重力传感器（缺省自动降级至加速度计低通滤波），用于全屏转向及「忽略系统旋转锁定」模式。
    * 按 token 归属管理，避免路由栈多个播放页叠加时互相误关监听。
    */
   static startGravityRotationWatch(token: string, onOrient: (orient: DeviceGravityOrient) => void): void {
@@ -517,6 +501,30 @@ export class SafeArea {
       : window.Orientation.USER_ROTATION_LANDSCAPE;
   }
 
+  /** 只改变当前全屏窗口的方向，保留全屏会话、系统栏与播放器实例。 */
+  static async rotateFullscreenPlayer(token: string, orient: DeviceGravityOrient): Promise<void> {
+    const win: window.Window | null = SafeArea.mainWin;
+    if (win === null || !SafeArea.fullscreenActive || SafeArea.playerScreenLocked ||
+      SafeArea.gravityOwnerToken !== token || SafeArea.isLargeScreenFormFactor() || SafeArea.isMultiWindowMode(win)) {
+      return;
+    }
+    // 自然横置入场时暂存的横屏方向不能在新的重力方向之后再次生效。
+    SafeArea.clearPostRotateOrientTimer();
+    SafeArea.pendingPostRotateOrient = null;
+    const rotation: number = orient === 'portrait' ? 0 : orient === 'landscape_inverted' ? 1 :
+      orient === 'portrait_inverted' ? 2 : 3;
+    try {
+      if (SafeArea.resolveCurrentWindowDisplay().rotation === rotation) {
+        return;
+      }
+    } catch (_e) {
+    }
+    const target: window.Orientation = orient === 'portrait' ? window.Orientation.PORTRAIT :
+      orient === 'portrait_inverted' ? window.Orientation.PORTRAIT_INVERTED :
+        orient === 'landscape_inverted' ? window.Orientation.LANDSCAPE_INVERTED : window.Orientation.LANDSCAPE;
+    await SafeArea.applyOrientationIfNeeded(win, target, true);
+  }
+
   /** 横屏全屏状态下按物理朝向切换标准横屏（270°）与反向横屏（90°） */
   static async setLandscapeSide(inverted: boolean, allowLargeScreen: boolean = false): Promise<void> {
     if (SafeArea.mainWin === null) {
@@ -532,6 +540,8 @@ export class SafeArea {
     if (SafeArea.isCurrentDisplayLandscapeInverted() === inverted && SafeArea.isWindowLandscape(win)) {
       return;
     }
+    SafeArea.clearPostRotateOrientTimer();
+    SafeArea.pendingPostRotateOrient = null;
     const target: window.Orientation = inverted
       ? window.Orientation.USER_ROTATION_LANDSCAPE_INVERTED
       : window.Orientation.USER_ROTATION_LANDSCAPE;

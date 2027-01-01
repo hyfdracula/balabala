@@ -233,6 +233,7 @@ export class StorageKeys {
   static readonly WATCH_LATER_REV: string = 'watchLaterRev';
   static readonly VERTICAL_LANDSCAPE_FS_BTN: string = 'verticalLandscapeFsBtn';
   static readonly PLAYER_FS_ORIENT_SWITCH_BTN: string = 'playerFsOrientSwitchBtn';
+  static readonly FULLSCREEN_AUTO_ROTATE: string = 'fullscreenAutoRotate';
   static readonly LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT: string = 'landscapeFsSwipeDownPortrait';
   static readonly PLAYER_SWIPE_DOWN_STORY: string = 'playerSwipeDownStory';
   static readonly PLAYER_LANDSCAPE_STORY_BTN: string = 'playerLandscapeStoryBtn';
