@@ -891,10 +891,14 @@ export struct VideoCardView {
           }, true)
         }
         if (this.item.ownerMid > 0) {
-          this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', this.pal.err, () => {
-            this.menuOpen = false;
-            this.triggerBlockUp();
-          })
+          Row() {
+            this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', this.pal.err, () => {
+              this.menuOpen = false;
+              this.triggerBlockUp();
+            })
+          }
+          .id('video_card_block_up')
+          .width('100%')
         }
       }
     }

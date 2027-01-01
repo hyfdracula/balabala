@@ -71,6 +71,7 @@ import {
 import { BangumiFeedResult, BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliUpSpaceApi } from '../../core/api/BiliUpSpaceApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { HomeKeywordDialog } from './HomeKeywordDialog';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
@@ -3040,26 +3041,50 @@ export struct HomeFeedCanvas {
     this.stack.pushPathByName('up_space', p);
   }
 
+  private keywordDialog: CustomDialogController = new CustomDialogController({
+    builder: HomeKeywordDialog({
+      onSave: (word: string): boolean => this.saveKeyword(word)
+    }),
+    alignment: DialogAlignment.Center,
+    customStyle: true
+  });
+
+  private readonly openKeywordDialog: () => void = (): void => {
+    if (this.tabId === 'rcmd') {
+      this.keywordDialog.open();
+    }
+  };
+
+  private saveKeyword(word: string): boolean {
+    if (this.tabId !== 'rcmd' || word.trim() === '') {
+      return false;
+    }
+    const settings: AppSettings = PrefsStore.settings();
+    const next = HomeFilterEngine.addBlockedKeyword(settings.homeFilter, word);
+    if (next === null) {
+      Toast.info('该关键词已存在');
+      return false;
+    }
+    settings.homeFilter = next;
+    PrefsStore.saveSettings(settings);
+    this.applyFilteredItems(HomeFilterEngine.filterVideosForScope(this.items, 'rcmd'), true);
+    Toast.ok('已添加屏蔽关键词');
+    return true;
+  }
+
   private handleBlockUp(item: VideoCardItem): void {
+    const mid: number = item.ownerMid;
     BlockUserCoordinator.requestBlockUser({
-      mid: item.ownerMid,
+      mid: mid,
       uname: item.ownerName,
       reSrc: 14,
+      forceAsk: true,
       onLocalApplied: () => {
-        const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
-        const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+        const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => v.ownerMid !== mid);
         if (this.tabId === 'rcmd') {
-          const nextIds: string[] = remaining.map((v: VideoCardItem) => v.id);
-          this.refreshDividerCount = recomputeDividerCountAfterFilter(prevIds, this.refreshDividerCount, nextIds);
+          HomeRcmdCache.removeByOwnerMid(mid);
         }
-        this.setFeedItems(remaining, true);
-        if (this.tabId === 'rcmd') {
-          HomeRcmdCache.removeByOwnerMid(item.ownerMid);
-          HomeRcmdCache.setSessionItems(remaining, this.refreshDividerCount);
-          PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
-        } else {
-          this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
-        }
+        this.applyFilteredItems(remaining, true);
       }
     });
   }
@@ -3087,7 +3112,6 @@ export struct HomeFeedCanvas {
         blockedZonesLow.push(z);
       }
     }
-    const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
     const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => {
       if (PrefsStore.isDislikedVideo(v)) {
         return false;
@@ -3110,11 +3134,16 @@ export struct HomeFeedCanvas {
     if (remaining.length === this.items.length) {
       return;
     }
+    this.applyFilteredItems(remaining, false);
+  }
+
+  private applyFilteredItems(remaining: VideoCardItem[], animate: boolean): void {
     if (this.tabId === 'rcmd') {
+      const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
       const nextIds: string[] = remaining.map((v: VideoCardItem) => v.id);
       this.refreshDividerCount = recomputeDividerCountAfterFilter(prevIds, this.refreshDividerCount, nextIds);
     }
-    this.setFeedItems(remaining, false);
+    this.setFeedItems(remaining, animate);
     if (this.tabId === 'rcmd') {
       HomeRcmdCache.setSessionItems(remaining, this.refreshDividerCount);
       PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
@@ -3125,23 +3154,12 @@ export struct HomeFeedCanvas {
 
   private handleNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {
     const msg: string = applyVideoNotInterested(item, reason);
-    const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
     // 官方分区频道不套用首页「减少该分区推荐」过滤，当前列表也不应整页清空，避免资讯频道被本地闪空
     const keepZoneList: boolean = this.isZoneFeed() && reason === 'zone';
     const remaining: VideoCardItem[] = keepZoneList
       ? this.items.slice()
       : filterListAfterNotInterested(this.items, item, reason);
-    if (this.tabId === 'rcmd') {
-      const nextIds: string[] = remaining.map((v: VideoCardItem) => v.id);
-      this.refreshDividerCount = recomputeDividerCountAfterFilter(prevIds, this.refreshDividerCount, nextIds);
-    }
-    this.setFeedItems(remaining, true);
-    if (this.tabId === 'rcmd') {
-      HomeRcmdCache.setSessionItems(remaining, this.refreshDividerCount);
-      PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
-    } else {
-      this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
-    }
+    this.applyFilteredItems(remaining, true);
     Haptics.soft();
     Toast.ok(msg);
     if (remaining.length < 6 && !this.loadingMore && this.supportsLoadMore()) {
@@ -3567,9 +3585,8 @@ export struct HomeFeedCanvas {
                             onOpenUp: (v: VideoCardItem) => {
                               this.handleOpenUp(v);
                             },
-                            onBlockUp: (v: VideoCardItem) => {
-                              this.handleBlockUp(v);
-                            },
+                            onBlockKeyword: this.tabId === 'rcmd' ? this.openKeywordDialog : undefined,
+                            onBlockUp: this.cbOnBlockUp,
                             onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
                               this.handleNotInterested(v, reason);
                             }
@@ -3668,9 +3685,8 @@ export struct HomeFeedCanvas {
                             onOpenUp: (v: VideoCardItem) => {
                               this.handleOpenUp(v);
                             },
-                            onBlockUp: (v: VideoCardItem) => {
-                              this.handleBlockUp(v);
-                            },
+                            onBlockKeyword: this.tabId === 'rcmd' ? this.openKeywordDialog : undefined,
+                            onBlockUp: this.cbOnBlockUp,
                             onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
                               this.handleNotInterested(v, reason);
                             }
@@ -3743,6 +3759,7 @@ export struct HomeFeedCanvas {
                       onOpen: this.cbOnOpen,
                       onWatchLater: this.cbOnWatchLater,
                       onOpenUp: this.cbOnOpenUp,
+                      onBlockKeyword: this.tabId === 'rcmd' ? this.openKeywordDialog : undefined,
                       onBlockUp: this.cbOnBlockUp,
                       onNotInterested: this.cbOnNotInterested
                     })

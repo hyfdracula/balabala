@@ -4565,6 +4565,41 @@ function makeTrack(id: number, codecs: string, width: number = 3840, height: num
 }
 
 describe('1. HomeFilterEngine video/ad/UP filtering invariants', () => {
+  it('adds a trimmed recommendation rule to the active profile without changing exemptions or thresholds', () => {
+    const cfg = defaultHomeFilterConfig();
+    cfg.activeProfileId = 'quick';
+    cfg.savedProfiles = [HomeFilterEngine.createProfileFromConfig(cfg, 'quick', '首页')];
+    cfg.enabled = false;
+    cfg.exemptFollowedUps = true;
+    cfg.whitelistUps = [{ mid: 2, name: '白名单' }];
+    assert.equal(HomeFilterEngine.addBlockedKeyword(cfg, '  '), null);
+    const next = HomeFilterEngine.addBlockedKeyword(cfg, '  /game|广告/i  ');
+    assert.ok(next);
+    assert.equal(next.enabled, false);
+    assert.deepEqual(cfg.blockedKeywords, []);
+    assert.deepEqual(next.savedProfiles[0].blockedKeywords, ['/game|广告/i']);
+    assert.equal(HomeFilterEngine.addBlockedKeyword(next, ' /game|广告/i'), null);
+    const cards = [1, 2, 3, 4].map(mid => makeVideoCard({
+      ownerMid: mid, ownerName: '作者' + mid, title: 'Game', isFollowed: mid >= 3
+    }));
+    assert.deepEqual(HomeFilterEngine.filterVideos(cards, next, [4], [], 'rcmd').map(v => v.ownerMid), [2, 3]);
+  });
+
+  it('#892 keeps inactive profiles independent and preserves the refresh boundary after combined blocks', () => {
+    const cfg = defaultHomeFilterConfig();
+    cfg.blockedKeywords = ['  old '];
+    cfg.savedProfiles = [HomeFilterEngine.createProfileFromConfig(cfg, 'other', '备用')];
+    assert.equal(HomeFilterEngine.addBlockedKeyword(cfg, 'old'), null);
+    const next = HomeFilterEngine.addBlockedKeyword(cfg, 'Game');
+    assert.ok(next);
+    assert.deepEqual(next.savedProfiles, cfg.savedProfiles);
+    const cards = ['keep', 'Game', 'blocked', 'tail'].map((title, i) =>
+      makeVideoCard({ id: String(i), title, ownerMid: i + 1 }));
+    const ids = HomeFilterEngine.filterVideos(cards, next, [3], [], 'rcmd').map(v => v.id);
+    assert.deepEqual(ids, ['0', '3']);
+    assert.equal(recomputeDividerCountAfterFilter(cards.map(v => v.id), 3, ids), 1);
+  });
+
   it('matches plain case-insensitive substrings and /regex/flags with graceful fallback', () => {
     assert.equal(matchFilterPattern('今日恰饭商单评测', '恰饭'), true);
     assert.equal(matchFilterPattern('今日广告推广', 'AD'), false);
@@ -11845,6 +11880,32 @@ describe('Suite 50: Account Blacklist Sync, Risk-Control Guards & Multi-Entry Co
     cache.rememberUserAction(1000, 9002, false, 50000);
     assert.equal(cache.shouldSuppressListedUser(1000, 9002, 60000), true);
     assert.equal(cache.shouldSuppressListedUser(1000, 9002, 71000), false);
+  });
+
+  it('#893 asks before blocking from home and keeps feed/cache changes behind local confirmation', () => {
+    const home = path.join(REPO_ROOT, 'entry/src/main/ets/feature/home');
+    const src = fs.readFileSync(path.join(home, 'HomeFeedCanvas.ets'), 'utf8');
+    const handler = src.slice(src.indexOf('private handleBlockUp('), src.indexOf('private onDislikedVideosTick('));
+    assert.match(handler, /BlockUserCoordinator\.requestBlockUser\(\{[^}]*forceAsk: true,[^}]*onLocalApplied: \(\) => \{[\s\S]*HomeRcmdCache\.removeByOwnerMid\(mid\)[\s\S]*this\.applyFilteredItems\(remaining, true\)/);
+    assert.doesNotMatch(handler.slice(0, handler.indexOf('onLocalApplied')), /applyFilteredItems|removeByOwnerMid|setFeedItems/);
+    const apply = src.slice(src.indexOf('private applyFilteredItems('), src.indexOf('private handleNotInterested('));
+    assert.match(apply, /recomputeDividerCountAfterFilter[\s\S]*this\.setFeedItems[\s\S]*HomeRcmdCache\.setSessionItems[\s\S]*PrefsStore\.saveHomeSnapshot/);
+    for (const [file, id] of [['VideoCardView', 'video_card'], ['MorphVideoCard', 'morph_card'], ['VideoCoverMoreButton', 'video_more']]) {
+      const card = fs.readFileSync(path.join(home, file + '.ets'), 'utf8');
+      assert.ok(card.includes(".id('" + id + "_block_up')"));
+    }
+  });
+
+  it('#892/#893 route grid and hero feedback through the home host and clear recycled actions', () => {
+    const read = (name: string) => fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home', name + '.ets'), 'utf8');
+    const canvas = read('HomeFeedCanvas');
+    assert.equal(canvas.match(/onBlockKeyword: this\.tabId === 'rcmd' \? this\.openKeywordDialog : undefined,\s+onBlockUp: this\.cbOnBlockUp/g)?.length, 3);
+    assert.match(canvas, /addBlockedKeyword\(settings.homeFilter, word\)[\s\S]*PrefsStore\.saveSettings\(settings\);\s+this\.applyFilteredItems\(HomeFilterEngine\.filterVideosForScope\(this.items, 'rcmd'\)/);
+    assert.match(read('MorphVideoCard'), /aboutToReuse[\s\S]*this\.onBlockKeyword = params\['onBlockKeyword'\][\s\S]*onBlockKeyword: this\.onBlockKeyword/);
+    assert.match(read('VideoDetailPreviewHost'), /const open = this\.activeReq\?\.onBlockKeyword;\s+this\.dismissAnimated\(\(\) => open\?\.\(\)\)/);
+    for (const name of ['SettingsFilterAiPages', 'SettingsBlacklistPage']) {
+      assert.match(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings', name + '.ets'), 'utf8'), /HomeFilterEngine\.addBlockedKeyword\(/);
+    }
   });
 
   it('persists accountBlockSyncMode in narrow filter domain and preserves all API, UI & risk-control contracts', () => {
@@ -84045,8 +84106,19 @@ describe('Suite 441: Home Pull-to-Refresh Card Update Stability & Anti-Overlap (
   it('keeps the positioned card root free of a shared origin hit box (#875)', () => {
     const canvas = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
     // ArkUI places the __Common__ generated by a caller-side zIndex at the first slot for every card.
-    assert.ok(/\}\)\s*\.reuseId\('morph_video_card'\)\s*\},/.test(canvas),
-      'Only reuseId belongs on the MorphVideoCard invocation. Keep stacking on its positioned root.');
+    // #900: check every call site so a second layout cannot mask a broken first slot.
+    const cards = canvas.split(/\bMorphVideoCard\(\{/).slice(1);
+    assert.ok(cards.length > 0);
+    for (const card of cards) {
+      const end = card.indexOf('})');
+      assert.ok(end > 0);
+      assert.match(card.slice(0, end), /\bonOpen:\s*this\.cbOnOpen\b/);
+      assert.match(card.slice(end + 2), /^\s*\.reuseId\('morph_video_card'\)\s*\},/,
+        'Keep stacking on the positioned card root to preserve tap and long press at the grid origin.');
+    }
+    const morph = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/MorphVideoCard.ets'), 'utf8');
+    assert.match(morph, /LongPressGesture[\s\S]*this\.openDetailPreview\(\)[\s\S]*this\.onOpen\(this.item, this.geoKey\(\)\)/);
+    assert.match(morph, /\.position\(\{ x: this\.currentRect\(\).x, y: this\.currentRect\(\).y \}\)[\s\S]*\.zIndex\(this\.morphActive/);
   });
 
   it('keeps the first slot disjoint from its neighbors across home layouts and refresh dividers (#875)', () => {

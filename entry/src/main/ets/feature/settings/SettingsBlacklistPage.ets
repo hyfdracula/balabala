@@ -723,9 +723,9 @@ export struct SettingsBlacklistPage {
       return;
     }
     const cfg: AppSettings = PrefsStore.settings();
-    if (cfg.homeFilter.blockedKeywords.indexOf(kw) < 0) {
-      cfg.homeFilter.blockedKeywords.push(kw);
-      cfg.homeFilter = HomeFilterEngine.syncActiveProfile(cfg.homeFilter);
+    const next = HomeFilterEngine.addBlockedKeyword(cfg.homeFilter, kw);
+    if (next !== null) {
+      cfg.homeFilter = next;
       PrefsStore.saveSettings(cfg);
     }
     this.kwDraft = '';

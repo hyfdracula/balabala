@@ -80,6 +80,7 @@ export struct MorphVideoCard {
   onOpen: (item: VideoCardItem, geoId: string) => void = () => {};
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
+  onBlockKeyword?: () => void;
   onBlockUp: ((item: VideoCardItem) => void) | null = null;
   onNotInterested: ((item: VideoCardItem, reason: VideoNotInterestedReason) => void) | null = null;
 
@@ -251,6 +252,8 @@ export struct MorphVideoCard {
 
   aboutToReuse(params: Record<string, Object>): void {
     this.inReuseTransition = true;
+    this.onBlockKeyword = params['onBlockKeyword'] as (() => void) | undefined;
+    this.onBlockUp = (params['onBlockUp'] as ((item: VideoCardItem) => void) | undefined) ?? null;
     const nextItem: VideoCardItem | undefined = params['item'] as VideoCardItem | undefined;
     if (nextItem !== undefined) {
       this.item = nextItem;
@@ -925,11 +928,8 @@ export struct MorphVideoCard {
           this.onOpenUp(v);
         }
       } : undefined,
-      onBlockUp: this.onBlockUp !== null ? (v: VideoCardItem) => {
-        if (this.onBlockUp !== null) {
-          this.onBlockUp(v);
-        }
-      } : undefined,
+      onBlockKeyword: this.onBlockKeyword,
+      onBlockUp: this.onBlockUp ?? undefined,
       onNotInterested: this.onNotInterested !== null ? (v: VideoCardItem, reason: VideoNotInterestedReason) => {
         if (this.onNotInterested !== null) {
           this.onNotInterested(v, reason);
@@ -1133,11 +1133,25 @@ export struct MorphVideoCard {
             this.dislikeMenuOpen = true;
           }, true)
         }
+        if (this.onBlockKeyword !== undefined) {
+          Row() {
+            this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽关键词', Tokens.fg, () => {
+              this.menuOpen = false;
+              this.onBlockKeyword?.();
+            })
+          }
+          .id('home_grid_block_keyword')
+          .width('100%')
+        }
         if (this.item.ownerMid > 0) {
-          this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
-            this.menuOpen = false;
-            this.triggerBlockUp();
-          })
+          Row() {
+            this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
+              this.menuOpen = false;
+              this.triggerBlockUp();
+            })
+          }
+          .id('morph_card_block_up')
+          .width('100%')
         }
       }
     }

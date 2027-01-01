@@ -521,6 +521,15 @@ export struct SettingsHomeFilterPage {
     if (val === '') {
       return;
     }
+    if (this.sheetKind === 'blockedKws') {
+      const updated = HomeFilterEngine.addBlockedKeyword(this.filter, val);
+      this.tagDraft = '';
+      if (updated !== null) {
+        this.commit(updated, false);
+        Haptics.tick();
+      }
+      return;
+    }
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
     if (this.sheetKind === 'whitelistUps') {
       const parsed = parseUpRuleInput(val);
@@ -539,8 +548,6 @@ export struct SettingsHomeFilterPage {
       if (!dup) {
         next.onlyUps.push(val);
       }
-    } else if (this.sheetKind === 'blockedKws' && next.blockedKeywords.indexOf(val) < 0) {
-      next.blockedKeywords.push(val);
     } else if (this.sheetKind === 'onlyKws' && next.onlyKeywords.indexOf(val) < 0) {
       next.onlyKeywords.push(val);
     } else if (this.sheetKind === 'blockedTags') {

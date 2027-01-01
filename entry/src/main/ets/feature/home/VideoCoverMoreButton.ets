@@ -33,6 +33,7 @@ export struct VideoCoverMoreButton {
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
   onRemoveWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
+  onBlockKeyword?: () => void;
   onBlockUp: ((item: VideoCardItem) => void) | null = null;
   onNotInterested: ((item: VideoCardItem, reason: VideoNotInterestedReason) => void) | null = null;
 
@@ -277,11 +278,25 @@ export struct VideoCoverMoreButton {
             this.dislikeMenuOpen = true;
           }, true)
         }
+        if (this.onBlockKeyword !== undefined) {
+          Row() {
+            this.menuRow($r('sys.symbol.eye_slash'), '屏蔽关键词', Tokens.fg, () => {
+              this.menuOpen = false;
+              this.onBlockKeyword?.();
+            })
+          }
+          .id('home_hero_block_keyword')
+          .width('100%')
+        }
         if (this.item.ownerMid > 0) {
-          this.menuRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
-            this.menuOpen = false;
-            this.triggerBlockUp();
-          })
+          Row() {
+            this.menuRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
+              this.menuOpen = false;
+              this.triggerBlockUp();
+            })
+          }
+          .id('video_more_block_up')
+          .width('100%')
         }
       }
     }

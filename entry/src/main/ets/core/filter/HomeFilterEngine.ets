@@ -342,6 +342,16 @@ export class HomeFilterEngine {
     return next;
   }
 
+  static addBlockedKeyword(cfg: HomeFilterConfig, raw: string): HomeFilterConfig | null {
+    const word: string = raw.trim();
+    if (!word || cfg.blockedKeywords.some((entry: string) => entry.trim() === word)) {
+      return null;
+    }
+    const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(cfg);
+    next.blockedKeywords.push(word);
+    return HomeFilterEngine.syncActiveProfile(next);
+  }
+
   /**
    * 新增或更新筛选方案：
    * - `activate === true` 时同步立即启用该方案（与 `applyProfile` 同口径）；

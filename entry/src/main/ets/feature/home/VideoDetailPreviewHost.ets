@@ -72,6 +72,7 @@ export interface VideoPreviewRequest {
   onPlay?: (item: VideoCardItem) => void;
   onWatchLater?: (item: VideoCardItem) => void;
   onOpenUp?: (item: VideoCardItem) => void;
+  onBlockKeyword?: () => void;
   onBlockUp?: (item: VideoCardItem) => void;
   onNotInterested?: (item: VideoCardItem, reason: VideoNotInterestedReason) => void;
 }
@@ -1336,6 +1337,15 @@ export struct VideoDetailPreviewModal {
                     this.dislikeOpen = !this.dislikeOpen;
                   }
                 )
+              }
+              if (this.activeReq?.onBlockKeyword !== undefined) {
+                Column() {
+                  this.actionPill($r('sys.symbol.eye_slash'), '屏蔽关键词', Tokens.fg, this.cardInnerSurfaceBg(), () => {
+                    const open = this.activeReq?.onBlockKeyword;
+                    this.dismissAnimated(() => open?.());
+                  })
+                }
+                .id('home_preview_block_keyword')
               }
               if (this.item.ownerMid > 0) {
                 this.actionPill($r('sys.symbol.eye_slash'), '屏蔽 UP 主', Tokens.err, this.cardInnerSurfaceBg(), () => {
