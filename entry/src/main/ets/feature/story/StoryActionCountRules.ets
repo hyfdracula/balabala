@@ -1,8 +1,9 @@
+import { videoCoinAmount, videoCoinLimit } from '../player/VideoCoinRules';
 import { Format } from '../../common/Format';
 import { VideoCardItem, VideoDetailModel } from '../../common/Types';
 
 /**
- * Story 竖屏连刷右侧操作栏计数（点赞 / 评论 / 收藏）纯逻辑规则集合：
+ * Story 竖屏连刷右侧操作栏计数（点赞 / 评论 / 投币 / 收藏）纯逻辑规则集合：
  * - 统一规范化、数据源优先级仲裁、回退文案格式化、本地交互增减与详情回填保护；
  * - 零 SDK / ArkUI 依赖，由 `tests/regression.test.mts` 锁定全部边界条件。
  */
@@ -172,8 +173,8 @@ export function storyShouldShowActionCountLabel(ultraShortViewport: boolean, cou
 
 /**
  * 计算 Story 右侧互动栏估算高度（vp）：
- * - 互动栏包含点赞 / 评论 / 收藏 / 分享 / 详情 5 项（分享与详情在超矮屏无文字行，其余最多 3 行计数）；
- * - 确保超矮屏显示点赞/评论/收藏三项计数及大字体下不裁切。
+ * - 互动栏包含点赞 / 评论 / 投币 / 收藏 / 分享 / 详情 6 项（分享与详情在超矮屏无文字行，其余最多 4 行计数）；
+ * - 确保超矮屏显示点赞/评论/投币/收藏四项计数及大字体下不裁切。
  */
 export function storyRailEstimatedHeightVp(ultraShortViewport: boolean, compactViewport: boolean): number {
   if (ultraShortViewport) {
@@ -192,7 +193,7 @@ export function storyRailHostWidthVp(orbSize: number): number {
 }
 
 /**
- * 裁定 Story 右侧互动栏（点赞 / 评论 / 收藏 / 分享 / 详情）是否启用原生沉浸光感 Tabs 宿主作用域：
+ * 裁定 Story 右侧互动栏（点赞 / 评论 / 投币 / 收藏 / 分享 / 详情）是否启用原生沉浸光感 Tabs 宿主作用域：
  * - 仅由全局光感样式设置、分区域独立开关与设备原生光感能力决定，严禁掺入当前滑块索引、
  *   单条视频 HDR / 全彩 VPE 运行期回退状态；
  * - 避免切条或 VPE 失败回退时 Tabs <-> Stack 宿主子树被反复销毁重建并重播过渡/入场动效；
@@ -232,12 +233,62 @@ export function storyHasPendingActionMeta(
   return missingReply || missingFav;
 }
 
+/** 单个视频的投币状态。总数来自详情，个人已投数来自关系接口，同一账号的投币不可撤回。 */
+export class StoryCoinState {
+  total: number = 0;
+  mine: number = 0;
+  limit: number = 0;
+  private pending: number = 0;
+
+  applyDetail(total: number, copyright: number | undefined): boolean {
+    const previous: number = this.total;
+    this.limit = videoCoinLimit(copyright);
+    this.total = Math.max(previous, storyNormalizeCount(total));
+    return this.total !== previous;
+  }
+
+  syncMine(count: number): boolean {
+    const next: number = Math.min(2, storyNormalizeCount(count));
+    if (this.pending > 0 || next <= this.mine) {
+      return false;
+    }
+    this.mine = next;
+    return true;
+  }
+
+  isPending(): boolean {
+    return this.pending > 0;
+  }
+
+  begin(requested: number): number {
+    if (this.pending > 0 || this.mine >= this.limit) {
+      return 0;
+    }
+    this.pending = videoCoinAmount(requested, this.limit, this.mine);
+    return this.pending;
+  }
+
+  finish(ok: boolean, code: number): void {
+    if (this.pending === 0) {
+      return;
+    }
+    if (ok) {
+      this.mine += this.pending;
+      this.total += this.pending;
+    } else if (code === 34005) {
+      this.mine = this.limit;
+    }
+    this.pending = 0;
+  }
+}
+
 /**
  * Story 互动栏计数状态仓库（零 SDK / ArkUI 依赖）：
  * - 统一托管单次 Story 会话内点赞/评论/收藏计数的异步详情回填、评论区权威总数同步与本地交互增减；
  * - 宿主 `StoryPage` 仅需在返回 `true` 时调用 `bumpItemMetaRev()` 触发局部文本重绘。
  */
 export class StoryActionCountStore {
+  private coins: Map<string, StoryCoinState> = new Map<string, StoryCoinState>();
   private likes: Map<string, number> = new Map<string, number>();
   private replies: Map<string, number> = new Map<string, number>();
   private favorites: Map<string, number> = new Map<string, number>();
@@ -245,6 +296,19 @@ export class StoryActionCountStore {
   private localLikeAdjustedIds: Set<string> = new Set<string>();
   private localFavAdjustedIds: Set<string> = new Set<string>();
   private detailMetaLoadedIds: Set<string> = new Set<string>();
+
+  coinsFor(bvid: string): StoryCoinState {
+    let state: StoryCoinState | undefined = this.coins.get(bvid);
+    if (state === undefined) {
+      state = new StoryCoinState();
+      this.coins.set(bvid, state);
+    }
+    return state;
+  }
+
+  resetCoins(): void {
+    this.coins.clear();
+  }
 
   getLikeCount(item: VideoCardItem): number {
     return storyResolveActionCount(

@@ -1277,6 +1277,7 @@ import {
   shouldPenalizeCdnOnProxyError,
   shouldProactivelyPumpVideoReadAheadOnSpeedChange,
   shouldPromoteRollingForegroundSession,
+  storyNextPreloadMode,
   shouldSkipSpeculativePreload
 } from '../entry/src/main/ets/core/player/DashStreamCachePolicy.ets';
 import {
@@ -5151,6 +5152,7 @@ describe('7. PlayerGestureEngine state-machine & anti-regression invariants', ()
       speedBeforeBoost: 1.25
     });
     assert.equal(unlocked.action, 'unlock');
+    assert.equal(unlocked.shouldSoftHaptic, true);
     assert.equal(unlocked.nextSpeed, 1.25);
     assert.equal(unlocked.keepSpeedLocked, false);
     assert.ok(unlocked.toastMessage.includes('1.25x'));
@@ -11137,6 +11139,15 @@ describe('Suite 46: Slide-Up Speed Lock Single-Feedback Invariant, Hint Modes & 
     });
     assert.equal(restoreNormalBoost.action, 'restore');
     assert.equal(restoreNormalBoost.toastMessage, '');
+    assert.equal(restoreNormalBoost.shouldSoftHaptic, true);
+    assert.equal(restoreFromLocked.shouldSoftHaptic, true);
+    assert.equal(keepChanged.shouldSoftHaptic, false);
+    assert.equal(pillKeep.shouldSoftHaptic, false);
+    const unchanged = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: false, unlockArmed: false, lockArmed: false, slideUpLockEnabled: false,
+      playbackSpeed: 1.0, speedBeforeBoost: 1.0, hintMode: 'pill_keep'
+    });
+    assert.equal(unchanged.shouldSoftHaptic, false);
   });
 
   it('controls PlayerGestureHudModel pill visibility across all 3 modes and hides cleanly without unlocking', () => {
@@ -12207,6 +12218,91 @@ describe('Suite 52: Story Action Rail Reply & Favorite Counts, Comment Sync & De
     assert.equal(storyResolveCommentSheetTotal(true, false, 0, 15, 15), 15);
     assert.equal(storyResolveCommentSheetTotal(true, false, 0, 0, 0), 0);
     assert.equal(storyResolveCommentSheetTotal(true, false, 0, 0, 18), -1);
+  });
+
+  it('shares coin caps and only applies new Story receipts to the matching player and account (#881)', async () => {
+    const { videoCoinLimit, videoCoinAmount, storyCoinReceiptDelta } =
+      await import('../entry/src/main/ets/feature/player/VideoCoinRules.ets');
+    assert.equal(videoCoinLimit(2), 1);
+    assert.equal(videoCoinLimit(undefined), 2);
+    assert.equal(videoCoinAmount(2, 2, 1), 1);
+    assert.equal(videoCoinAmount(NaN, 2, 0), 0);
+    const receipt = { bvid: 'BV1A', authTick: 7, mine: 2, added: 1, liked: true };
+    assert.equal(storyCoinReceiptDelta(receipt, 'BV1A', 7, 0), 1);
+    assert.equal(storyCoinReceiptDelta(receipt, 'BV1A', 7, 2), 0);
+    assert.equal(storyCoinReceiptDelta(receipt, 'BV1B', 7, 0), 0);
+    assert.equal(storyCoinReceiptDelta(receipt, 'BV1A', 8, 0), 0);
+  });
+
+  it('keeps Story coin quotas, pending writes and late results isolated by video and account (#881)', () => {
+    const store = new StoryActionCountStore();
+    const a = store.coinsFor('BV1A');
+    const b = store.coinsFor('BV1B');
+    assert.equal(a.begin(2), 0);
+    a.applyDetail(100, 1);
+    b.applyDetail(0, 2);
+    assert.equal(a.limit, 2);
+    assert.equal(b.limit, 1);
+    assert.equal(a.syncMine(1), true);
+    assert.equal(a.begin(2), 1);
+    assert.equal(a.begin(1), 0);
+    assert.equal(a.syncMine(2), false);
+    assert.equal(b.begin(2), 1);
+    a.finish(true, 0);
+    a.finish(true, 0);
+    a.applyDetail(100, 1);
+    assert.equal(a.syncMine(0), false);
+    assert.equal(store.coinsFor('BV1A').total, 101);
+    assert.equal(a.mine, 2);
+    assert.equal(a.begin(1), 0);
+    b.finish(false, -1);
+    assert.equal(b.mine, 0);
+    assert.equal(b.total, 0);
+    assert.equal(b.begin(1), 1);
+    b.finish(false, 34005);
+    assert.equal(b.mine, 1);
+    assert.equal(b.total, 0);
+    assert.equal(b.begin(1), 0);
+    store.resetCoins();
+    assert.equal(store.coinsFor('BV1A').mine, 0);
+    assert.notEqual(store.coinsFor('BV1B'), b);
+  });
+
+  it('fits six Story actions between the top and bottom bars at different sizes (#881)', () => {
+    for (const [width, height] of [[390, 844], [360, 380], [720, 320], [720, 410], [600, 480], [1024, 768], [1280, 920]]) {
+      for (const pct of [65, 100, 125]) {
+        const ultra = height <= 380;
+        const compact = height <= 460;
+        const available = height - 40 - 20 - 56 - (ultra ? 8 : compact ? 10 : 14);
+        const m = resolveStoryControlMetrics({
+          ultraShortViewport: ultra, compactViewport: compact, stageW: width,
+          controlScalePct: pct, controlChromeStyle: 'pill', railAreaHeight: available
+        });
+        const h = storyScaledRailEstimatedHeight(storyRailEstimatedHeightVp(ultra, compact), ultra,
+          m.orbSize, m.orbLabelFont, m.railItemSpace, m.showRailLabels);
+        const labels = m.showRailLabels ? (ultra ? 4 : 6) : 0;
+        const content = 6 * m.orbSize + 5 * m.railItemSpace + labels * (Math.ceil(m.orbLabelFont * 1.45) + (ultra ? 1.5 : 2.5));
+        const scale = storyRailFitScale(height, 40, height - 96 - available + m.botRowHeight, h);
+        assert.ok(h >= content && h * scale <= available - m.botRowHeight + 0.001, [width, height, pct, h, content].join('/'));
+        if (height >= 380 && pct <= 100) assert.equal(m.showRailLabels, true);
+        assert.ok(m.orbSize >= 24);
+      }
+    }
+  });
+
+  it('opens the shared confirmation sheet from the Story rail without long-press spending (#881)', () => {
+    const src = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const rail = src.slice(src.indexOf('  storyActionRail(item:'), src.indexOf('  storyCenterPlayOrb('));
+    assert.ok(rail.includes(".id('story_coin_btn')") && rail.includes('this.openStoryCoinSheet(item)'));
+    assert.ok(src.includes('PlayerCoinSheetView({') && src.includes('showQuickCoinHint: false'));
+    assert.ok(src.includes('.bindSheet($$this.coinSheetOpen') && src.includes('BiliVideoApi.coinVideoDetailed('));
+    assert.ok(!rail.includes('coinVideoDetailed') && !rail.includes('startCoinCharge'));
+    const qa = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'tests/issue-881-qa.json'), 'utf8'));
+    assert.deepEqual([...rail.matchAll(/\.id\('(story_\w+_btn)'\)/g)].map(m => m[1]), qa.rail);
+    assert.ok(src.includes(qa.guestMessage) && rail.includes('!item.isLive'));
+    const sheet = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMediaSheets.ets'), 'utf8');
+    assert.ok(src.includes(qa.observeOnly[0]) && sheet.includes(qa.observeOnly[1]));
+    assert.ok(sheet.includes('.id(this.confirmButtonId)'));
   });
 
   it('merges detail counts, preserves authoritative comment totals and local deltas against stale detail responses', () => {
@@ -25515,7 +25611,7 @@ describe('Suite 120: Portrait Story Comment & Favorite Count Display, Placeholde
     }
   });
 
-  it('restores Story right-rail share entry, freezes share target snapshots and sizes the 5-item rail for every viewport (#870)', () => {
+  it('restores Story right-rail share entry, freezes share target snapshots and sizes the 6-item rail for every viewport (#870)', () => {
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
     const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryActionCountRules.ets'), 'utf8');
@@ -25523,7 +25619,7 @@ describe('Suite 120: Portrait Story Comment & Favorite Count Display, Placeholde
     const shareRulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/VideoShareRules.ets'), 'utf8');
     const layoutSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerControlLayout.ets'), 'utf8');
 
-    // Story right rail must expose a stable share button alongside the existing 4 items (5-item rail)
+    // Story right rail must expose a stable share button alongside the other 5 items (6-item rail)
     assert.equal(storySrc.includes("id('story_share_btn')"), true);
     assert.equal(storySrc.includes("$r('sys.symbol.arrowshape_turn_up_right')"), true);
     assert.equal(storySrc.includes("accessibilityText('分享')"), true);
@@ -25588,20 +25684,20 @@ describe('Suite 120: Portrait Story Comment & Favorite Count Display, Placeholde
     assert.equal(resolveVideoShareDisplayCount(0, -2), 0);
     assert.equal(EMPTY_VIDEO_SHARE_TARGET.url, '');
 
-    // 5-item rail geometry: ultra-short keeps only 3 count rows; standard/compact include all 5 labels
+    // 6-item rail geometry: ultra-short keeps 4 count rows; standard/compact include all 6 labels
     assert.equal(storyRailEstimatedHeightVp(true, true), 237);
     assert.equal(storyRailEstimatedHeightVp(false, true), 301);
     assert.equal(storyRailEstimatedHeightVp(false, false), 343);
     const rail100 = storyScaledRailEstimatedHeight(343, false, 40, 11, 10);
-    assert.equal(rail100, 343);
+    assert.equal(rail100, 411);
     const railUltra = storyScaledRailEstimatedHeight(237, true, 32, 9.5, 5);
-    assert.equal(railUltra, 237);
+    assert.equal(railUltra, 289);
     const rail125 = storyScaledRailEstimatedHeight(343, false, 50, 14, 13);
-    assert.ok(rail125 >= 430, '125% 5-item rail must reserve room for all labels and spacing');
+    assert.ok(rail125 >= 516, '125% 6-item rail must reserve room for all labels and spacing');
 
     assert.equal(rulesSrc.includes('return 237;'), true);
-    assert.equal(layoutSrc.includes('const itemCount: number = 5;'), true);
-    assert.equal(layoutSrc.includes('const itemCountWithLabel: number = ultraShortViewport ? 3 : 5;'), true);
+    assert.equal(layoutSrc.includes('const STORY_RAIL_ACTIONS: number = 6;'), true);
+    assert.equal(layoutSrc.includes('ultraShortViewport ? STORY_RAIL_ACTIONS - 2 : STORY_RAIL_ACTIONS'), true);
     assert.equal(storySrc.includes('this.storyRailHostPadV()'), true);
     assert.equal(storySrc.includes('this.storyRailEstimatedHeight() + this.storyRailHostPadV() * 2'), true);
 
@@ -47072,7 +47168,7 @@ describe('Suite 234: Auto Background Listen-Video Mode (#617)', () => {
       wasPlaying: true
     };
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, autoBgListenOnLeave: false }), 'none');
-    assert.equal(playerResolveAutoBgListenOnSystemBg(base), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg(base), 'keep_audio_playing');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false }), 'suspend_audio_paused');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, wasPlaying: false }), 'suspend_audio_paused');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, hasSeparateAudioStream: false }), 'keep_audio_playing');
@@ -60158,7 +60254,7 @@ describe('Suite 312: Background Listen-Video Mode Resume-in-BG & Direct Swipe-Up
     };
     assert.equal(playerResolveAutoBgListenOnSystemBg(sysBase), 'suspend_audio_paused');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, hasSeparateAudioStream: false }), 'suspend_audio_paused');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true }), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true }), 'keep_audio_playing');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true, hasSeparateAudioStream: false }), 'keep_audio_playing');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, wasPlaying: false }), 'suspend_audio_paused');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, wasPlaying: false, hasSeparateAudioStream: false }), 'suspend_audio_paused');
@@ -72655,7 +72751,7 @@ describe('Suite 380: Direct Swipe-Up Background Listen Manual Control Alignment 
 
     // bgPlay=true: BOTH in-app leave (2.1) and direct swipe-up (2.2) auto-play when playing prior to transition
     assert.equal(playerResolveAutoBgListenOnLeave({ ...leaveBase, bgPlayEnabled: true }), 'handoff_playing');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true }), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true }), 'keep_audio_playing');
     assert.equal(
       playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true, hasSeparateAudioStream: false }),
       'keep_audio_playing'
@@ -78865,7 +78961,7 @@ describe('Suite 413: Preserve Active Background Listen Before Manual Play Start 
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...vodSysBgBase, awaitingManualStart: true }), 'none');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...vodSysBgBase, externalAudioPlaying: true }), 'none');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...vodSysBgBase, awaitingManualStart: false, externalAudioPlaying: false }), 'suspend_audio_paused');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...vodSysBgBase, wasPlaying: true }), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...vodSysBgBase, wasPlaying: true }), 'keep_audio_playing');
 
     const liveLeaveBase = {
       liveAutoBgListenOnLeave: true,
@@ -83169,9 +83265,47 @@ describe('Suite 436: Cellular Background Data Guard & Auto-Next/Preload Cut-off 
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false }), 'none');
     // Explicit background-listen feature continues to work as before (including durl keep_audio)
     const legacy = { ...base, cellularBackgroundAudioSwitch: false, autoBgListenOnLeave: true };
-    assert.equal(playerResolveAutoBgListenOnSystemBg(legacy), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg(legacy), 'keep_audio_playing');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...legacy, hasSeparateAudioStream: false }), 'keep_audio_playing');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...legacy, bgPlayEnabled: false }), 'suspend_audio_paused');
+  });
+
+  it('blocks delayed Story prepares during background listening and keeps touch release feedback shared (#891/#894/#898)', () => {
+    const read = (name: string) => fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature', name), 'utf8');
+    const story = read('story/StoryPage.ets');
+    for (const page of [story, read('player/PlayerPage.ets')]) {
+      assert.equal(page.match(/if \(outcome.shouldSoftHaptic\) \{\s*Haptics.soft\(\);/g)?.length, 1);
+    }
+    assert.ok(story.includes("storyNextPreloadPolicy() === 'prepare'"));
+    assert.ok(story.includes('!this.canPrepareStoryMedia() || lookaheadIdx !== this.currentIndex + 2'));
+    assert.ok(story.includes('!isActiveNow && (!isNextNow || !this.canPrepareStoryMedia())'));
+    assert.ok(story.includes("warmVideo(bvid, nxt.cid, storyQn, false, false, 'address')"));
+  });
+
+  it('#898 keeps the video source across Wi-Fi background listening and preserves cellular savings', () => {
+    const input = {
+      autoBgListenOnLeave: true, bgPlayEnabled: true, isLive: false, alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false, pipActiveOrArmed: false, remoteCastActive: false,
+      pageDisposedOrPopped: false, holdOrError: false, hasMediaSource: true,
+      hasSeparateAudioStream: true, wasPlaying: true, cellularBackgroundAudioSwitch: false
+    };
+    const action = playerResolveAutoBgListenOnSystemBg(input);
+    const switched = action === 'switch_audio_playing';
+    assert.equal(action, 'keep_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...input, autoBgListenSystemBgActive: true }), 'none');
+    const cellular = { ...input, cellularBackgroundAudioSwitch: true };
+    assert.equal(playerResolveAutoBgListenOnSystemBg(cellular), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...cellular, hasSeparateAudioStream: false }), 'keep_audio_playing');
+    for (const paused of [true, false]) {
+      const restored = playerResolveAutoBgListenOnForeground({
+        autoBgListenSystemBgActive: true, streamWasSwitchedToAudio: switched,
+        bgPlayEnabled: true, autoResumeOnForeground: true, wasPlayingBeforeBg: true,
+        currentlyPlayingInBg: !paused, userPausedInBg: paused, completedInBg: false, hasMediaSource: true
+      });
+      assert.equal(restored.shouldRestoreVideo, true);
+      assert.equal(restored.rebuildVideoStream, false);
+      assert.equal(restored.wantAutoPlay, !paused);
+    }
   });
 
   it('blocks background video-only auto-next but keeps PiP and explicit background audio listening auto-next', () => {
@@ -83212,6 +83346,19 @@ describe('Suite 436: Cellular Background Data Guard & Auto-Next/Preload Cut-off 
     });
   });
 
+  it('limits Story cellular preloading to addresses and respects both opt-outs', () => {
+    for (const isCellular of [false, true]) {
+      const base = { isCellular, dataSaverReadMode: false, cellularWarn: false };
+      assert.equal(storyNextPreloadMode(base), isCellular ? 'address' : 'prepare');
+      assert.equal(storyNextPreloadMode({ ...base, cellularWarn: true }), 'skip');
+      assert.equal(storyNextPreloadMode({ ...base, dataSaverReadMode: true }), 'skip');
+    }
+    const cache = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlayPreloadCache.ets'), 'utf8');
+    const warm = cache.slice(cache.indexOf('  static warmVideo('), cache.indexOf('    return entry;', cache.indexOf('  static warmVideo(')));
+    assert.equal(warm.match(/!addressOnly && bundle !== null/g)?.length, 2);
+    assert.ok(warm.includes('!addressOnly && existing.prewarmUrls.length === 0'));
+  });
+
   it('skips speculative touch/story preload by default on cellular and under data-saver, while keeping WiFi default preload', () => {
     assert.equal(shouldSkipSpeculativePreload({
       isCellular: true, dataSaverReadMode: false, cellularWarn: false
@@ -83241,7 +83388,7 @@ describe('Suite 436: Cellular Background Data Guard & Auto-Next/Preload Cut-off 
     assert.equal(storySrc.includes('this.loadSlotMedia(existingSlot, true, forceFresh, initResumeMs, forceAudioOnly)'), true);
     assert.equal(storySrc.includes('const backgroundNoAudioListen: boolean = (this.appBackgrounded || AvPlayerController.isAppInBackground())'), true);
     assert.equal(preloadSrc.includes('shouldSkipSpeculativePreload('), true);
-    assert.equal(storyHelperSrc.includes('shouldSkipSpeculativePreload('), true);
+    assert.equal(storyHelperSrc.includes('storyNextPreloadMode('), true);
   });
 });
 
@@ -83284,6 +83431,7 @@ describe('Suite 438: Cross-Issue Synthesis & Sibling Reconciliation (#837 / #846
     assert.ok(sysBgIdx > 0);
     const sysBgBlock = playerSrc.slice(sysBgIdx, sysBgIdx + 1200);
     assert.equal(sysBgBlock.includes('cellularBackgroundAudioSwitch: NetUtil.isCellular()'), true);
+    assert.equal(sysBgBlock.includes('hasSeparateAudioStream: hasDashAudio && !hasLocal'), true);
     assert.equal(sysBgBlock.includes('awaitingManualStart: this.awaitingManualStart'), true);
     assert.equal(sysBgBlock.includes('externalAudioPlaying: AudioPlayerManager.shared().isActivelyPlaying()'), true);
 
@@ -83341,7 +83489,7 @@ describe('Suite 438: Cross-Issue Synthesis & Sibling Reconciliation (#837 / #846
     assert.equal(storySrc.includes('!this.bgListenCtrl.isSystemBgActive()'), true);
     assert.equal(storyBgSrc.includes('cellularBackgroundAudioSwitch: NetUtil.isCellular()'), true);
     assert.equal(storyBgSrc.includes('streamWasSwitchedToAudio: switchedToPureAudio'), true);
-    assert.equal(storyHelperSrc.includes('shouldSkipSpeculativePreload({'), true);
+    assert.equal(storyHelperSrc.includes('storyNextPreloadMode({'), true);
     assert.equal(storySrc.includes('this.appBackgrounded || AvPlayerController.isAppInBackground() || this.shouldSkipNextPreload()'), true);
 
     // Live danmaku stays real-time (never buffering-frozen); System PiP guards by isLive via shared helper.

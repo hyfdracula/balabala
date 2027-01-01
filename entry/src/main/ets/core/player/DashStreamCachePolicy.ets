@@ -62,6 +62,14 @@ export function shouldSkipSpeculativePreload(input: SpeculativePreloadInput): bo
   return input.isCellular || input.dataSaverReadMode || input.cellularWarn;
 }
 
+// 连刷只为紧邻下一条解析地址。蜂窝网络仍遵守 #846，不预取音视频字节。
+export function storyNextPreloadMode(input: SpeculativePreloadInput): 'skip' | 'address' | 'prepare' {
+  if (input.dataSaverReadMode || input.cellularWarn) {
+    return 'skip';
+  }
+  return shouldSkipSpeculativePreload(input) ? 'address' : 'prepare';
+}
+
 export interface RollingCachePlan {
   enabled: boolean;
   chunkBytes: number;

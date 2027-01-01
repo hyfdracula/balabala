@@ -1319,10 +1319,15 @@ export function resolveLiveControlMetrics(
   };
 }
 
+const STORY_RAIL_ACTIONS: number = 6;
+const STORY_RAIL_MARGIN: number = 10;
+
 export interface StoryControlMetricsInput {
   ultraShortViewport: boolean;
   compactViewport: boolean;
   stageW: number;
+  /** 顶栏下方至底栏下沿的可用高度，已扣除安全区和底部间距。 */
+  railAreaHeight?: number;
   controlScalePct: number;
   controlChromeStyle: ControlChromeStyle;
 }
@@ -1358,6 +1363,7 @@ export interface StoryControlMetrics {
   orbDetailIcon: number;
   orbLabelFont: number;
   railItemSpace: number;
+  showRailLabels: boolean;
   centerPlaySize: number;
   centerPlayOrbIcon: number;
   centerPlayMinimalIcon: number;
@@ -1412,6 +1418,23 @@ export function resolveStoryControlMetrics(input: StoryControlMetricsInput): Sto
   const baseTopSubPadH: number = narrowW ? 7 : 9;
 
   const sendDmHeight: number = scaleControlDim(28, btnFactor, 22, 36);
+  const botRowHeight: number = Math.max(28, sendDmHeight + 4);
+  const railHeight: number = input.railAreaHeight === undefined ? Infinity : input.railAreaHeight - botRowHeight;
+  let orbSize: number = scaleControlDim(baseOrbSize, btnFactor, 24, 50);
+  let orbLabelFont: number = scaleControlDim(baseOrbLabelFont, scale, 8, 14);
+  let railItemSpace: number = scaleControlDim(baseRailSpace, spaceFactor, 3, 13);
+  let showRailLabels: boolean = true;
+  // 只收紧互动栏，保持顶栏、底栏和锁屏按钮的用户缩放。极矮分屏优先保留六个可点图标。
+  if (storyScaledRailEstimatedHeight(0, ultra, orbSize, orbLabelFont, railItemSpace) > railHeight) {
+    railItemSpace = 3;
+    orbLabelFont = 8;
+    // 估算预留的安全余量不足时仍可保留文字，由宿主做最后的小幅缩放。
+    showRailLabels = storyScaledRailEstimatedHeight(0, ultra, 24, orbLabelFont, railItemSpace) <=
+      railHeight + STORY_RAIL_MARGIN;
+    const overhead: number = storyScaledRailEstimatedHeight(0, ultra, 0, orbLabelFont, railItemSpace, showRailLabels);
+    orbSize = Math.max(24, Math.min(orbSize, Math.floor((railHeight - overhead) / STORY_RAIL_ACTIONS)));
+  }
+  const iconScale: number = Math.min(scale, orbSize / (baseOrbSize * (minimal ? 0.88 : 1)));
   return {
     scale: scale,
     minimalChrome: minimal,
@@ -1437,12 +1460,13 @@ export function resolveStoryControlMetrics(input: StoryControlMetricsInput): Sto
     topVrPadV: scaleControlDim(4, padVFactor, 2, 6),
     topVrFont: scaleControlDim(11, topScale, 9, 14),
     topVrDotSize: scaleControlDim(6, topScale, 4.5, 8),
-    orbSize: scaleControlDim(baseOrbSize, btnFactor, 24, 50),
-    orbLikeIcon: scaleControlDim(baseOrbLikeIcon, scale, 12, 25),
-    orbMsgIcon: scaleControlDim(baseOrbMsgIcon, scale, 11.5, 23.5),
-    orbDetailIcon: scaleControlDim(baseOrbDetailIcon, scale, 12, 24.5),
-    orbLabelFont: scaleControlDim(baseOrbLabelFont, scale, 8, 14),
-    railItemSpace: scaleControlDim(baseRailSpace, spaceFactor, 3, 13),
+    orbSize: orbSize,
+    orbLikeIcon: scaleControlDim(baseOrbLikeIcon, iconScale, 12, 25),
+    orbMsgIcon: scaleControlDim(baseOrbMsgIcon, iconScale, 11.5, 23.5),
+    orbDetailIcon: scaleControlDim(baseOrbDetailIcon, iconScale, 12, 24.5),
+    orbLabelFont: orbLabelFont,
+    railItemSpace: railItemSpace,
+    showRailLabels: showRailLabels,
     centerPlaySize: scaleControlDim(72, scale, 48, 90),
     centerPlayOrbIcon: scaleControlDim(38, scale, 25, 48),
     centerPlayMinimalIcon: scaleControlDim(48, scale, 32, 60),
@@ -1453,7 +1477,7 @@ export function resolveStoryControlMetrics(input: StoryControlMetricsInput): Sto
     sendDmPadRight: scaleControlDim(10, padHFactor, 5, 13),
     sendDmTabsW: scaleControlDim(76, scale, 58, 98),
     sendDmTabsH: Math.max(32, sendDmHeight + 10),
-    botRowHeight: Math.max(28, sendDmHeight + 4),
+    botRowHeight: botRowHeight,
     botTimeFont: scaleControlDim(10.5, scale, 8.5, 13.5),
     sliderTrackThickness: scaleControlDim(2.5, scale, 2, 4),
     sliderBlockSize: scaleControlDim(12, scale, 9, 16),
@@ -1483,13 +1507,14 @@ export function storyScaledRailEstimatedHeight(
   ultraShortViewport: boolean,
   orbSize: number,
   orbLabelFont: number,
-  railItemSpace: number
+  railItemSpace: number,
+  showLabels: boolean = true
 ): number {
   const labelH: number = Math.ceil(orbLabelFont * 1.45);
   const gapInItem: number = ultraShortViewport ? 1.5 : 2.5;
-  // 右侧互动栏固定 5 项：点赞 / 评论 / 收藏 / 分享 / 详情；超矮屏下分享与详情不显示文字行，仅保留最多 3 行计数
-  const itemCount: number = 5;
-  const itemCountWithLabel: number = ultraShortViewport ? 3 : 5;
-  const est: number = orbSize * itemCount + (gapInItem + labelH) * itemCountWithLabel + railItemSpace * (itemCount - 1) + 10;
-  return Math.max(Math.round(baseEstimatedH * 0.72), Math.ceil(est));
+  // 分享和详情在超矮屏仅显示图标。更矮的窗口交给宿主按剩余高度等比缩放。
+  const labels: number = showLabels ? (ultraShortViewport ? STORY_RAIL_ACTIONS - 2 : STORY_RAIL_ACTIONS) : 0;
+  const est: number = orbSize * STORY_RAIL_ACTIONS + (gapInItem + labelH) * labels +
+    railItemSpace * (STORY_RAIL_ACTIONS - 1) + STORY_RAIL_MARGIN;
+  return Math.max(showLabels ? Math.round(baseEstimatedH * 0.72) : 0, Math.ceil(est));
 }

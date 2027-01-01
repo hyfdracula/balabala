@@ -775,6 +775,8 @@ export struct PlayerCoinSheetView {
   @Prop @Watch('syncSelectedCoinQuota') maxCoinAllowed: number = 2;
   @Prop coinPending: boolean = false;
   @Prop alreadyLiked: boolean = false;
+  @Prop confirmButtonId: string = 'player_coin_confirm_btn';
+  @Prop showQuickCoinHint: boolean = true;
   onConfirmCoin: (count: number, selectLike: boolean) => void = () => {};
 
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -918,9 +920,11 @@ export struct PlayerCoinSheetView {
             .fontSize(Tokens.fsFoot)
             .fontColor(this.pal.fg)
           Blank()
-          Text('长按投币按钮可直投 1 币')
-            .fontSize(11)
-            .fontColor(this.pal.dim2)
+          if (this.showQuickCoinHint) {
+            Text('长按投币按钮可直投 1 币')
+              .fontSize(11)
+              .fontColor(this.pal.dim2)
+          }
         }
         .width('100%')
         .padding({ left: 4, right: 4, top: 2, bottom: 2 })
@@ -943,6 +947,7 @@ export struct PlayerCoinSheetView {
         .height(44)
         .borderRadius(Tokens.rPill)
         .backgroundColor(this.pal.accent)
+        .id(this.confirmButtonId)
         .opacity(this.coinPending ? 0.65 : 1)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
         .onClick(() => {

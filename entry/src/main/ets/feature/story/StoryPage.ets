@@ -1,3 +1,4 @@
+import { StoryCoinReceipt } from '../player/VideoCoinRules';
 import uiMaterial from '@ohos.arkui.uiMaterial';
 import { UIContext } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
@@ -154,12 +155,14 @@ import {
 } from '../../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
+import { BiliCoinIcon } from '../../common/BiliCoinIcon';
 import {
   applyFavDeltaToFolders,
   buildFavCommitToast,
   computeFavDiff,
   FavSelectionDiff,
   mergeFavFolderCovers,
+  PlayerCoinSheetView,
   PlayerFavPickSheetView
 } from '../player/PlayerMediaSheets';
 import { DynamicStatStore } from '../dynamic/DynamicStatStore';
@@ -172,7 +175,7 @@ import {
   playerClampSliderValueMs,
   shouldAcceptSimpleSliderEnd
 } from '../player/PlayerSliderClockRules';
-import { STORY_SPEEDS, STORY_TWO_FINGER_HOLD_MS, STORY_TWO_FINGER_MAX_MOVE_VP, STORY_TWO_FINGER_MAX_PINCH_DELTA_VP, STORY_TWO_FINGER_SUPPRESS_MS, storyQualityLabel, StoryQualityOption, StoryHeartBurst, StoryPlayerSlot, StoryFeedDataSource, StorySlideSurface, storyTouchPointX, storyTouchPointY, storyCollectActiveTouches, storyShouldSkipNextPreload, storyResolveItemBvid, storyEffectiveSlotSurfaceId, storyMarkItemSeen, storyMergeDanmakus, storySpeedUnlockModeNow, storySyncSlotIndices, storyResolveCurrentUserMid, StoryAdoptedSlotState, storyApplyReturnedHandoffToSlot } from './StorySlideAndHelpers';
+import { STORY_SPEEDS, STORY_TWO_FINGER_HOLD_MS, STORY_TWO_FINGER_MAX_MOVE_VP, STORY_TWO_FINGER_MAX_PINCH_DELTA_VP, STORY_TWO_FINGER_SUPPRESS_MS, storyQualityLabel, StoryQualityOption, StoryHeartBurst, StoryPlayerSlot, StoryFeedDataSource, StorySlideSurface, storyTouchPointX, storyTouchPointY, storyCollectActiveTouches, storyNextPreloadPolicy, storyResolveItemBvid, storyEffectiveSlotSurfaceId, storyMarkItemSeen, storyMergeDanmakus, storySpeedUnlockModeNow, storySyncSlotIndices, storyResolveCurrentUserMid, StoryAdoptedSlotState, storyApplyReturnedHandoffToSlot } from './StorySlideAndHelpers';
 import {
   planStoryNotInterested,
   StoryNotInterestedPlan,
@@ -391,6 +394,7 @@ import {
 } from '../../core/player/VideoFrameCaptureHelper';
 import {
   StoryActionCountStore,
+  StoryCoinState,
   storyBuildActionAccessibility,
   storyFavCountDelta,
   storyFormatActionLabel,
@@ -481,6 +485,10 @@ export struct StoryPage {
   private ownerFollowRev: Map<number, number> = new Map<number, number>();
   private pendingAttentionByItemId: Map<string, boolean> = new Map<string, boolean>();
   private needsRelationResyncOnShow: boolean = false;
+  private coinAccount: string = BiliHttp.authIdentityTag();
+  @State private coinSheetOpen: boolean = false;
+  private coinTarget: VideoCardItem | null = null;
+  private coinSheetOptsCache: SheetOptions | null = null;
   @State private favSheetOpen: boolean = false;
   @State private favFolders: FavFolderItem[] = [];
   @State private favSelectedIds: number[] = [];
@@ -1080,6 +1088,10 @@ export struct StoryPage {
     return _rev < 0 ? storyNormalizeCount(item.favoriteCount) : this.actionCounts.getFavoriteCount(item);
   }
 
+  private slideCoins(item: VideoCardItem, _rev: number): StoryCoinState {
+    return this.actionCounts.coinsFor(this.resolveItemBvid(item));
+  }
+
   private applyLocalLikeDelta(item: VideoCardItem, delta: number): void {
     if (!this.pageDisposed && this.actionCounts.applyLocalLikeDelta(item, delta)) {
       this.bumpItemMetaRev();
@@ -1219,6 +1231,9 @@ export struct StoryPage {
       changed = true;
     }
     if (this.actionCounts.applyDetail(item, detail)) {
+      changed = true;
+    }
+    if (this.slideCoins(item, this.itemMetaRev).applyDetail(detail.coinCount, detail.copyright)) {
       changed = true;
     }
     if (detail.danmakuCount > 0 && item.danmakuCount <= 0) {
@@ -1690,6 +1705,7 @@ export struct StoryPage {
       this.subtitleSheetOpen ||
       this.sponsorSheetOpen ||
       this.shareSheetOpen ||
+      this.coinSheetOpen ||
       this.sleepTimerSheetOpen;
   }
 
@@ -2025,7 +2041,7 @@ export struct StoryPage {
     }
   }
 
-  private shouldSkipNextPreload(): boolean { return storyShouldSkipNextPreload(); }
+  private shouldSkipNextPreload(): boolean { return storyNextPreloadPolicy() === 'skip'; }
 
   private resolveStoryQuality(): number {
     const raw: number = this.sessionQualityOverride > 0
@@ -2163,9 +2179,10 @@ export struct StoryPage {
     }, 1100);
   }
 
-  /** 一级预加载：为 idx+1 预热 playurl + 首段 RAM，并驱动其独立 AVPlayer 提前进入 prepared 状态 */
+  /** 下一条按执行时的网络策略解析地址或准备播放器 */
   private preloadNextSlide(idx: number): void {
-    if (!this.pageActive || this.appBackgrounded || AvPlayerController.isAppInBackground() || this.shouldSkipNextPreload()) {
+    const mode = storyNextPreloadPolicy();
+    if (idx !== this.currentIndex || !this.pageActive || this.appBackgrounded || AvPlayerController.isAppInBackground() || mode === 'skip') {
       return;
     }
     const nextIdx: number = idx + 1;
@@ -2173,11 +2190,23 @@ export struct StoryPage {
       return;
     }
     const nxt: VideoCardItem = this.items[nextIdx];
+    if (nxt.isLive) {
+      return;
+    }
     const bvid: string = this.resolveItemBvid(nxt);
     const storyQn: number = this.resolveStoryQuality();
+    if (mode === 'address') {
+      if (bvid !== '') {
+        PlayPreloadCache.warmVideo(bvid, nxt.cid, storyQn, false, false, 'address');
+      }
+      return;
+    }
     const needNextMeta: boolean = storyShouldPreloadFirstSlideMeta(nxt, this.actionCounts.needsDetailMeta(nxt));
     if (bvid !== '') {
-      const warmNext: WarmVideoEntry | null = PlayPreloadCache.warmVideo(bvid, nxt.cid, storyQn, needNextMeta, true);
+      const warmNext: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
+        bvid, nxt.cid, storyQn, needNextMeta, true, 'media',
+        (): boolean => this.canPrepareStoryMedia() && this.items[this.currentIndex + 1]?.id === nxt.id
+      );
       if (needNextMeta) {
         this.ensureSlideMeta(nxt, warmNext !== null ? warmNext.detailTask : null);
       }
@@ -2194,18 +2223,27 @@ export struct StoryPage {
     }
   }
 
+  private canPrepareStoryMedia(): boolean {
+    return this.pageActive && !this.appBackgrounded && !AvPlayerController.isAppInBackground() &&
+      storyNextPreloadPolicy() === 'prepare';
+  }
+
   /** 二级前瞻预热（仅 Wi-Fi，待 idx+1 进入 prepared 后触发）：提前拉取 idx+2 的 playurl 与非固定首段 RAM */
   private prefetchLookaheadItem(lookaheadIdx: number): void {
-    if (!this.pageActive || NetUtil.isCellular()) {
+    if (!this.canPrepareStoryMedia() || lookaheadIdx !== this.currentIndex + 2) {
       return;
     }
     if (lookaheadIdx < 0 || lookaheadIdx >= this.items.length) {
       return;
     }
     const it: VideoCardItem = this.items[lookaheadIdx];
+    if (it.isLive) {
+      return;
+    }
     const bvid: string = this.resolveItemBvid(it);
     if (bvid !== '') {
-      PlayPreloadCache.warmVideo(bvid, it.cid, this.resolveStoryQuality(), false, false);
+      PlayPreloadCache.warmVideo(bvid, it.cid, this.resolveStoryQuality(), false, false, 'media',
+        (): boolean => this.canPrepareStoryMedia() && this.items[this.currentIndex + 2]?.id === it.id);
     }
   }
 
@@ -3329,6 +3367,7 @@ export struct StoryPage {
     }
     if (on) {
       this.closeStoryCommentSheet();
+      this.coinSheetOpen = false;
       this.favSheetOpen = false;
       this.flushStoryFavSelectionOnDismiss();
       this.dmComposeOpen = false;
@@ -3401,6 +3440,7 @@ export struct StoryPage {
       ultraShortViewport: this.isUltraShortStoryViewport(),
       compactViewport: this.isCompactStoryViewport(),
       stageW: this.stageW,
+      railAreaHeight: this.storyViewportHeight() - this.topInset - 56 - this.storyRailBottomPadding(),
       controlScalePct: resolveEffectiveControlScalePct(layout, true),
       controlChromeStyle: layout.controlChromeStyle
     });
@@ -3517,7 +3557,8 @@ export struct StoryPage {
       this.isUltraShortStoryViewport(),
       m.orbSize,
       m.orbLabelFont,
-      m.railItemSpace
+      m.railItemSpace,
+      m.showRailLabels
     );
   }
 
@@ -3623,10 +3664,14 @@ export struct StoryPage {
    *   才在有限范围（≤44vp）内微幅上移以避开「一半视频一半黑边」割裂；
    * - 4:3 / 1:1 / 3:4 / 16:9 等非满屏画面严禁跟随视频底边大幅上移至屏幕中上部，避免按钮漂移错位与遮挡字幕。
    */
-  private storyRailBaseBottom(): number {
+  private storyRailBottomPadding(): number {
     const padBottom: number = this.isCompactStoryViewport() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 8);
     const colSpace: number = this.isUltraShortStoryViewport() ? 4 : 6;
-    return padBottom + this.storyCtrlMetrics().botRowHeight + colSpace;
+    return padBottom + colSpace;
+  }
+
+  private storyRailBaseBottom(): number {
+    return this.storyRailBottomPadding() + this.storyCtrlMetrics().botRowHeight;
   }
 
   private storyRailScale(): number {
@@ -3918,7 +3963,7 @@ export struct StoryPage {
     const isActiveNow: boolean = this.activeSlotId === slot.itemId;
     const isNextNow: boolean = slot.idx === this.currentIndex + 1;
     // 若加载期间用户已快速滑走，既不是当前条也不是下一条，则直接中止免浪费解码资源
-    if (!isActiveNow && !isNextNow) {
+    if (!isActiveNow && (!isNextNow || !this.canPrepareStoryMedia())) {
       slot.wantPlay = false;
       slot.loadState = 'idle';
       return;
@@ -4188,6 +4233,7 @@ export struct StoryPage {
       return;
     }
     if (idx !== this.currentIndex) {
+      this.coinSheetOpen = false;
       this.reportActiveStoryHeartbeat(false);
     }
     const targetItem: VideoCardItem = this.items[idx];
@@ -6225,6 +6271,7 @@ export struct StoryPage {
   }
 
   aboutToDisappear(): void {
+    this.coinSheetOpen = false;
     this.flushStoryFavSelectionOnDismiss();
     this.shareSheetOpen = false;
     this.shareTarget = EMPTY_VIDEO_SHARE_TARGET;
@@ -6525,6 +6572,116 @@ export struct StoryPage {
 
   private resolveCurrentUserMid(): number { return storyResolveCurrentUserMid(); }
 
+  private storyCoinSheetOpts(): SheetOptions {
+    if (!this.coinSheetOpen && this.coinSheetOptsCache !== null) {
+      return this.coinSheetOptsCache;
+    }
+    const target = this.coinTarget;
+    this.coinSheetOptsCache = this.storyToolSheetOpts(() => {
+      if (this.coinTarget === target) {
+        this.coinSheetOpen = false;
+        this.coinTarget = null;
+      }
+    }, false, '给 UP 主投币');
+    return this.coinSheetOptsCache;
+  }
+
+  private async openStoryCoinSheet(item: VideoCardItem): Promise<void> {
+    const bvid: string = this.resolveItemBvid(item);
+    if (item.isLive || bvid === '' || this.currentItem()?.id !== item.id) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可投币');
+      return;
+    }
+    const coins: StoryCoinState = this.actionCounts.coinsFor(bvid);
+    if (coins.isPending() || this.likePendingKeys.has(item.bvid !== '' ? item.bvid : String(item.aid))) {
+      Toast.info('操作处理中，请稍后再试');
+      return;
+    }
+    // 完整的推荐卡可能未请求详情，仅在点开时按需补齐版权上限。
+    if (coins.limit === 0) {
+      const seq: number = this.sessionSeq;
+      await this.fetchSlideDetailOnce(item, bvid);
+      if (this.pageDisposed || seq !== this.sessionSeq || coins !== this.actionCounts.coinsFor(bvid)) {
+        return;
+      }
+      if (coins.limit === 0) {
+        Toast.err('暂时无法获取投币额度，请稍后重试');
+        return;
+      }
+    }
+    if (!this.pageActive || this.currentItem()?.id !== item.id || this.isAnyStorySheetOpen() ||
+      this.screenLocked || this.pureImmersiveMode) {
+      return;
+    }
+    Haptics.tap();
+    this.coinTarget = item;
+    this.coinSheetOpen = true;
+  }
+
+  private async confirmStoryCoin(requested: number, selectLike: boolean): Promise<void> {
+    const item: VideoCardItem | null = this.coinTarget;
+    if (!this.coinSheetOpen || !this.pageActive || item === null || this.currentItem()?.id !== item.id) {
+      return;
+    }
+    this.coinSheetOpen = false;
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可投币');
+      return;
+    }
+    if (this.coinAccount !== BiliHttp.authIdentityTag()) {
+      return;
+    }
+    const bvid: string = this.resolveItemBvid(item);
+    const coins: StoryCoinState = this.actionCounts.coinsFor(bvid);
+    if (this.likePendingKeys.has(item.bvid !== '' ? item.bvid : String(item.aid))) {
+      Toast.info('操作处理中，请稍后再试');
+      return;
+    }
+    const count: number = coins.begin(requested);
+    if (count === 0) {
+      return;
+    }
+    Haptics.confirm();
+    const account: string = this.coinAccount;
+    const res: VideoActionResult = await BiliVideoApi.coinVideoDetailed(bvid, count, item.aid, selectLike)
+      .catch((): VideoActionResult => {
+        return { ok: false, code: -1, message: '网络异常，请稍后重试' };
+      });
+    coins.finish(res.ok, res.code);
+    if (account !== BiliHttp.authIdentityTag() || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    if (res.ok) {
+      const receipt: StoryCoinReceipt = {
+        bvid: bvid, authTick: AppStorage.get<number>('authRefreshTick') ?? 0, mine: coins.mine, added: count, liked: selectLike
+      };
+      AppStorage.setOrCreate<StoryCoinReceipt>('storyCoinReceipt', receipt);
+    }
+    if (this.pageDisposed || coins !== this.actionCounts.coinsFor(bvid)) {
+      return;
+    }
+    if (res.ok && selectLike) {
+      if (!this.isLiked(item)) {
+        this.likedIds = this.likedIds.concat([item.bvid !== '' ? item.bvid : String(item.aid)]);
+        this.applyLocalLikeDelta(item, 1);
+      }
+      DynamicStatStore.syncVideoLikeState(bvid, item.aid, true, undefined, true);
+    }
+    this.bumpItemMetaRev();
+    if (!this.pageActive || this.currentItem()?.id !== item.id) {
+      return;
+    }
+    if (res.ok) {
+      Haptics.success();
+      Toast.ok('投币 +' + String(count) + ' 成功');
+    } else {
+      Toast.err(res.message !== '' ? res.message : '投币失败，请稍后重试');
+    }
+  }
+
   private storyFavSheetOpts(): SheetOptions {
     const _dark: boolean = this.themeDark;
     const _qual: string = this.materialQuality;
@@ -6784,7 +6941,16 @@ export struct StoryPage {
   }
 
   private onAuthRefresh(): void {
-    this.likePendingKeys.clear();
+    const account: string = BiliHttp.authIdentityTag();
+    if (account !== this.coinAccount) {
+      this.coinAccount = account;
+      this.coinSheetOpen = false;
+      this.actionCounts.resetCoins();
+      this.bumpItemMetaRev();
+      this.likePendingKeys.clear();
+      this.likedIds = [];
+      this.favedIds = [];
+    }
     this.relationFetchedKeys.clear();
     this.ownerFollowSyncedMids.clear();
     this.ownerFollowFetchingMids.clear();
@@ -6857,9 +7023,14 @@ export struct StoryPage {
       return;
     }
     this.relationFetchedKeys.add(key);
+    const authTick: number = this.authRefreshTick;
+    const coins: StoryCoinState = this.actionCounts.coinsFor(bvid);
     const reqMidBefore: number = item.ownerMid;
     const reqRev: number = reqMidBefore > 0 ? (this.ownerFollowRev.get(reqMidBefore) ?? 0) : 0;
     void BiliVideoApi.fetchVideoRelation(bvid, item.aid).then((rel: VideoRelationState | null) => {
+      if (this.pageDisposed || authTick !== this.authRefreshTick) {
+        return;
+      }
       if (rel === null) {
         this.relationFetchedKeys.delete(key);
         if (item.ownerMid > 0) {
@@ -6867,10 +7038,13 @@ export struct StoryPage {
         }
         return;
       }
-      if (this.pageDisposed || !BiliHttp.hasLoginCookie()) {
+      if (!BiliHttp.hasLoginCookie()) {
         return;
       }
-      if (!this.likePendingKeys.has(key)) {
+      if (coins.syncMine(rel.coin)) {
+        this.bumpItemMetaRev();
+      }
+      if (!this.likePendingKeys.has(key) && !coins.isPending() && rel.coin >= coins.mine) {
         if (rel.like && this.likedIds.indexOf(key) < 0) {
           this.likedIds = this.likedIds.concat([key]);
         } else if (!rel.like && this.likedIds.indexOf(key) >= 0) {
@@ -6957,15 +7131,16 @@ export struct StoryPage {
       return;
     }
     const key: string = it.bvid !== '' ? it.bvid : String(it.aid);
-    if (this.likePendingKeys.has(key)) {
+    if (this.likePendingKeys.has(key) || this.actionCounts.coinsFor(bvid).isPending()) {
       return;
     }
+    const account: string = this.coinAccount;
     this.likePendingKeys.add(key);
     if (next && PrefsStore.settings().likeHaptics) {
       Haptics.confirm();
     }
     void BiliVideoApi.likeVideoDetailed(bvid, next, it.aid).then((res: VideoActionResult) => {
-      if (!this.pageActive) {
+      if (!this.pageActive || account !== this.coinAccount) {
         return;
       }
       if (res.ok) {
@@ -6987,7 +7162,9 @@ export struct StoryPage {
         Toast.err(res.message !== '' ? res.message : '点赞失败，请稍后重试');
       }
     }).finally(() => {
-      this.likePendingKeys.delete(key);
+      if (account === this.coinAccount) {
+        this.likePendingKeys.delete(key);
+      }
     });
   }
 
@@ -7320,6 +7497,7 @@ export struct StoryPage {
     this.subtitleSheetOpen = false;
     this.sponsorSheetOpen = false;
     this.commentSheetOpen = false;
+    this.coinSheetOpen = false;
     this.favSheetOpen = false;
     this.dmComposeOpen = false;
     this.dmSettingsSheetOpen = false;
@@ -7616,6 +7794,22 @@ export struct StoryPage {
   }
 
   @Builder
+  storyCoinSheet() {
+    if (this.coinTarget !== null) {
+      PlayerCoinSheetView({
+        coinedCount: this.slideCoins(this.coinTarget, this.itemMetaRev).mine,
+        maxCoinAllowed: this.slideCoins(this.coinTarget, this.itemMetaRev).limit,
+        alreadyLiked: this.isLiked(this.coinTarget),
+        confirmButtonId: 'story_coin_confirm_btn',
+        showQuickCoinHint: false,
+        onConfirmCoin: (count: number, selectLike: boolean) => {
+          void this.confirmStoryCoin(count, selectLike);
+        }
+      })
+    }
+  }
+
+  @Builder
   storyFavSheet() {
     PlayerFavPickSheetView({
       favFolders: this.favFolders,
@@ -7660,7 +7854,8 @@ export struct StoryPage {
         .shadow(this.sRailShadow(inMaterialScope))
         .systemMaterial(this.sRailMaterial(inMaterialScope))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideLikeCount(item, this.itemMetaRev))) {
+        if (this.storyCtrlMetrics().showRailLabels &&
+          storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideLikeCount(item, this.itemMetaRev))) {
           Text(storyFormatActionLabel(this.slideLikeCount(item, this.itemMetaRev), '点赞'))
             .fontSize(this.storyCtrlMetrics().orbLabelFont)
             .minFontSize(8)
@@ -7693,7 +7888,8 @@ export struct StoryPage {
         .shadow(this.sRailShadow(inMaterialScope))
         .systemMaterial(this.sRailMaterial(inMaterialScope))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideReplyCount(item, this.itemMetaRev))) {
+        if (this.storyCtrlMetrics().showRailLabels &&
+          storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideReplyCount(item, this.itemMetaRev))) {
           Text(storyFormatActionLabel(this.slideReplyCount(item, this.itemMetaRev), '评论'))
             .fontSize(this.storyCtrlMetrics().orbLabelFont)
             .minFontSize(8)
@@ -7709,6 +7905,43 @@ export struct StoryPage {
       .id('story_comment_btn')
       .accessibilityText(storyBuildActionAccessibility('评论', this.slideReplyCount(item, this.itemMetaRev)))
       .onClick(() => { this.openCommentsCurrent(); })
+
+      if (!item.isLive && this.resolveItemBvid(item) !== '') {
+        Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            BiliCoinIcon({
+              filled: this.slideCoins(item, this.itemMetaRev).mine > 0,
+              iconSize: this.storyCtrlMetrics().orbLikeIcon,
+              tintColor: this.slideCoins(item, this.itemMetaRev).mine > 0 ? Tokens.accent : this.sRailIcon(inMaterialScope)
+            })
+          }
+          .width(this.storyOrbSize())
+          .height(this.storyOrbSize())
+          .borderRadius(this.storyOrbSize() / 2)
+          .backgroundColor(this.sRailBg(inMaterialScope))
+          .backgroundEffect(this.sRailEffect(inMaterialScope))
+          .border(this.sRailBorder(inMaterialScope))
+          .shadow(this.sRailShadow(inMaterialScope))
+          .systemMaterial(this.sRailMaterial(inMaterialScope))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          if (this.storyCtrlMetrics().showRailLabels &&
+            storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideCoins(item, this.itemMetaRev).total)) {
+            Text(storyFormatActionLabel(this.slideCoins(item, this.itemMetaRev).total, '投币'))
+              .fontSize(this.storyCtrlMetrics().orbLabelFont)
+              .minFontSize(8)
+              .maxFontSize(this.storyCtrlMetrics().orbLabelFont)
+              .maxFontScale(1.15)
+              .maxLines(1)
+              .textAlign(TextAlign.Center)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
+          }
+        }
+        .id('story_coin_btn')
+        .accessibilityText(storyBuildActionAccessibility('投币', this.slideCoins(item, this.itemMetaRev).total))
+        .onClick(() => { void this.openStoryCoinSheet(item); })
+      }
 
       Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
@@ -7726,7 +7959,8 @@ export struct StoryPage {
         .shadow(this.sRailShadow(inMaterialScope))
         .systemMaterial(this.sRailMaterial(inMaterialScope))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideFavoriteCount(item, this.itemMetaRev))) {
+        if (this.storyCtrlMetrics().showRailLabels &&
+          storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideFavoriteCount(item, this.itemMetaRev))) {
           Text(storyFormatActionLabel(this.slideFavoriteCount(item, this.itemMetaRev), '收藏'))
             .fontSize(this.storyCtrlMetrics().orbLabelFont)
             .minFontSize(8)
@@ -7789,7 +8023,7 @@ export struct StoryPage {
         .shadow(this.sRailShadow(inMaterialScope))
         .systemMaterial(this.sRailMaterial(inMaterialScope))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (!this.isUltraShortStoryViewport()) {
+        if (this.storyCtrlMetrics().showRailLabels && !this.isUltraShortStoryViewport()) {
           Text('分享')
             .fontSize(this.storyCtrlMetrics().orbLabelFont)
             .maxFontScale(1.15)
@@ -7820,7 +8054,7 @@ export struct StoryPage {
         .shadow(this.sRailShadow(inMaterialScope))
         .systemMaterial(this.sRailMaterial(inMaterialScope))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (!this.isUltraShortStoryViewport()) {
+        if (this.storyCtrlMetrics().showRailLabels && !this.isUltraShortStoryViewport()) {
           Text('详情')
             .fontSize(this.storyCtrlMetrics().orbLabelFont)
             .maxFontScale(1.15)
@@ -8465,14 +8699,16 @@ export struct StoryPage {
         .backgroundColor(Color.Transparent)
       }
     } else {
-      Stack({ alignContent: Alignment.Center }) {
-        this.storyActionRail(item, false)
+      WithTheme({ colorMode: ThemeColorMode.DARK }) {
+        Stack({ alignContent: Alignment.Center }) {
+          this.storyActionRail(item, false)
+        }
+        .width(this.storyRailHostWidth())
+        .height(this.storyRailHostHeight())
+        .padding({ left: 6, right: 6, top: this.storyRailHostPadV(), bottom: this.storyRailHostPadV() })
+        .clip(false)
+        .backgroundColor(Color.Transparent)
       }
-      .width(this.storyRailHostWidth())
-      .height(this.storyRailHostHeight())
-      .padding({ left: 6, right: 6, top: this.storyRailHostPadV(), bottom: this.storyRailHostPadV() })
-      .clip(false)
-      .backgroundColor(Color.Transparent)
     }
   }
 
@@ -9086,7 +9322,7 @@ export struct StoryPage {
                                 ctrl.setSpeed(outcome.nextSpeed);
                                 ctrl.setLongPressBoostActive(false);
                               }
-                              if (outcome.action === 'unlock') {
+                              if (outcome.shouldSoftHaptic) {
                                 Haptics.soft();
                               }
                             }
@@ -9813,7 +10049,7 @@ export struct StoryPage {
                   })
                 }
 
-                // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 收藏 / 分享 / 详情）：
+                // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 投币 / 收藏 / 分享 / 详情）：
                 // 直接以真实尺寸通过 Edges 紧贴右侧（或智感握姿左侧）锚定并保持默认 HitTestMode，避免外层全宽 Transparent 容器把长按收藏事件穿透到下层倍速热区
                 Stack({ alignContent: Alignment.Center }) {
                   this.storyActionRailHost(item)
@@ -10060,7 +10296,7 @@ export struct StoryPage {
           }
         })
 
-        // 独立 0x0 锚点挂载 Story 评论、收藏、清晰度、发弹幕与弹幕样式抽屉
+        // 独立 0x0 锚点挂载 Story 评论、投币、收藏、清晰度、发弹幕与弹幕样式抽屉
         if (this.commentSheetOpen || this.commentSheetMounted) {
           Row().width(0).height(0)
             .bindSheet($$this.commentSheetOpen, this.storyCommentSheet(), this.cachedStoryCommentSheetOpts())
@@ -10068,6 +10304,8 @@ export struct StoryPage {
               this.commentSheetMounted = true;
             })
         }
+        Row().width(0).height(0)
+          .bindSheet($$this.coinSheetOpen, this.storyCoinSheet(), this.storyCoinSheetOpts())
         Row().width(0).height(0)
           .bindSheet($$this.favSheetOpen, this.storyFavSheet(), this.storyFavSheetOpts())
         Row().width(0).height(0)
@@ -10531,6 +10769,10 @@ export struct StoryPage {
           this.sleepTimerSheetOpen = false;
           return true;
         }
+        if (this.coinSheetOpen) {
+          this.coinSheetOpen = false;
+          return true;
+        }
         if (this.screenLocked) {
           this.lockHintVisible = true;
           this.scheduleHideLockHint();
@@ -10653,6 +10895,7 @@ export struct StoryPage {
       }
       AppStorage.setOrCreate('activeContinuePlay', undefined);
       this.needsRelationResyncOnShow = true;
+      this.coinSheetOpen = false;
       this.pageActive = false;
       this.sponsorFadeHost.cancel(false);
       this.setStoryScreenLocked(false, false);
@@ -10768,6 +11011,10 @@ export struct StoryPage {
       }
       if (this.sleepTimerSheetOpen) {
         this.sleepTimerSheetOpen = false;
+        return true;
+      }
+      if (this.coinSheetOpen) {
+        this.coinSheetOpen = false;
         return true;
       }
       if (this.screenLocked) {

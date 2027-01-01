@@ -767,8 +767,11 @@ export class PlayPreloadCache {
     cid: number,
     qualityOverride?: number,
     includeDetail: boolean = true,
-    pinned: boolean = true
+    pinned: boolean = true,
+    scope: 'media' | 'address' = 'media',
+    canPrewarmMedia?: () => boolean
   ): WarmVideoEntry | null {
+    const addressOnly: boolean = scope === 'address';
     const cleanBv: string = bvid.trim();
     if (cleanBv === '') {
       return null;
@@ -782,8 +785,10 @@ export class PlayPreloadCache {
     const existing: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??
       (effectiveCid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
 
-    void LocalMpdServer.shared().warmUp();
-    AvPlayerController.warmPool();
+    if (!addressOnly) {
+      void LocalMpdServer.shared().warmUp();
+      AvPlayerController.warmPool();
+    }
 
     if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS && existing.streamFailed !== true) {
       existing.touchCancelled = false;
@@ -794,9 +799,10 @@ export class PlayPreloadCache {
       if (includeDetail && existing.detailTask === null) {
         existing.detailTask = BiliVideoApi.fetchDetail(cleanBv);
       }
-      if (existing.prewarmUrls.length === 0) {
+      if (!addressOnly && existing.prewarmUrls.length === 0) {
         void existing.streamTask.then((bundle: PlayStreamBundle | null) => {
-          if (bundle !== null && !existing.touchCancelled && existing.prewarmUrls.length === 0) {
+          if (bundle !== null && !existing.touchCancelled && existing.prewarmUrls.length === 0 &&
+            (canPrewarmMedia === undefined || canPrewarmMedia())) {
             existing.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, existing.qn, allowFast, existing.confirmed);
           }
         });
@@ -820,7 +826,8 @@ export class PlayPreloadCache {
 
     if (effectiveCid > 0) {
       entry.streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, effectiveCid, qn).then((bundle: PlayStreamBundle | null) => {
-        if (bundle !== null && !entry.touchCancelled) {
+        if (!addressOnly && bundle !== null && !entry.touchCancelled &&
+          (canPrewarmMedia === undefined || canPrewarmMedia())) {
           entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
         } else if (bundle === null) {
           entry.streamFailed = true;
@@ -843,7 +850,8 @@ export class PlayPreloadCache {
         if (d !== null && d.cid > 0) {
           entry.cid = d.cid;
           return BiliVideoApi.fetchPlayUrl(cleanBv, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
-            if (bundle !== null && !entry.touchCancelled) {
+            if (!addressOnly && bundle !== null && !entry.touchCancelled &&
+              (canPrewarmMedia === undefined || canPrewarmMedia())) {
               entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
             } else if (bundle === null) {
               entry.streamFailed = true;

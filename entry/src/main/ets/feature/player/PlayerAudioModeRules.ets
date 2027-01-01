@@ -564,8 +564,7 @@ export interface AutoBgListenSystemBgInput {
  *   返回 `'none'` 避免误接管系统后台待命态与释放当前听音频后台任务；
  * - 与离页返回应用内（playerResolveAutoBgListenOnLeave）保持完全一致的播放逻辑：
  *   1) 已开启「后台播放」（bgPlayEnabled=true）且退后台前正在播放：
- *      具备独立 DASH 音轨或本地离线文件 -> 切至纯音频流低功耗后台续听（switch_audio_playing）；
- *      仅单流 durl 无独立音轨 -> 切入听视频态并保持后台音频续播免无谓重载（keep_audio_playing）；
+ *      仅蜂窝网络且有独立在线音轨时切纯音频省流，其余场景复用原流，避免前后台双向重载；
  *   2) 未开启「后台播放」（bgPlayEnabled=false）或退后台前已暂停（wasPlaying=false）：
  *      切入听视频暂停待命态（suspend_audio_paused），绝不自动后台播放，由用户在系统播控中心/锁屏/耳机手动控制播放。
  */
@@ -590,7 +589,7 @@ export function playerResolveAutoBgListenOnSystemBg(input: AutoBgListenSystemBgI
     return 'none';
   }
   if (input.bgPlayEnabled && input.wasPlaying) {
-    if (input.hasSeparateAudioStream) {
+    if (cellularTrafficGuard && input.hasSeparateAudioStream) {
       return 'switch_audio_playing';
     }
     // 蜂窝流量保护未开启独立听视频模式时，无独立音轨也不强行进入听视频态，保持旧行为

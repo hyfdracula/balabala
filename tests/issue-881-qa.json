@@ -1,0 +1,9 @@
+{
+  "case": "story_coin_sheet",
+  "rail": ["story_like_btn", "story_comment_btn", "story_coin_btn", "story_fav_btn", "story_share_btn", "story_detail_btn"],
+  "open": "story_coin_btn",
+  "guestMessage": "登录后即可投币",
+  "observeOnly": ["story_coin_confirm_btn", "player_coin_confirm_btn"],
+  "dismiss": "back",
+  "variants": ["guest", "signed_in_with_quota", "quota_exhausted", "live_excluded"]
+}

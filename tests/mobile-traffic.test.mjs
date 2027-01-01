@@ -13,7 +13,7 @@ const { NetUtil } = await load('core/net/NetUtil')
 const { AvPlayerController: Controller } = await load('core/player/AvPlayerController')
 const { LocalMpdServer } = await load('core/player/DashMpdBuilder')
 const { PlayPreloadCache: warm } = await load('core/player/PlayPreloadCache')
-const { storyShouldSkipNextPreload } = await load('feature/story/StorySlideAndHelpers')
+const { storyNextPreloadPolicy } = await load('feature/story/StorySlideAndHelpers')
 const { DiagLog } = await load('common/DiagLog')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const mpd = LocalMpdServer.shared()
@@ -136,12 +136,29 @@ function reset() {
 
 test('蜂窝下只预取播放信息，确认、阅读和仅 Wi-Fi 自动播放均不预取音视频', async () => {
   NetUtil.isCellular = () => true
-  assert.equal(storyShouldSkipNextPreload(), true)
+  cfg = defaultAppSettings()
+  assert.equal(storyNextPreloadPolicy(), 'address')
+  for (const knownCid of [true, false]) {
+    const bv = reset()
+    const cid = knownCid ? seq : 0
+    const entry = warm.warmVideo(bv, cid, 80, false, false, 'address')
+    assert.equal(warm.warmVideo(bv, cid, 80, false, false, 'address'), entry)
+    // 地址在网络切回 Wi-Fi 后才返回，也不能隐式升级到媒体预热。
+    NetUtil.isCellular = () => false
+    await entry.streamTask
+    await tick()
+    assert.equal(api, 1)
+    assert.deepEqual(ranges, [])
+    assert.deepEqual(entry.prewarmUrls, [])
+    assert.equal(warm.take(bv, seq), entry)
+    NetUtil.isCellular = () => true
+  }
   warm.warmOnTouch(reset(), seq)
   await tick()
   assert.equal(api, 0)
   for (const opt of [{cellularWarn: true}, {dataSaverReadMode: true}, {autoPlayWifiOnly: true}, {}]) {
     cfg = {...defaultAppSettings(), ...opt}
+    assert.equal(storyNextPreloadPolicy(), opt.cellularWarn || opt.dataSaverReadMode ? 'skip' : 'address')
     const bv = reset()
     warm.warmVideo(bv, seq)
     await warm.take(bv, seq)?.streamTask
@@ -153,6 +170,24 @@ test('蜂窝下只预取播放信息，确认、阅读和仅 Wi-Fi 自动播放�
   await tick()
   assert.equal(ranges.length, 2)
   mpd.cancelOrphanPrewarmSlots()
+})
+
+test('Story 地址返回前退后台或切走时，已知和待解析 CID 及重复命中均不启动媒体预热', async () => {
+  NetUtil.isCellular = () => false
+  cfg = defaultAppSettings()
+  for (const known of [true, false]) {
+    const bv = reset()
+    let canPrepare = true
+    const start = () => warm.warmVideo(bv, known ? seq : 0, 80, false, true, 'media', () => canPrepare)
+    const entry = start()
+    assert.equal(start(), entry)
+    canPrepare = false
+    await entry.streamTask
+    await tick()
+    assert.equal(api, 1)
+    assert.deepEqual(ranges, [])
+    assert.equal(warm.take(bv, seq), entry)
+  }
 })
 
 test('蜂窝普通播放保留原首段，续播仅取索引，Wi-Fi 竖屏仍可立即预读', async () => {

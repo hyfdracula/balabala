@@ -74,6 +74,7 @@ export interface LongPressEndInput {
 }
 
 export interface LongPressEndOutcome {
+  shouldSoftHaptic: boolean;
   action: 'unlock' | 'keep_locked' | 'lock' | 'restore';
   nextSpeed: number;
   keepSpeedLocked: boolean;
@@ -762,6 +763,7 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
     if (input.unlockArmed) {
       return {
         action: 'unlock',
+        shouldSoftHaptic: true,
         nextSpeed: input.speedBeforeBoost,
         keepSpeedLocked: false,
         showSpeedLockPill: false,
@@ -771,6 +773,7 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
     }
     return {
       action: 'keep_locked',
+      shouldSoftHaptic: false,
       nextSpeed: input.playbackSpeed,
       keepSpeedLocked: true,
       showSpeedLockPill: pillEnabled,
@@ -783,6 +786,7 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
   if (input.lockArmed && input.slideUpLockEnabled) {
     return {
       action: 'lock',
+      shouldSoftHaptic: false,
       nextSpeed: input.playbackSpeed,
       keepSpeedLocked: true,
       showSpeedLockPill: pillEnabled,
@@ -792,6 +796,7 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
   }
   return {
     action: 'restore',
+    shouldSoftHaptic: input.playbackSpeed !== input.speedBeforeBoost,
     nextSpeed: input.speedBeforeBoost,
     keepSpeedLocked: false,
     showSpeedLockPill: false,

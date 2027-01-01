@@ -1,3 +1,4 @@
+import { StoryCoinReceipt, storyCoinReceiptDelta, videoCoinAmount, videoCoinLimit } from './VideoCoinRules';
 import { CommonModifier, curves, LengthMetrics, UIContext } from '@kit.ArkUI';
 import uiMaterial from '@ohos.arkui.uiMaterial';
 import { audio } from '@kit.AudioKit';
@@ -1565,10 +1566,14 @@ export struct PlayerPage {
   @State private coined: boolean = false;
   @State private coinedCount: number = 0;
   @State private coinCountDelta: number = 0;
+  @StorageProp('storyCoinReceipt') @Watch('onStoryCoinReceipt') storyCoinReceipt: StoryCoinReceipt = {
+    bvid: '', authTick: -1, mine: 0, added: 0, liked: false
+  };
   @State private faved: boolean = false;
   @State private watchLater: boolean = false;
   private likePending: boolean = false;
   private likeReqSeq: number = 0;
+  private coinAccount: string = BiliHttp.authIdentityTag();
   private coinPending: boolean = false;
   private coinReqSeq: number = 0;
   private triplePending: boolean = false;
@@ -6271,8 +6276,23 @@ export struct PlayerPage {
     this.sessionScope.cancelSession('session.tripleHold');
   }
 
+  private onStoryCoinReceipt(): void {
+    const receipt: StoryCoinReceipt = this.storyCoinReceipt;
+    const delta: number = storyCoinReceiptDelta(receipt, this.currentBvid, this.authRefreshTick, this.coinedCount);
+    if (this.pageDisposed || delta <= 0) {
+      return;
+    }
+    this.coinedCount = receipt.mine;
+    this.coined = true;
+    this.coinCountDelta += delta;
+    if (receipt.liked && !this.liked) {
+      this.liked = true;
+      this.likeCount += 1;
+    }
+  }
+
   private maxCoinAllowedForCurrentVideo(): number {
-    return (this.detail !== null && this.detail.copyright === 2) ? 1 : 2;
+    return videoCoinLimit(this.detail?.copyright);
   }
 
   private openCoinSheet(): void {
@@ -11039,7 +11059,7 @@ export struct PlayerPage {
       pipActiveOrArmed: pipNow, remoteCastActive: this.castState.protocol !== 'none',
       pageDisposedOrPopped: this.pageDisposed || this.popCommitted || this.openingInAppPip,
       holdOrError: this.dataSaverHold || this.cellularConfirmHold || this.playError !== '',
-      hasMediaSource: hasMedia, hasSeparateAudioStream: hasDashAudio || hasLocal, wasPlaying: wasPlaying,
+      hasMediaSource: hasMedia, hasSeparateAudioStream: hasDashAudio && !hasLocal, wasPlaying: wasPlaying,
       cellularBackgroundAudioSwitch: NetUtil.isCellular(),
       awaitingManualStart: this.awaitingManualStart,
       externalAudioPlaying: AudioPlayerManager.shared().isActivelyPlaying()
@@ -11087,8 +11107,6 @@ export struct PlayerPage {
           ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bgBvid, bgCid, 64)
           : undefined;
         void this.avCtrl.playBundle(this.streamBundle, safeQn, this.streamBundle.durlFallbackUrl, pos, true, true, false, false, bgMp4Resolver, true);
-      } else if (hasLocal) {
-        void this.avCtrl.loadDirectUrl(this.activeLocalFilePath, pos, true, true, true);
       }
       return true;
     }
@@ -15118,16 +15136,23 @@ export struct PlayerPage {
     if (this.pageDisposed || this.param.isLive === true) {
       return;
     }
-    this.likePending = false;
-    this.coinPending = false;
-    this.triplePending = false;
-    this.watchLaterPending = false;
-    this.shareSheetOpen = false;
-    if (!BiliHttp.hasLoginCookie()) {
-      this.liked = false;
+    const account: string = BiliHttp.authIdentityTag();
+    if (account !== this.coinAccount) {
+      this.coinAccount = account;
+      this.likePending = false;
+      this.coinPending = false;
+      this.triplePending = false;
+      this.coinSheetOpen = false;
+      this.stopCoinCharge();
       this.coined = false;
       this.coinedCount = 0;
       this.coinCountDelta = 0;
+    }
+    this.watchLaterPending = false;
+    this.shareSheetOpen = false;
+    this.relationSyncSeq++;
+    if (!BiliHttp.hasLoginCookie()) {
+      this.liked = false;
       this.faved = false;
       this.watchLater = false;
       sharedWatchLaterStore.syncAccountTag('');
@@ -15227,11 +15252,12 @@ export struct PlayerPage {
       if (cleanBv !== '' && cleanBv !== this.currentBvid) {
         return;
       }
-      if (!this.likePending && !this.triplePending) {
+      const currentCoins: boolean = !this.coinPending && !this.triplePending && rel.coin >= this.coinedCount;
+      if (!this.likePending && currentCoins) {
         this.liked = rel.like;
         DynamicStatStore.syncVideoLikeState(cleanBv, cleanAid, rel.like, undefined, false);
       }
-      if (!this.coinPending && !this.triplePending) {
+      if (currentCoins) {
         this.coinedCount = Math.max(0, rel.coin);
         this.coined = rel.coin > 0;
       }
@@ -22337,7 +22363,7 @@ export struct PlayerPage {
       Toast.info('登录后即可点赞互动');
       return;
     }
-    if (this.likePending || this.triplePending) {
+    if (this.likePending || this.triplePending || this.coinPending) {
       return;
     }
     const targetBvid: string = this.currentBvid;
@@ -22346,6 +22372,7 @@ export struct PlayerPage {
       Toast.err('未能解析视频 ID，暂无法点赞');
       return;
     }
+    const account: string = this.coinAccount;
     const sessionSeq: number = this.videoSessionSeq;
     const next: boolean = !this.liked;
     this.likePending = true;
@@ -22354,7 +22381,7 @@ export struct PlayerPage {
       Haptics.confirm();
     }
     void BiliVideoApi.likeVideoDetailed(targetBvid, next, targetAid).then((res: VideoActionResult) => {
-      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
+      if (this.pageDisposed || account !== BiliHttp.authIdentityTag() || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
         return;
       }
       if (res.ok) {
@@ -22386,7 +22413,7 @@ export struct PlayerPage {
       Toast.info('登录后即可投币');
       return;
     }
-    if (this.coinPending || this.triplePending) {
+    if (this.coinPending || this.triplePending || this.likePending) {
       return;
     }
     const maxAllowed: number = this.maxCoinAllowedForCurrentVideo();
@@ -22395,15 +22422,16 @@ export struct PlayerPage {
       Toast.info('该视频已投满硬币啦');
       return;
     }
-    const finalCount: number = Math.min(remaining, multiply >= 2 ? 2 : 1);
+    const finalCount: number = videoCoinAmount(multiply >= 2 ? 2 : 1, maxAllowed, this.coinedCount);
     const targetBvid: string = this.currentBvid;
     const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
     const sessionSeq: number = this.videoSessionSeq;
     this.coinPending = true;
+    const account: string = this.coinAccount;
     const reqSeq: number = ++this.coinReqSeq;
     Haptics.confirm();
     void BiliVideoApi.coinVideoDetailed(targetBvid, finalCount, targetAid, selectLike).then((res: VideoActionResult) => {
-      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
+      if (this.pageDisposed || account !== BiliHttp.authIdentityTag() || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
         return;
       }
       if (res.ok) {
@@ -22438,17 +22466,18 @@ export struct PlayerPage {
       Toast.info('登录后即可一键三连');
       return;
     }
-    if (this.triplePending) {
+    if (this.triplePending || this.likePending || this.coinPending) {
       return;
     }
     const targetBvid: string = this.currentBvid;
     const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
+    const account: string = this.coinAccount;
     const sessionSeq: number = this.videoSessionSeq;
     this.triplePending = true;
     const reqSeq: number = ++this.tripleReqSeq;
     Haptics.confirm();
     void BiliVideoApi.tripleVideoDetailed(targetBvid, targetAid).then((res: VideoActionResult) => {
-      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
+      if (this.pageDisposed || account !== BiliHttp.authIdentityTag() || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
         return;
       }
       if (res.ok) {
@@ -28396,7 +28425,7 @@ export struct PlayerPage {
                             this.avCtrl.setSpeed(outcome.nextSpeed);
                             this.avCtrl.setLongPressBoostActive(false);
                           }
-                          if (outcome.action === 'unlock') {
+                          if (outcome.shouldSoftHaptic) {
                             Haptics.soft();
                           }
                         }
