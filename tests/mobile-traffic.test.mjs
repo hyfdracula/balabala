@@ -25,13 +25,17 @@ Controller.warmPool = () => {}
 DiagLog.record = () => {}
 
 // 模拟空推荐池、没有滚动或播放、条目无重复。只统计额外备货，不含当前屏幕。
-let pages = 0, images = 0
+let pages = 0, images = 0, faces = 0
 home.currentContextKey = () => 'fixture'
 home.collectActiveDedupKeys = () => new Set()
 home.isUserScrolling = home.isPlayerRouteActive = home.isAnimationPriorityBusy = () => false
 home.pruneOrphanCoverFilesAsync = home.persistIndexAsync = home.yieldIfAnimationBusy = async () => {}
 home.nextFreshIndex = () => ++pages
-home.downloadCoverToDisk = async () => { images++; return true }
+home.downloadCoverToDisk = async url => {
+  if (url.includes('/face')) faces++
+  images++
+  return true
+}
 BiliFeedApi.fetchRecommend = async (page, count) => ({
   items: Array.from({length: count}, (_, i) => ({
     bvid: 'BVTEST' + page + '_' + i, cid: page * 100 + i + 1, aid: page * 100 + i + 1,
@@ -40,13 +44,27 @@ BiliFeedApi.fetchRecommend = async (page, count) => ({
   }))
 })
 
-test('首页在蜂窝网络不补池，Wi-Fi 可继续补池，途中切网会停止下载', async () => {
-  cfg = {...defaultAppSettings(), homeLayout: 'large'}
+test('首页蜂窝补两组共 40 张封面，保留省流阅读和 Wi-Fi 策略', async () => {
+  for (const opt of [{}, {cellularWarn: true}, {homeLayout: 'large'}]) {
+    cfg = {...defaultAppSettings(), ...opt}
+    home.poolSets = []
+    home.refillPageSize = opt.homeLayout === 'large' ? 30 : 20
+    pages = images = faces = 0
+    await home.runRefillLoop()
+    assert.deepEqual(home.poolSets.map(set => set.items.length), [20, 20])
+    assert.deepEqual([pages, images, faces], [2, 40, 0])
+    await home.runRefillLoop()
+    assert.deepEqual([pages, images], [2, 40])
+  }
+  cfg = {...defaultAppSettings(), dataSaverReadMode: true}
+  home.poolSets = []
+  pages = images = faces = 0
   await home.runRefillLoop()
   assert.deepEqual([pages, images], [0, 0])
   NetUtil.isCellular = () => false
+  cfg = {...defaultAppSettings(), homeLayout: 'large'}
   await home.runRefillLoop()
-  assert.ok(pages > 0 && images > 0)
+  assert.deepEqual([pages, images, faces], [4, 240, 120])
   let mobile = false
   NetUtil.isCellular = () => mobile
   const before = images
