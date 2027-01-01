@@ -11103,6 +11103,26 @@ export struct PlayerPage {
     }
   }
 
+  private switchCellularAudioIfStillBackground(ctrl: AvPlayerController, seq: number): void {
+    if (!AvPlayerController.isAppInBackground() || !this.pageActive || this.pageDisposed || this.popCommitted) { return; }
+    if (this.videoSessionSeq !== seq || this.avCtrl !== ctrl || ctrl.isDisposed()) { return; }
+    if (!AvPlayerController.isActiveOrSessionOwner(ctrl) || ctrl.isUserPaused() || ctrl.getState() !== 'playing') { return; }
+    if (ctrl.isPipActive() || this.castState.protocol !== 'none' || this.openingInAppPip) { return; }
+    if (!PrefsStore.settings().bgPlay || !NetUtil.isCellular() || this.activeLocalFilePath !== '') { return; }
+    if (this.streamBundle === null || this.streamBundle.dashAudios.length === 0) { return; }
+    this.bgListenState.streamSwitched = true;
+    AvPlayerController.extendBackgroundSwitchGrace(8500);
+    const livePos: number = ctrl.getCurrentPosMs();
+    const pos: number = livePos > 0 ? livePos : this.currentMs;
+    const safeQn: number = (this.currentQuality > 0 && this.currentQuality < 30000) ? this.currentQuality : 80;
+    const bgBvid: string = this.currentBvid;
+    const bgCid: number = this.currentCid;
+    const bgMp4Resolver = (bgBvid !== '' && bgCid > 0)
+      ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bgBvid, bgCid, 64)
+      : undefined;
+    void ctrl.playBundle(this.streamBundle, safeQn, this.streamBundle.durlFallbackUrl, pos, true, true, false, false, bgMp4Resolver, true);
+  }
+
   private enterAutoBgListenOnSystemBg(ignoreArmedPip: boolean = false): boolean {
     this.bgListenState.restoringVideo = false;
     if (this.avCtrl === null) { return false; }
@@ -11154,21 +11174,14 @@ export struct PlayerPage {
     SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     this.syncAvCtrlBgPlayPolicy();
-    if (action === 'switch_audio_playing') {
-      this.bgListenState.streamSwitched = true;
-      AvPlayerController.extendBackgroundSwitchGrace(8500);
-      this.avCtrl.prepareForBackgroundPlay();
-      const livePos: number = this.avCtrl.getCurrentPosMs();
-      const pos: number = livePos > 0 ? livePos : this.currentMs;
-      if (this.streamBundle !== null && hasDashAudio) {
-        const safeQn: number = (this.currentQuality > 0 && this.currentQuality < 30000) ? this.currentQuality : 80;
-        const bgBvid: string = this.currentBvid;
-        const bgCid: number = this.currentCid;
-        const bgMp4Resolver = (bgBvid !== '' && bgCid > 0)
-          ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bgBvid, bgCid, 64)
-          : undefined;
-        void this.avCtrl.playBundle(this.streamBundle, safeQn, this.streamBundle.durlFallbackUrl, pos, true, true, false, false, bgMp4Resolver, true);
-      }
+    if (action === 'switch_audio_playing' && this.streamBundle !== null) {
+      const ctrl: AvPlayerController = this.avCtrl;
+      const seq: number = this.videoSessionSeq;
+      ctrl.setAudioOnlyActive(true);
+      ctrl.prepareForBackgroundPlay();
+      this.bgListenState.deferCellularSwitch(() => {
+        this.switchCellularAudioIfStillBackground(ctrl, seq);
+      });
       return true;
     }
     this.bgListenState.streamSwitched = false;

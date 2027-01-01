@@ -51,6 +51,7 @@ export struct HomeTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onHomeVisibilityDepChange') appInBackground: boolean = false;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('playerRouteActive') @Watch('onHomeVisibilityDepChange') playerRouteActive: boolean = false;
@@ -374,7 +375,7 @@ export struct HomeTabPage {
   }
 
   private isHomeForegroundVisible(): boolean {
-    return !this.playerRouteActive && this.navStackDepth === 0 && this.shellTab === 0;
+    return !this.appInBackground && !this.playerRouteActive && this.navStackDepth === 0 && this.shellTab === 0;
   }
 
   private onHomeVisibilityDepChange(): void {

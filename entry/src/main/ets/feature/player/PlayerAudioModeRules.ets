@@ -779,7 +779,28 @@ export class PlayerBgListenSessionState {
   wasPlayingBeforeBg: boolean = false;
   restoringVideo: boolean = false;
 
+  private switchTimer: number = -1;
+
+  // 短暂离开时保持视频会话。持续使用蜂窝网络才切换到独立音轨。
+  deferCellularSwitch(run: () => void): void {
+    if (!this.systemBg || this.streamSwitched || this.switchTimer !== -1) {
+      return;
+    }
+    const timer: number = setTimeout(() => {
+      if (this.switchTimer !== timer) { return; }
+      this.switchTimer = -1;
+      if (this.systemBg && !this.streamSwitched) {
+        run();
+      }
+    }, 5000);
+    this.switchTimer = timer;
+  }
+
   reset(): void {
+    if (this.switchTimer !== -1) {
+      clearTimeout(this.switchTimer);
+      this.switchTimer = -1;
+    }
     this.systemBg = false;
     this.streamSwitched = false;
     this.wasPlayingBeforeBg = false;

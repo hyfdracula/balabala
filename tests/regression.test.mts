@@ -2010,6 +2010,7 @@ import {
   resolveSettingsBoxLayout,
   resolveSiblingCommentBoxLayout,
   resolveStoryCommentSheetFullWidthDocked,
+  shouldFlushStoryCommentSheet,
   resolveSubReplyHeaderPadH,
   resolveSubReplyPreviewRadius,
   resolveSubReplyPreviewStyle,
@@ -14535,7 +14536,7 @@ describe('Suite 62: Card-to-Story Hero Transition when storyAutoAllVideos is ena
     const fillRect = storyComputeHeroStageRect(390, 844, 40, 20, 1920, 1080, 'fill', false, false, null);
     assert.deepEqual(fillRect, { left: 0, top: 0, width: 390, height: 844 });
     assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fill', false, false), 0);
-    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', true, false), 0);
+    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', true, false), landShift);
     assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', false, true), 0);
 
     const foldPort = storyComputeHeroStageRect(840, 760, 32, 16, 1080, 1920, 'fit', false, false, {
@@ -76556,24 +76557,23 @@ describe('Suite 399: Story Pure Mode Silent Toggle, Centered Playback & Bottom P
     }
   });
 
-    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', true, false), 0);
-  it('centers pure Story slides and hero targets while retaining normal controls clearance (#890)', () => {
+  it('keeps Story slides and hero targets stable across pure-mode changes (#928)', () => {
     for (const [stageH, renderH, expected] of [[844, 695, 34], [844, 220, 48]]) {
       assert.equal(storyComputeSlideShiftUp(stageH, renderH, 40, 20, 'fit', false, false), expected);
-      assert.equal(storyComputeSlideShiftUp(stageH, renderH, 40, 20, 'fit', true, false), 0);
+      assert.equal(storyComputeSlideShiftUp(stageH, renderH, 40, 20, 'fit', true, false), expected);
     }
     for (const [w, h] of [[391, 844], [750, 760], [1024, 800], [1280, 900]]) {
       for (const [vw, vh] of [[1080, 1920], [1920, 1080]]) {
         const pure = storyComputeHeroStageRect(w, h, 40, 20, vw, vh, 'fit', true, false);
         const normal = storyComputeHeroStageRect(w, h, 40, 20, vw, vh, 'fit', false, false);
-        assert.equal(pure.top + pure.height / 2, h / 2);
+        assert.deepEqual(pure, normal);
         assert.equal(pure.width, normal.width);
         assert.equal(pure.height, normal.height);
       }
     }
     const fallback = storyComputeHeroStageRect(390, 844, 40, 20, 0, 0, 'fit', true, false);
-    assert.equal(fallback.top + fallback.height / 2, 422);
-    assert.equal(storyComputeSlideShiftUp(750, 675, 28, 16, 'fit', true, false), 0);
+    assert.deepEqual(fallback, storyComputeHeroStageRect(390, 844, 40, 20, 0, 0, 'fit', false, false));
+    assert.equal(storyComputeSlideShiftUp(750, 675, 28, 16, 'fit', true, false), 9);
     assert.equal(storyComputeSlideShiftUp(760, 760, 32, 16, 'fit', true, false), 0);
 
     assert.equal(storyComputeSlideShiftUp(844, 220, 40, 20, 'fill', false, false), 0);
@@ -87973,8 +87973,8 @@ describe('Suite 470: Home immersive hero interest-random carousel (#867)', () =>
     assert.equal(canvas.includes('pickHeroInterestRandomIndices('), true);
     assert.equal(canvas.includes('resolveHeroSelectedDividerIndex('), true);
     assert.equal(canvas.includes('ensureHeroSelection('), true);
-    assert.equal(canvas.includes("@StorageLink('appForegroundResumeTick')"), true);
-    assert.equal(canvas.includes('onAppForegroundResumeForHero'), true);
+    assert.equal(canvas.includes("@StorageLink('appForegroundResumeTick')"), false);
+    assert.equal(canvas.includes('onAppForegroundResumeForHero'), false);
 
     const policyRel = 'entry/src/main/ets/feature/home/HomeHeroCarouselPolicy.ets';
     const policySrc = read(policyRel);
@@ -89578,4 +89578,52 @@ it('keeps lit and unlit sheet materials separate for both regular and video shee
   }
   assert.ok(mat.includes('Mat.thick(glass, dark, quality, strength, commentLight)'));
   assert.ok(mat.includes('StorageKeys.COMMENT_TOUCH_LIGHT'));
+});
+
+describe('Stability since 1.8.19 (#911 #914 #915 #925 #928)', () => {
+  it('keeps the same stream for quick switches and cancels stale work across sessions', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const state = new PlayerBgListenSessionState();
+    let invoked = 0;
+    const switchAudio = () => { invoked++; };
+    state.systemBg = true;
+    state.deferCellularSwitch(switchAudio);
+    t.mock.timers.tick(4900);
+    assert.equal(invoked, 0);
+    state.reset();
+    state.systemBg = true;
+    state.deferCellularSwitch(switchAudio);
+    t.mock.timers.tick(101);
+    assert.equal(invoked, 0);
+    t.mock.timers.tick(4900);
+    assert.equal(invoked, 1);
+    state.reset();
+    state.systemBg = true;
+    state.deferCellularSwitch(switchAudio);
+    state.streamSwitched = true;
+    t.mock.timers.tick(6000);
+    assert.equal(invoked, 1);
+    state.reset();
+  });
+
+  it('preserves rounded Story cards and continuous, expanded and side sheet layouts', () => {
+    assert.equal(shouldFlushStoryCommentSheet(PLAYER_INFO_BOX_CARD, true, false), false);
+    assert.equal(shouldFlushStoryCommentSheet(PLAYER_INFO_BOX_CONTINUOUS, true, false), true);
+    assert.equal(shouldFlushStoryCommentSheet(PLAYER_INFO_BOX_CARD, true, true), true);
+    assert.equal(shouldFlushStoryCommentSheet(PLAYER_INFO_BOX_CONTINUOUS, false, false), false);
+    assert.equal(resolveSubReplySheetChrome(PLAYER_INFO_BOX_CARD, true, false).topRadiusVp, 0);
+  });
+
+  it('reserves the system buttons for both Story title styles and keeps card indices reactive on resume', () => {
+    const read = (file: string) => fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature', file), 'utf8');
+    const story = read('story/StoryPage.ets');
+    assert.equal(story.match(/right: 14 \+ this\.titleBtnRightReserveVp/g)?.length, 2);
+    const home = read('home/HomeFeedCanvas.ets');
+    assert.ok(home.includes('@State private heroPickRev'));
+    assert.ok(!home.includes('onAppForegroundResumeForHero'));
+    assert.ok(read('home/HomeTabPage.ets').includes('!this.appInBackground'));
+    for (const src of [read('player/PlayerPage.ets'), read('story/StoryBgListenController.ets')]) {
+      assert.ok(src.includes('.deferCellularSwitch('));
+    }
+  });
 });

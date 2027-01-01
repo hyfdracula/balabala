@@ -85,6 +85,25 @@ export class StoryBgListenController {
   }
 
   /** 竖屏连刷直接上滑切入系统后台：遵循「后台播放」开关（开启则直切纯音频续听，关闭则暂停待命由系统播控手动控制，#706 / #767） */
+  private switchCellularAudioIfStillBackground(active: StoryPlayerSlot, bundle: PlayStreamBundle): void {
+    if (!AvPlayerController.isAppInBackground() || this.host.isPageDisposed() || this.host.isPopCommitted()) { return; }
+    if (!this.host.isPageActive() || this.host.getActiveSlot() !== active || this.activeSystemBgSlotId !== active.itemId) { return; }
+    if (active.ctrl.isDisposed() || active.ctrl.isUserPaused() || active.ctrl.getState() !== 'playing') { return; }
+    if (active.ctrl.isPipActive() || !PrefsStore.settings().bgPlay || !NetUtil.isCellular()) { return; }
+    if (active.ctrl.getActiveStreamBundle() !== bundle) { return; }
+    this.state.streamSwitched = true;
+    AvPlayerController.extendBackgroundSwitchGrace(8500);
+    const livePos: number = active.ctrl.getCurrentPosMs();
+    const pos: number = livePos > 0 ? livePos : this.host.getCurrentMs();
+    const qn: number = this.host.resolveStoryQuality();
+    const bv: string = active.bvid;
+    const cid: number = active.cid;
+    const mp4Resolver = (bv !== '' && cid > 0)
+      ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bv, cid, Math.min(qn, 64))
+      : undefined;
+    void active.ctrl.playBundle(bundle, qn, bundle.durlFallbackUrl, pos, true, true, false, false, mp4Resolver, true);
+  }
+
   enterSystemBackground(): void {
     this.state.restoringVideo = false;
     const active: StoryPlayerSlot | null = this.host.getActiveSlot();
@@ -121,19 +140,12 @@ export class StoryBgListenController {
     active.ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
     active.ctrl.setAvSessionEnabled(true);
     if (action === 'switch_audio_playing' && bundle !== null && hasDashAudio) {
-      this.state.streamSwitched = true;
       active.wantPlay = true;
-      AvPlayerController.extendBackgroundSwitchGrace(8500);
+      active.ctrl.setAudioOnlyActive(true);
       active.ctrl.prepareForBackgroundPlay();
-      const livePos: number = active.ctrl.getCurrentPosMs();
-      const pos: number = livePos > 0 ? livePos : this.host.getCurrentMs();
-      const qn: number = this.host.resolveStoryQuality();
-      const bv: string = active.bvid;
-      const cid: number = active.cid;
-      const mp4Resolver = (bv !== '' && cid > 0)
-        ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bv, cid, Math.min(qn, 64))
-        : undefined;
-      void active.ctrl.playBundle(bundle, qn, bundle.durlFallbackUrl, pos, true, true, false, false, mp4Resolver, true);
+      this.state.deferCellularSwitch(() => {
+        this.switchCellularAudioIfStillBackground(active, bundle);
+      });
       return;
     }
     this.state.streamSwitched = false;

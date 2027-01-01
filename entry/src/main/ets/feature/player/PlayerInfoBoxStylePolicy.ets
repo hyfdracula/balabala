@@ -442,6 +442,13 @@ export function resolveStoryCommentSheetFullWidthDocked(
  * - 非视频下方贴合的通用底部弹窗（动态详情 / 专栏详情 / 动态页内联评论 / 消息 / 宽屏限宽悬浮弹窗）：
  *   `'card'` 保留系统柔和圆角与拖拽条，`'continuous'` 收紧为 `8vp` 利落微圆角顶边。
  */
+// 半屏卡片独立悬浮。仅展开态或官方接续式与视频齐边。
+export function shouldFlushStoryCommentSheet(
+  style: string | undefined | null, fullWidth: boolean, expanded: boolean
+): boolean {
+  return fullWidth && (expanded || isContinuousPlayerInfoBox(style));
+}
+
 export function resolveSubReplySheetChrome(
   rawStyle: string | undefined | null,
   isBelowVideoFlush: boolean,

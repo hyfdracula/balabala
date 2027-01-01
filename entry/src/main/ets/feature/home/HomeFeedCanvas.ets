@@ -321,7 +321,6 @@ export struct HomeFeedCanvas {
   @StorageLink('immersiveCoverAutoPlay') immersiveCoverAutoPlay: boolean = false;
   @StorageLink('immersiveCoverInterestRandom') @Watch('onImmersiveCoverInterestRandomChange')
   immersiveCoverInterestRandom: boolean = false;
-  @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResumeForHero') appForegroundResumeTick: number = 0;
   @StorageLink(StorageKeys.HOME_BG_MODE) homeBgMode: string = 'off';
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
@@ -430,7 +429,7 @@ export struct HomeFeedCanvas {
   private cachedGridItemsHeroN: number = -1;
   private cachedGridItems: VideoCardItem[] = [];
   private cachedGridIndexMap: Map<string, number> = new Map<string, number>();
-  private heroPickRev: number = 0;
+  @State private heroPickRev: number = 0;
   private heroPickNonce: number = 0;
   private refreshDividerCount: number = 0;
   private pendingScrollFollowItems: VideoCardItem[] = [];
@@ -1782,21 +1781,6 @@ export struct HomeFeedCanvas {
       this.syncDividerAfterIdx();
       this.indexMapRev += 1;
       this.syncViewportWindow(this.lastScrollY, true);
-    }
-  }
-
-  private onAppForegroundResumeForHero(): void {
-    if (this.tabId !== 'rcmd' || !this.isActive || !this.immersiveCoverOn ||
-      !this.immersiveCoverInterestRandom || this.lastScrollY > 24 || this.items.length < 4) {
-      return;
-    }
-    const before: string = this.heroKeysSignature();
-    this.ensureHeroSelection(true, true);
-    if (before !== this.heroKeysSignature()) {
-      this.syncDividerAfterIdx();
-      if (!this.morphActive) {
-        this.syncViewportWindow(this.lastScrollY, true);
-      }
     }
   }
 

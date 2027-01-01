@@ -330,6 +330,7 @@ import {
 import {
   SubReplySheetChromePolicy,
   resolveStoryCommentSheetFullWidthDocked,
+  shouldFlushStoryCommentSheet,
   resolveSubReplySheetChrome
 } from '../player/PlayerInfoBoxStylePolicy';
 import {
@@ -422,6 +423,7 @@ export struct StoryPage {
   @Consume('stack') stack: NavPathStack;
   @Prop param: StoryRouteParam = {};
   @StorageLink('topInset') topInset: number = 40;
+  @StorageLink(StorageKeys.TITLE_BTN_RIGHT_RESERVE_VP) titleBtnRightReserveVp: number = 0;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('playerWinWidthVp') winWidthVp: number = 390;
   @StorageLink('playerWinHeightVp') winHeightVp: number = 844;
@@ -4930,11 +4932,10 @@ export struct StoryPage {
   }
 
   private isStoryCommentFullWidthDocked(): boolean {
-    return resolveStoryCommentSheetFullWidthDocked(
-      this.storyViewportWidth(),
-      this.commentSheetExpanded,
-      BREAKPOINT_SM_END
+    const fullWidth: boolean = resolveStoryCommentSheetFullWidthDocked(
+      this.storyViewportWidth(), this.commentSheetExpanded, BREAKPOINT_SM_END
     );
+    return shouldFlushStoryCommentSheet(this.playerInfoBoxStyle, fullWidth, this.commentSheetExpanded);
   }
 
   private storyCommentSheetOpts(): SheetOptions {
@@ -4962,7 +4963,7 @@ export struct StoryPage {
     opts.scrollSizeMode = ScrollSizeMode.CONTINUOUS;
     opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     const vpW: number = this.storyViewportWidth();
-    const isFullWidthDocked: boolean = resolveStoryCommentSheetFullWidthDocked(vpW, expandedFull, BREAKPOINT_SM_END);
+    const isFullWidthDocked: boolean = this.isStoryCommentFullWidthDocked();
     const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
     const sheetChrome: SubReplySheetChromePolicy = resolveSubReplySheetChrome(
       this.playerInfoBoxStyle,
@@ -4980,7 +4981,7 @@ export struct StoryPage {
         bottomLeft: bottomR,
         bottomRight: bottomR
       };
-    } else if (expandedFull) {
+    } else if (!isSideSheet && (expandedFull || vpW < BREAKPOINT_SM_END)) {
       const r: number = this.isCompactStoryCommentSheet() ? 16 : 20;
       const bottomR: number = this.isSquareOrWideCommentMode() ? r : 0;
       opts.radius = { topLeft: r, topRight: r, bottomLeft: bottomR, bottomRight: bottomR };
@@ -8654,7 +8655,7 @@ export struct StoryPage {
       }
       .width('100%')
       .height('100%')
-      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .padding({ left: 14, right: 14 + this.titleBtnRightReserveVp, top: 10, bottom: 10 })
       .justifyContent(FlexAlign.Start)
       .backgroundColor(Color.Transparent)
       .hitTestBehavior(HitTestMode.Transparent)
@@ -10253,7 +10254,7 @@ export struct StoryPage {
               this.storyTopBarInner(false)
             }
             .width('100%')
-            .padding({ left: 14, right: 14 })
+            .padding({ left: 14, right: 14 + this.titleBtnRightReserveVp })
             .position({ x: 0, y: this.topInset + 4 })
             .opacity(this.commentChromeOpacity)
             .hitTestBehavior(HitTestMode.Transparent)
