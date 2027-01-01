@@ -47,6 +47,15 @@ export interface PlayerInitialAutoFsInput {
   isLargeScreen: boolean;
 }
 
+export interface PlayerLargeScreenDirectFullscreenInput {
+  enabled: boolean;
+  isLargeScreen: boolean;
+  isMultiWindow: boolean;
+  hasCommentJump: boolean;
+  restoringSession?: boolean;
+  audioOnlyMode: boolean;
+}
+
 export interface PlayerManualFsGravitySuppressInput {
   targetFullscreen: boolean;
   isLargeScreen: boolean;
@@ -156,6 +165,23 @@ export function playerShouldEnterAutoFullscreenOnAppear(input: PlayerInitialAuto
     input.isNowLandscape &&
     !input.isFullscreen &&
     !input.isLargeScreen;
+}
+
+/**
+ * 判定大屏形态点击视频/直播时是否直接落地全屏：
+ * - 仅在平板 / 折叠屏展开态 / 2in1 / 车机大屏生效，手机保持原有分栏与旋转规则；
+ * - 多窗 / 分屏 / 评论跳转 / 记住纯音频态一律不抢占，避免打断阅读、评论定位或听视频；
+ * - 默认关闭，由用户显式开启后只影响后续进入的播放页 / 直播间。
+ */
+export function playerShouldEnterLargeScreenDirectFullscreen(
+  input: PlayerLargeScreenDirectFullscreenInput
+): boolean {
+  return input.enabled &&
+    input.isLargeScreen &&
+    !input.isMultiWindow &&
+    input.restoringSession !== true &&
+    !input.hasCommentJump &&
+    !input.audioOnlyMode;
 }
 
 /**

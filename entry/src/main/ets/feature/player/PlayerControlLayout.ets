@@ -1487,7 +1487,9 @@ export function storyScaledRailEstimatedHeight(
 ): number {
   const labelH: number = Math.ceil(orbLabelFont * 1.45);
   const gapInItem: number = ultraShortViewport ? 1.5 : 2.5;
-  const itemCountWithLabel: number = ultraShortViewport ? 3 : 4;
-  const est: number = orbSize * 4 + (gapInItem + labelH) * itemCountWithLabel + railItemSpace * 3 + 10;
+  // 右侧互动栏固定 5 项：点赞 / 评论 / 收藏 / 分享 / 详情；超矮屏下分享与详情不显示文字行，仅保留最多 3 行计数
+  const itemCount: number = 5;
+  const itemCountWithLabel: number = ultraShortViewport ? 3 : 5;
+  const est: number = orbSize * itemCount + (gapInItem + labelH) * itemCountWithLabel + railItemSpace * (itemCount - 1) + 10;
   return Math.max(Math.round(baseEstimatedH * 0.72), Math.ceil(est));
 }

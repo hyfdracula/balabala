@@ -170,15 +170,19 @@ export function storyShouldShowActionCountLabel(ultraShortViewport: boolean, cou
   return storyNormalizeCount(count) > 0;
 }
 
-/** 计算 Story 右侧互动栏估算高度（vp），确保超矮屏显示点赞/评论/收藏三项计数及大字体下不裁切。 */
+/**
+ * 计算 Story 右侧互动栏估算高度（vp）：
+ * - 互动栏包含点赞 / 评论 / 收藏 / 分享 / 详情 5 项（分享与详情在超矮屏无文字行，其余最多 3 行计数）；
+ * - 确保超矮屏显示点赞/评论/收藏三项计数及大字体下不裁切。
+ */
 export function storyRailEstimatedHeightVp(ultraShortViewport: boolean, compactViewport: boolean): number {
   if (ultraShortViewport) {
-    return 188;
+    return 237;
   }
   if (compactViewport) {
-    return 242;
+    return 301;
   }
-  return 276;
+  return 343;
 }
 
 /** 计算 Story 互动栏宿主宽度（vp），配合水平 6vp 内边距在保持圆钮视觉锚位不变前提下为多位数计数预留宽裕空间。 */
@@ -188,7 +192,7 @@ export function storyRailHostWidthVp(orbSize: number): number {
 }
 
 /**
- * 裁定 Story 右侧互动栏（点赞 / 评论 / 收藏 / 详情）是否启用原生沉浸光感 Tabs 宿主作用域：
+ * 裁定 Story 右侧互动栏（点赞 / 评论 / 收藏 / 分享 / 详情）是否启用原生沉浸光感 Tabs 宿主作用域：
  * - 仅由全局光感样式设置、分区域独立开关与设备原生光感能力决定，严禁掺入当前滑块索引、
  *   单条视频 HDR / 全彩 VPE 运行期回退状态；
  * - 避免切条或 VPE 失败回退时 Tabs <-> Stack 宿主子树被反复销毁重建并重播过渡/入场动效；
@@ -386,4 +390,14 @@ export class StoryActionCountStore {
     }
     return changed;
   }
+}
+
+/** 优先用掉底部抬升余量，仍放不下时按可用高度等比缩放互动栏，保留全部计数。 */
+export function storyRailFitScale(stageH: number, topInset: number, bottom: number, railH: number): number {
+  if (!Number.isFinite(stageH) || stageH <= 100 || !Number.isFinite(railH) || railH <= 0) {
+    return 1;
+  }
+  const top: number = Math.max(0, Number.isFinite(topInset) ? topInset : 0) + 56;
+  const available: number = stageH - top - bottom;
+  return available > 0 ? Math.min(1, available / railH) : 1;
 }

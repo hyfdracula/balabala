@@ -909,6 +909,7 @@ export interface AppSettings extends DockCustomSnapshot {
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
+  largeScreenDirectFullscreen: boolean; // 大屏模式点击视频/直播直接全屏（仅平板/折叠展开/2in1/车机，默认关闭保留分栏）
   fullscreenOrientation: string; // 'auto' | 'landscape' | 'portrait'
   verticalLandscapeFsBtn: boolean; // 在 Story 竖屏连刷与播放页竖屏全屏观看横屏视频时，于视频下方显示「全屏播放 / 横屏全屏」按钮（默认开启）
   playerFsOrientSwitchBtn: boolean; // 在播放页全屏底栏显示横/竖屏全屏切换按钮（默认关闭，保持原有底栏布局）
@@ -1394,6 +1395,7 @@ export function defaultAppSettings(): AppSettings {
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
+    largeScreenDirectFullscreen: false,
     fullscreenOrientation: 'auto',
     verticalLandscapeFsBtn: true,
     playerFsOrientSwitchBtn: false,
@@ -2624,6 +2626,7 @@ export class PrefsStore {
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
+        out.largeScreenDirectFullscreen = mergeBool('largeScreenDirectFullscreen', def.largeScreenDirectFullscreen);
         out.fullscreenOrientation = mergeStr('fullscreenOrientation', def.fullscreenOrientation);
         out.verticalLandscapeFsBtn = mergeBool('verticalLandscapeFsBtn', def.verticalLandscapeFsBtn);
         out.playerFsOrientSwitchBtn = mergeBool('playerFsOrientSwitchBtn', def.playerFsOrientSwitchBtn);

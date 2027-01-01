@@ -28,6 +28,9 @@ import {
   resolveNativeHdrBoostActive,
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
+  shouldDeferAiHdrProbe,
+  resolveSystemAiHdrProbeUpdate,
+  resolveSystemAiHdrPushUpdate,
   resolveVpeHardwareSupport,
   SDR_FULL_COLOR_AI_HDR,
   SDR_FULL_COLOR_AI_HDR_INACTIVE,
@@ -50,6 +53,7 @@ import {
   shouldBypassVideoStageBlurForHdr,
   shouldProbeSystemAiHdr,
   shouldShowPlayerToolboxSdrColor,
+  SystemAiHdrStatusUpdate,
   VPE_PROBE_TIER_ENGINE_FALLBACK,
   VPE_PROBE_TIER_EXACT,
   VPE_PROBE_TIER_UNSUPPORTED,
@@ -83,6 +87,9 @@ export {
   resolveNativeHdrBoostActive,
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
+  shouldDeferAiHdrProbe,
+  resolveSystemAiHdrProbeUpdate,
+  resolveSystemAiHdrPushUpdate,
   resolveVpeHardwareSupport,
   SDR_FULL_COLOR_AI_HDR,
   SDR_FULL_COLOR_AI_HDR_INACTIVE,
@@ -105,6 +112,7 @@ export {
   shouldBypassVideoStageBlurForHdr,
   shouldProbeSystemAiHdr,
   shouldShowPlayerToolboxSdrColor,
+  SystemAiHdrStatusUpdate,
   VPE_PROBE_TIER_ENGINE_FALLBACK,
   VPE_PROBE_TIER_EXACT,
   VPE_PROBE_TIER_UNSUPPORTED,
@@ -246,7 +254,7 @@ let cachedSysAiHdrEnabled: boolean | null = null;
 let sysAiHdrProbeStarted: boolean = false;
 let sysAiHdrProbeDone: boolean = false;
 let sysAiHdrProbeInFlight: Promise<boolean | null> | null = null;
-let sysAiHdrProbeFalseAt: number = 0;
+let sysAiHdrRevision: number = 0;
 let sysAiHdrProbeFalseCount: number = 0;
 let sysAiHdrRecheckTimer: number = -1;
 const colorCapabilityListeners: Set<() => void> = new Set<() => void>();
@@ -256,11 +264,11 @@ let lastForegroundAiHdrRefreshTs: number = 0;
 /**
  * 系统 AI-HDR 探测瞬时态结果（冷启 `videoProcessing.getStatus()` 偶尔返回 aiHdrEnabled=0，
  * 之后随系统服务就绪又变为 1 - 反馈日志已实证）不能永久落盘为「关闭」：
- * 当读到 `false` 而当前屏幕处于未上报 VIDEO_AIHDR 的兼容放行档时，保持 `null`（待定，
- * `isNativeSystemAiHdrConfirmedReady` 返回 true 以继续下发 HdrType.AIHDR，底层非 AIHDR
- * 机型仍安全回退 HdrType.DEFAULT），仅在 4s 后再次复核且仍为 false 时（或屏幕明文上报
- * VIDEO_AIHDR 却返回 false）才确认落盘为 false，既避免冷启第一拍误杀系统 AI-HDR，
- * 又不丢失「系统开关确实关闭」时的 VPE 自动桥接与提示。
+ * 当读到 `false` 而当前屏幕未上报 VIDEO_AIHDR（兼容放行档）时，若此前尚未确认过开启，则保持
+ * `null`（待定，`sysAiHdrProbeDone=false`，`isNativeSystemAiHdrConfirmedReady` 返回 true 以继续
+ * 下发 HdrType.AIHDR，底层非 AIHDR 机型仍安全回退 HdrType.DEFAULT）；4s 后复核仍为 false 时
+ * 确认落盘关闭（系统开关确实关闭时保留 VPE 自动桥接与准确提示）；已确认关闭后再次探测到 false
+ * 保持关闭，只有系统推送/复核转 true 或此前已确认开启后回落 false 才更新最终状态。
  */
 const SYS_AI_HDR_FALSE_RECHECK_MS: number = 4000;
 
@@ -279,6 +287,39 @@ function notifyColorCapabilityListeners(): void {
   });
 }
 
+/**
+ * 应用一次系统 AI-HDR 状态推送（onStatusChange）：
+ * - `isInitialSnapshot=true` 表示订阅瞬间平台同步回推的当前值，冷启兼容档不可信，由纯规则保持待定；
+ * - 后续推送代表系统侧真实状态变化（含用户关闭开关），即时落盘并通知所有色彩舞台。
+ */
+export function applySystemAiHdrStatusPush(enabled: boolean, isInitialSnapshot: boolean = false): boolean {
+  const dispAiHdr: boolean = SafeArea.isDisplayAiHdrSupported();
+  const upd: SystemAiHdrStatusUpdate = resolveSystemAiHdrPushUpdate(
+    enabled, cachedSysAiHdrEnabled, sysAiHdrProbeDone, dispAiHdr, isInitialSnapshot);
+  if (!isInitialSnapshot || enabled || dispAiHdr) {
+    // 系统事件优先于在途查询，即使推送与缓存相同也不能被更旧的查询覆盖。
+    sysAiHdrRevision += 1;
+    if (sysAiHdrRecheckTimer >= 0) {
+      clearTimeout(sysAiHdrRecheckTimer);
+      sysAiHdrRecheckTimer = -1;
+    }
+  }
+  if (!upd.changed) {
+    DiagLog.record('COLOR', 'sysAiHdr status pushed enabled=' + (enabled ? '1' : '0') +
+      (upd.pending ? ' keptPending=1' : ' ignored=unchanged') +
+      (isInitialSnapshot ? ' initial=1' : ''));
+    return false;
+  }
+  cachedSysAiHdrEnabled = upd.enabled;
+  sysAiHdrProbeDone = upd.done;
+  sysAiHdrProbeFalseCount = upd.falseCount;
+  DiagLog.record('COLOR', 'sysAiHdr status pushed enabled=' + (enabled ? '1' : '0') +
+    (upd.pending ? ' keptPending=1' : '') +
+    (isInitialSnapshot ? ' initial=1' : ''));
+  notifyColorCapabilityListeners();
+  return true;
+}
+
 function ensureGlobalSysAiHdrSubscription(): void {
   if (globalSysAiHdrUnsub !== null) {
     return;
@@ -290,14 +331,13 @@ function ensureGlobalSysAiHdrSubscription(): void {
   if (!shouldProbeSystemAiHdr(dispAiHdr, dispHdr, dispBt2020, vpeTier)) {
     return;
   }
+  // 部分设备订阅后不主动回推，窗口结束后的首个事件也须作为真实切换处理。
+  const snapshotDeadline: number = Date.now() + SYS_AI_HDR_FALSE_RECHECK_MS;
+  let initialPush: boolean = true;
   globalSysAiHdrUnsub = SafeArea.subscribeSystemAiHdrStatus((enabled: boolean) => {
-    const changed: boolean = cachedSysAiHdrEnabled !== enabled || !sysAiHdrProbeDone;
-    cachedSysAiHdrEnabled = enabled;
-    sysAiHdrProbeDone = true;
-    if (changed) {
-      DiagLog.record('COLOR', 'sysAiHdr status pushed enabled=' + (enabled ? '1' : '0'));
-      notifyColorCapabilityListeners();
-    }
+    const isInitial: boolean = initialPush && Date.now() < snapshotDeadline;
+    initialPush = false;
+    applySystemAiHdrStatusPush(enabled, isInitial);
   }, true);
 }
 
@@ -308,6 +348,7 @@ function releaseGlobalSysAiHdrSubscriptionIfIdle(): void {
   if (sysAiHdrRecheckTimer >= 0) {
     clearTimeout(sysAiHdrRecheckTimer);
     sysAiHdrRecheckTimer = -1;
+    sysAiHdrProbeFalseCount = 0;
   }
   const unsub: () => void = globalSysAiHdrUnsub;
   globalSysAiHdrUnsub = null;
@@ -326,6 +367,10 @@ export function subscribeColorCapabilityChange(cb: () => void): () => void {
   colorCapabilityListeners.add(cb);
   if (sysAiHdrProbeStarted) {
     ensureGlobalSysAiHdrSubscription();
+    if (!sysAiHdrProbeDone && sysAiHdrRecheckTimer < 0 && sysAiHdrProbeInFlight === null) {
+      sysAiHdrProbeFalseCount = 0;
+      void probeSystemAiHdrEnabled(false);
+    }
   }
   let active: boolean = true;
   return () => {
@@ -360,15 +405,6 @@ export function isSystemAiHdrProbeDone(): boolean {
   return sysAiHdrProbeDone;
 }
 
-export function syncCachedSystemAiHdrEnabled(enabled: boolean | null): void {
-  const changed: boolean = cachedSysAiHdrEnabled !== enabled || !sysAiHdrProbeDone;
-  cachedSysAiHdrEnabled = enabled;
-  sysAiHdrProbeDone = true;
-  if (changed) {
-    notifyColorCapabilityListeners();
-  }
-}
-
 export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Promise<boolean | null> {
   const dispAiHdr: boolean = SafeArea.isDisplayAiHdrSupported();
   const dispHdr: boolean = SafeArea.isDisplayHdrSupported();
@@ -378,12 +414,14 @@ export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Pr
     const changed: boolean = cachedSysAiHdrEnabled !== null || !sysAiHdrProbeDone;
     cachedSysAiHdrEnabled = null;
     sysAiHdrProbeDone = true;
+    sysAiHdrProbeFalseCount = 0;
+    sysAiHdrRevision += 1;
     if (changed) {
       notifyColorCapabilityListeners();
     }
     return null;
   }
-  if (!forceRefresh && sysAiHdrProbeInFlight !== null) {
+  if (sysAiHdrProbeInFlight !== null) {
     return await sysAiHdrProbeInFlight;
   }
   sysAiHdrProbeStarted = true;
@@ -391,6 +429,7 @@ export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Pr
     ensureGlobalSysAiHdrSubscription();
   }
   const compatProfile: boolean = isCompatAiHdrProfile(dispAiHdr, dispHdr, dispBt2020, vpeTier);
+  const revision: number = sysAiHdrRevision;
   let deferredRecheck: boolean = false;
   const task: Promise<boolean | null> = (async (): Promise<boolean | null> => {
     let rawEnabled: boolean | null = null;
@@ -399,52 +438,46 @@ export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Pr
     } catch (_e) {
       rawEnabled = null;
     }
-    let enabled: boolean | null = rawEnabled;
-    let holdPending: boolean = false;
-    if (rawEnabled === false && !dispAiHdr) {
-      // 兼容放行档（屏幕未上报 VIDEO_AIHDR）在刚冷启/刚回前台时 MediaKit 可能瞬时返回 false：
-      // 首拍保持待定 null（继续下发 HdrType.AIHDR），给系统服务一次复核窗口后再确认落盘。
-      if (compatProfile) {
-        if (sysAiHdrProbeFalseCount === 0) {
-          holdPending = true;
-          deferredRecheck = true;
-        } else {
-          holdPending = false;
-        }
-      }
+    if (revision !== sysAiHdrRevision) {
+      return cachedSysAiHdrEnabled;
     }
-    if (holdPending) {
-      sysAiHdrProbeFalseCount += 1;
-      sysAiHdrProbeFalseAt = Date.now();
-      enabled = null;
-    } else if (rawEnabled === false) {
-      sysAiHdrProbeFalseAt = Date.now();
-    } else {
-      sysAiHdrProbeFalseCount = 0;
-      sysAiHdrProbeFalseAt = 0;
+    // 设置页、多个舞台和前台刷新可能在同一复核窗口内重复查询。
+    if (shouldDeferAiHdrProbe(rawEnabled, dispAiHdr, sysAiHdrRecheckTimer >= 0)) {
+      return cachedSysAiHdrEnabled;
     }
     const prevEnabled: boolean | null = cachedSysAiHdrEnabled;
     const prevDone: boolean = sysAiHdrProbeDone;
-    cachedSysAiHdrEnabled = enabled;
-    sysAiHdrProbeDone = true;
+    const upd: SystemAiHdrStatusUpdate = resolveSystemAiHdrProbeUpdate(
+      rawEnabled, prevEnabled, prevDone, dispAiHdr, sysAiHdrProbeFalseCount);
+    cachedSysAiHdrEnabled = upd.enabled;
+    sysAiHdrProbeDone = upd.done;
+    sysAiHdrProbeFalseCount = upd.falseCount;
+
+    if (upd.done && sysAiHdrRecheckTimer >= 0) {
+      clearTimeout(sysAiHdrRecheckTimer);
+      sysAiHdrRecheckTimer = -1;
+    }
+    if (upd.scheduleRecheck && compatProfile) {
+      deferredRecheck = true;
+    }
     const rawFmts: number[] = SafeArea.getRawHdrFormatCodes();
-    const resolvedTier: number = resolveAiHdrProbeTier(dispAiHdr, enabled, vpeTier, dispHdr, dispBt2020);
+    const resolvedTier: number = resolveAiHdrProbeTier(dispAiHdr, cachedSysAiHdrEnabled, vpeTier, dispHdr, dispBt2020);
     DiagLog.record(
       'COLOR',
       'probe AIHDR tier=' + String(resolvedTier) +
         ' dispAiHdr=' + (dispAiHdr ? '1' : '0') +
-        ' sysAiHdr=' + (enabled === null ? 'null' : (enabled ? '1' : '0')) +
+        ' sysAiHdr=' + (cachedSysAiHdrEnabled === null ? 'null' : (cachedSysAiHdrEnabled ? '1' : '0')) +
         ' vpeTier=' + String(vpeTier) +
         ' dispHdr=' + (dispHdr ? '1' : '0') +
         ' dispBt2020=' + (dispBt2020 ? '1' : '0') +
         ' rawHdr=' + rawFmts.join(',') +
-        (holdPending ? ' pendingRecheck=1' : '') +
+        (upd.pending ? ' pendingRecheck=1' : '') +
         (forceRefresh ? ' refresh=1' : '')
     );
-    if (prevEnabled !== enabled || !prevDone) {
+    if (upd.changed) {
       notifyColorCapabilityListeners();
     }
-    return enabled;
+    return cachedSysAiHdrEnabled;
   })();
   sysAiHdrProbeInFlight = task;
   try {
@@ -453,7 +486,7 @@ export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Pr
     if (sysAiHdrProbeInFlight === task) {
       sysAiHdrProbeInFlight = null;
     }
-    if (deferredRecheck) {
+    if (deferredRecheck && revision === sysAiHdrRevision && colorCapabilityListeners.size > 0) {
       if (sysAiHdrRecheckTimer >= 0) {
         clearTimeout(sysAiHdrRecheckTimer);
       }

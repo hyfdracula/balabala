@@ -221,6 +221,7 @@ import {
   PlayerPendingOrientDeferMode,
   PlayerWindowAutoFsDecision,
   playerCanAutoRotateFullscreen,
+  playerShouldEnterLargeScreenDirectFullscreen,
   playerResolveManualFsGravitySuppressTarget,
   playerShouldEnterAutoFullscreenOnAppear,
   playerShouldWatchGravityRotation,
@@ -4574,6 +4575,14 @@ export struct LivePlayerPage {
       this.lastLargeScreen,
       SafeArea.isCurrentMultiWindow()
     );
+    const largeScreenDirectFs: boolean = playerShouldEnterLargeScreenDirectFullscreen({
+      enabled: cfg.largeScreenDirectFullscreen,
+      restoringSession: this.param.fromInAppPip === true || this.param.fromBgListen === true || InAppPipManager.hasExpandHandoff(),
+      isLargeScreen: this.lastLargeScreen,
+      isMultiWindow: SafeArea.isCurrentMultiWindow(),
+      hasCommentJump: false,
+      audioOnlyMode: this.audioOnlyMode
+    });
     this.armNavPushTransitionIfNeeded();
     if (playerShouldEnterLandscapeFsOnAppear({
       enteredFromLandscape: this.enteredFromLandscape,
@@ -4586,7 +4595,7 @@ export struct LivePlayerPage {
       isNowLandscape: this.lastWinLandscape,
       isFullscreen: this.isFullscreen,
       isLargeScreen: this.lastLargeScreen
-    })) {
+    }) || largeScreenDirectFs) {
       this.isFullscreen = true;
       AppStorage.setOrCreate('playerFullscreenActive', true);
       void SafeArea.setFullscreenPlayer(true, false, true, cfg.autoRotatePlayer, false);

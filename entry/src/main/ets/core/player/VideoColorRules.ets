@@ -199,6 +199,112 @@ export function isNativeSystemAiHdrConfirmedReady(
   return !sysAiHdrProbeDone;
 }
 
+export function shouldDeferAiHdrProbe(raw: boolean | null, reported: boolean, awaitingRecheck: boolean): boolean {
+  return awaitingRecheck && !reported && raw !== true;
+}
+
+export interface SystemAiHdrStatusUpdate {
+  enabled: boolean | null;
+  done: boolean;
+  falseCount: number;
+  changed: boolean;
+  pending: boolean;
+  scheduleRecheck: boolean;
+}
+
+function buildSystemAiHdrStatusUpdate(
+  enabled: boolean | null,
+  done: boolean,
+  falseCount: number,
+  pending: boolean,
+  scheduleRecheck: boolean,
+  prevEnabled: boolean | null,
+  prevDone: boolean
+): SystemAiHdrStatusUpdate {
+  return {
+    enabled: enabled,
+    done: done,
+    falseCount: falseCount,
+    changed: prevEnabled !== enabled || prevDone !== done,
+    pending: pending,
+    scheduleRecheck: scheduleRecheck
+  };
+}
+
+/**
+ * 归并一次系统 AI-HDR 状态探测结果（MediaKit `videoProcessing.getStatus()`）：
+ * - `true`：立即确认系统侧已开启；
+ * - `false` 且屏幕未上报 `VIDEO_AIHDR`：处于兼容放行档，冷启/系统服务尚未就绪时可能瞬时返回 `false`
+ *   （诊断日志实证：系统开关实际开启，但重启进程后 `getStatus` 仍连续返回 0）。因此只要此前尚未确认过开启，
+ *   且仍处于待定阶段，则首拍保持待定（`enabled=null, done=false`），让上层继续优先下发原生 `HdrType.AIHDR`
+ *   并安排一次 4s 后复核；复核仍为 `false` 时确认落盘关闭（恢复 VPE 自动桥接与准确提示）；
+ *   已确认关闭（`prevEnabled===false && prevDone===true`）后再次探测到 `false` 必须保持关闭，
+ *   不得倒退回待定乐观态；此前已确认开启后回落为 `false` 同样视为真实关闭；
+ * - `false` 且屏幕已上报 `VIDEO_AIHDR`：屏幕声明了原生 AI-HDR 通道，按权威结果直接确认关闭（保留 VPE 自动桥接）；
+ * - `null`（接口不可用/异常）：保留已确认状态；从未确认且屏幕未上报 `VIDEO_AIHDR` 时保持待定。
+ */
+export function resolveSystemAiHdrProbeUpdate(
+  rawEnabled: boolean | null,
+  prevEnabled: boolean | null,
+  prevDone: boolean,
+  displayAiHdrReported: boolean,
+  prevFalseCount: number
+): SystemAiHdrStatusUpdate {
+  if (rawEnabled === true) {
+    return buildSystemAiHdrStatusUpdate(true, true, 0, false, false, prevEnabled, prevDone);
+  }
+  if (rawEnabled === false) {
+    if (!displayAiHdrReported && !prevDone && prevEnabled !== true && prevFalseCount === 0) {
+      return buildSystemAiHdrStatusUpdate(null, false, 1, true, true, prevEnabled, prevDone);
+    }
+    return buildSystemAiHdrStatusUpdate(
+      false, true, prevFalseCount + 1, false, false, prevEnabled, prevDone);
+  }
+  if (prevEnabled !== null) {
+    return buildSystemAiHdrStatusUpdate(
+      prevEnabled, prevDone, prevFalseCount, false, false, prevEnabled, prevDone);
+  }
+  if (!displayAiHdrReported) {
+    return buildSystemAiHdrStatusUpdate(
+      null, false, prevFalseCount + 1, true, prevFalseCount === 0, prevEnabled, prevDone);
+  }
+  return buildSystemAiHdrStatusUpdate(null, true, prevFalseCount, false, false, prevEnabled, prevDone);
+}
+
+/**
+ * 归并系统推送（`onStatusChange`，订阅瞬间会立即回推一次当前值）：
+ * - `true`：确认开启；
+ * - `false` 且屏幕已上报 `VIDEO_AIHDR`：权威关闭；
+ * - `false` 且屏幕未上报 `VIDEO_AIHDR`：
+ *   - 订阅瞬间的首次快照（`isInitialSnapshot === true`）可能只是冷启/服务未就绪瞬时值：
+ *     此前待定时继续保持待定（不抢跑覆盖原生 `HdrType.AIHDR`），此前已确认开启/关闭/不可读时保持原状态；
+ *   - 非首次快照（`onStatusChange` 仅在状态变化时回调）→ 视为用户真实切换关闭，确认落盘 `false`。
+ */
+export function resolveSystemAiHdrPushUpdate(
+  enabled: boolean,
+  prevEnabled: boolean | null,
+  prevDone: boolean,
+  displayAiHdrReported: boolean,
+  isInitialSnapshot: boolean = false
+): SystemAiHdrStatusUpdate {
+  if (enabled) {
+    return buildSystemAiHdrStatusUpdate(true, true, 0, false, false, prevEnabled, prevDone);
+  }
+  if (!displayAiHdrReported && isInitialSnapshot) {
+    if (prevEnabled === true) {
+      return buildSystemAiHdrStatusUpdate(true, true, 0, false, false, prevEnabled, prevDone);
+    }
+    if (prevEnabled === false && prevDone) {
+      return buildSystemAiHdrStatusUpdate(false, true, 1, false, false, prevEnabled, prevDone);
+    }
+    if (prevEnabled === null && prevDone) {
+      return buildSystemAiHdrStatusUpdate(null, true, 0, false, false, prevEnabled, prevDone);
+    }
+    return buildSystemAiHdrStatusUpdate(null, false, 0, true, false, prevEnabled, prevDone);
+  }
+  return buildSystemAiHdrStatusUpdate(false, true, 1, false, false, prevEnabled, prevDone);
+}
+
 export function sdrColorAiHdrProbeStatusText(
   displayAiHdrReported: boolean,
   sysAiHdrEnabled: boolean | null,
@@ -223,7 +329,8 @@ export function sdrColorSysAiHdrStatusText(
   aiHdrSupported: boolean,
   displayAiHdrReported: boolean,
   sysAiHdrEnabled: boolean | null,
-  aiHdrProbeTier: number = AI_HDR_PROBE_TIER_UNSUPPORTED
+  aiHdrProbeTier: number = AI_HDR_PROBE_TIER_UNSUPPORTED,
+  sysAiHdrProbeDone: boolean = true
 ): string {
   if (!aiHdrSupported) {
     return '当前设备不支持 AI-HDR 硬件管线';
@@ -235,6 +342,9 @@ export function sdrColorSysAiHdrStatusText(
     return displayAiHdrReported
       ? '系统侧未开启（需在系统显示设置中开启；\u22643000px 将自动桥接 VPE 升转）'
       : '系统侧返回未开启（请检查系统「显示和亮度」全彩/画质增强开关；\u22643000px 将自动桥接 VPE 升转）';
+  }
+  if (!sysAiHdrProbeDone) {
+    return '系统状态待确认（将优先尝试系统 AI-HDR 通道）';
   }
   return '当前系统未开放该只读状态';
 }

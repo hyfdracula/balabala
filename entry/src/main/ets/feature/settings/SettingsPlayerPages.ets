@@ -67,12 +67,14 @@ import {
 import {
   AI_HDR_PROBE_TIER_COMPAT_FALLBACK,
   AI_HDR_PROBE_TIER_EXACT,
+  subscribeColorCapabilityChange,
   getAiHdrProbeTier,
   getCachedSystemAiHdrEnabled,
   getVpeSdr2HdrProbeTier,
   hasAnySdrColorHardwareSupport,
   isNativeSystemAiHdrConfirmedReady,
   isSdrColorModeSelectable,
+  isSystemAiHdrProbeDone,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
   probeSystemAiHdrEnabled,
@@ -87,8 +89,7 @@ import {
   sdrColorVpeProbeStatusText,
   sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
-  shouldProbeSystemAiHdr,
-  syncCachedSystemAiHdrEnabled
+  shouldProbeSystemAiHdr
 } from '../../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { formatDanmakuPositionSummary } from '../../core/danmaku/DanmakuTopAvoidRules';
@@ -634,6 +635,7 @@ export struct SettingsPlayerPage {
   @State private aiHdrSupported: boolean = false;
   @State private vpeHardwareSupported: boolean = false;
   @State private vpeProbeTier: number = 0;
+  @State private sysAiHdrDone: boolean = false;
   @State private sysAiHdrEnabled: boolean | null = null;
   @State private entered: boolean = true;
   @State private headerScrolled: boolean = false;
@@ -647,6 +649,7 @@ export struct SettingsPlayerPage {
   private liveBehaviorRowY: number = -1;
   private showControlsOnAutoPlayRowY: number = -1;
   private playerShowCoverRowY: number = -1;
+  private largeScreenDirectFsRowY: number = -1;
   private storyAutoVerticalRowY: number = -1;
   private storyAutoAllRowY: number = -1;
   private storyCardHeroRowY: number = -1;
@@ -720,6 +723,8 @@ export struct SettingsPlayerPage {
   }
 
   private syncResolvedAiHdrTier(): void {
+    this.sysAiHdrEnabled = getCachedSystemAiHdrEnabled();
+    this.sysAiHdrDone = isSystemAiHdrProbeDone();
     this.aiHdrProbeTier = getAiHdrProbeTier(false);
     this.aiHdrSupported = this.aiHdrProbeTier >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK;
   }
@@ -730,7 +735,6 @@ export struct SettingsPlayerPage {
     this.aiHdrDisplaySupported = SafeArea.isDisplayAiHdrSupported();
     this.vpeProbeTier = getVpeSdr2HdrProbeTier(forceRefreshVpe);
     this.vpeHardwareSupported = isVpeSdr2HdrHardwareSupported(false);
-    this.sysAiHdrEnabled = getCachedSystemAiHdrEnabled();
     this.syncResolvedAiHdrTier();
     const canProbeSysAiHdr: boolean = shouldProbeSystemAiHdr(
       this.aiHdrDisplaySupported,
@@ -744,26 +748,13 @@ export struct SettingsPlayerPage {
     }
     if (!this.aiHdrSubscribed) {
       this.aiHdrSubscribed = true;
-      this.aiHdrUnsub = SafeArea.subscribeSystemAiHdrStatus((enabled: boolean) => {
-        // 兼容放行档冷启判定中（缓存为待定 null）时，系统推送的首次 false 可能只是服务未就绪，
-        // 不覆盖待定状态；系统开启（true）或已有明确状态时才落盘，避免把瞬时态当最终态。
-        const cachedNow: boolean | null = getCachedSystemAiHdrEnabled();
-        const shouldCommit: boolean = enabled || cachedNow !== null || this.aiHdrDisplaySupported;
-        if (shouldCommit) {
-          syncCachedSystemAiHdrEnabled(enabled);
-          if (!this.pageDisposed) {
-            this.sysAiHdrEnabled = enabled;
-            this.syncResolvedAiHdrTier();
-          }
+      this.aiHdrUnsub = subscribeColorCapabilityChange(() => {
+        if (!this.pageDisposed) {
+          this.syncResolvedAiHdrTier();
         }
-      }, true);
+      });
     }
-    void probeSystemAiHdrEnabled(forceRefreshVpe).then((enabled: boolean | null) => {
-      if (!this.pageDisposed) {
-        this.sysAiHdrEnabled = enabled;
-        this.syncResolvedAiHdrTier();
-      }
-    });
+    void probeSystemAiHdrEnabled(forceRefreshVpe);
   }
 
   private sdrColorHardwareSummary(): string {
@@ -814,7 +805,7 @@ export struct SettingsPlayerPage {
       this.sysAiHdrEnabled,
       this.displayHdrLabels.length > 0,
       this.displayColorSpaceLabels.indexOf('BT.2020') >= 0,
-      true
+      this.sysAiHdrDone
     )) {
       const bridgeNote: string = this.vpeHardwareSupported
         ? '系统侧未激活，\u22643000px 将自动桥接硬件 VPE BT.2020 生效'
@@ -879,6 +870,8 @@ export struct SettingsPlayerPage {
       rowY = this.showControlsOnAutoPlayRowY;
     } else if (this.anchorId === 'player_show_cover' && this.playerShowCoverRowY >= 0) {
       rowY = this.playerShowCoverRowY;
+    } else if (this.anchorId === 'large_screen_direct_fs' && this.largeScreenDirectFsRowY >= 0) {
+      rowY = this.largeScreenDirectFsRowY;
     } else if (this.anchorId === 'story_auto_vertical' && this.storyAutoVerticalRowY >= 0) {
       rowY = this.storyAutoVerticalRowY;
     } else if (this.anchorId === 'story_auto_all' && this.storyAutoAllRowY >= 0) {
@@ -2616,7 +2609,13 @@ export struct SettingsPlayerPage {
                 .fontColor(this.aiHdrSupported ? Tokens.ok : Tokens.dim2)
                 .width('100%')
               Text('- 系统级 AI-HDR 开关：' +
-                sdrColorSysAiHdrStatusText(this.aiHdrSupported, this.aiHdrDisplaySupported, this.sysAiHdrEnabled, this.aiHdrProbeTier))
+                sdrColorSysAiHdrStatusText(
+                  this.aiHdrSupported,
+                  this.aiHdrDisplaySupported,
+                  this.sysAiHdrEnabled,
+                  this.aiHdrProbeTier,
+                  this.sysAiHdrDone
+                ))
                 .fontSize(11.5)
                 .fontColor(this.aiHdrSupported && this.sysAiHdrEnabled === true ? Tokens.ok : Tokens.dim2)
                 .width('100%')
@@ -3351,6 +3350,28 @@ export struct SettingsPlayerPage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayOnEnter = v; }); }
               })
                 .id('settings_player_auto_play_on_enter')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.full_screen_tv'),
+                title: '大屏模式点击视频直接全屏',
+                subtitle: '适用于平板、展开的折叠屏、2in1 和车机上的视频与直播。多窗、直达评论和纯音频时不生效。',
+                isOn: this.cfg.largeScreenDirectFullscreen,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.largeScreenDirectFullscreen = v; });
+                  Toast.ok(v ? '已开启大屏模式点击视频直接全屏' : '已关闭大屏直接全屏');
+                }
+              })
+                .id('settings_player_large_screen_direct_fullscreen_toggle')
+                .backgroundColor(this.highlightAnchor === 'large_screen_direct_fs' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.largeScreenDirectFsRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
               SettingsDivider()
               Column() {
                 SettingsToggleRow({
@@ -4207,6 +4228,7 @@ export struct SettingsPlayerPage {
                 this.highlightAnchor === 'story_complete_mode' ||
                 this.highlightAnchor === 'portrait_fs_no_auto_next_related' ||
                 this.highlightAnchor === 'pause_auto_next_comments' ||
+                this.highlightAnchor === 'large_screen_direct_fs' ||
                 (this.simpleSettingsMode && (this.highlightAnchor === 'panel_tabs' ||
                   this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'info_box_style' ||

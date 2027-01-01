@@ -2303,6 +2303,9 @@ import {
   resolveNativeHdrBoostActive,
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
+  shouldDeferAiHdrProbe,
+  resolveSystemAiHdrProbeUpdate,
+  resolveSystemAiHdrPushUpdate,
   resolveVpeHardwareSupport,
   SDR_FULL_COLOR_AI_HDR,
   SDR_FULL_COLOR_AI_HDR_INACTIVE,
@@ -3039,6 +3042,7 @@ import {
   AUTO_ROTATE_FOLD_SUPPRESS_MS,
   AUTO_ROTATE_MANUAL_SUPPRESS_MS,
   playerCanAutoRotateFullscreen,
+  playerShouldEnterLargeScreenDirectFullscreen,
   playerResolveManualFsGravitySuppressTarget,
   playerShouldEnterAutoFullscreenOnAppear,
   playerShouldWatchGravityRotation,
@@ -4065,6 +4069,7 @@ import {
   storyMergeDetailCount,
   storyNormalizeCount,
   storyRailEstimatedHeightVp,
+  storyRailFitScale,
   storyRailHostWidthVp,
   storyRailNativeGlassScope,
   storyResolveActionCount,
@@ -4072,6 +4077,14 @@ import {
   storyShouldPreloadFirstSlideMeta,
   storyShouldShowActionCountLabel
 } from '../entry/src/main/ets/feature/story/StoryActionCountRules.ets';
+import {
+  buildVideoShareTarget,
+  buildVideoShareUrl,
+  EMPTY_VIDEO_SHARE_TARGET,
+  resolveVideoShareAid,
+  resolveVideoShareDisplayCount,
+  VideoShareSession
+} from '../entry/src/main/ets/feature/player/VideoShareRules.ets';
 import {
   formatSubtitleTrackPlainLabel,
   isAiGeneratedSubtitleTrack,
@@ -18003,9 +18016,9 @@ describe('Suite 79: Private Message Video Card Forwarding via App IM gRPC (#349)
     assert.equal(msgApiSrc.includes("'msg[msg_type]': '7'"), false, 'Web send_msg must never be used for msg_type=7');
 
     const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
-    assert.equal(playerSrc.includes('BiliUserApi.fetchWhisperShareContacts(12)'), true);
-    assert.equal(playerSrc.includes('BiliUserApi.sendWhisperVideoCardDetailed('), true);
-    assert.equal(playerSrc.includes('this.shareErrorMsg = dynErr;'), true, 'Dynamic repost errors must also surface inline inside bindSheet');
+    assert.equal(videoShareHostSource().includes('BiliUserApi.fetchWhisperShareContacts(12)'), true);
+    assert.equal(videoShareHostSource().includes('BiliUserApi.sendWhisperVideoCardDetailed('), true);
+    assert.equal(videoShareHostSource().includes('this.shareErrorMsg = dynErr;'), true, 'Dynamic repost errors must also surface inline inside bindSheet');
 
     const shareSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
     assert.equal(shareSheetSrc.includes("id('player_share_send_whisper_btn')"), true);
@@ -19044,8 +19057,8 @@ describe('Suite 83: Whisper Video Playback, Multi-Video Push, Clickable Links & 
     assert.equal(richSrc.includes('@Prop underlineLinks: boolean'), true);
 
     assert.equal(playerSrc.includes('bvToAv(this.currentBvid)'), true);
-    assert.equal(playerSrc.includes('seasonIdVal'), true);
-    assert.equal(playerSrc.includes('BiliUserApi.sendWhisperVideoCardDetailed('), true);
+    assert.equal(videoShareHostSource().includes('seasonIdVal'), true);
+    assert.equal(videoShareHostSource().includes('BiliUserApi.sendWhisperVideoCardDetailed('), true);
   });
 });
 
@@ -25494,6 +25507,107 @@ describe('Suite 120: Portrait Story Comment & Favorite Count Display, Placeholde
       assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
     }
   });
+
+  it('restores Story right-rail share entry, freezes share target snapshots and sizes the 5-item rail for every viewport (#870)', () => {
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryActionCountRules.ets'), 'utf8');
+    const hostSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/VideoShareSheetHost.ets'), 'utf8');
+    const shareRulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/VideoShareRules.ets'), 'utf8');
+    const layoutSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerControlLayout.ets'), 'utf8');
+
+    // Story right rail must expose a stable share button alongside the existing 4 items (5-item rail)
+    assert.equal(storySrc.includes("id('story_share_btn')"), true);
+    assert.equal(storySrc.includes("$r('sys.symbol.arrowshape_turn_up_right')"), true);
+    assert.equal(storySrc.includes("accessibilityText('分享')"), true);
+    assert.equal(storySrc.includes('this.openStoryShareSheet(item)'), true);
+    assert.equal(storySrc.includes('VideoShareSheetHost({'), true);
+    assert.equal(storySrc.includes('buildVideoShareTarget('), true);
+    assert.equal(storySrc.includes("'转发与分享', 580, 0.76"), true);
+    assert.equal(storySrc.includes('if (this.shareSheetOpen) {'), true);
+    assert.equal(hostSrc.includes('PlayerShareSheetView({'), true);
+    assert.equal(hostSrc.includes('submitShareToDynamic()'), true);
+    assert.equal(hostSrc.includes('submitShareToWhisper('), true);
+    assert.equal(hostSrc.includes('triggerSystemShareCard()'), true);
+    assert.equal(hostSrc.includes('triggerShareWechatCard()'), true);
+    assert.equal(hostSrc.includes('this.onRequestClose();'), true);
+
+    // Pure share target rules: UGC season is NOT bangumi; bangumi ep URL, AV fallback and resolved metadata override work
+    const baseCard = {
+      id: 'story_share_1', bvid: 'BV1WxCuzbEyz', aid: 1081900, cid: 44220876364,
+      title: 'Story 竖屏示例', cover: 'https://i0.hdslb.com/base.jpg', ownerName: 'UP 原昵称',
+      ownerMid: 12345, ownerFace: '', viewCount: 1000, danmakuCount: 10, likeCount: 1,
+      duration: 61, pubdate: 0, tname: '竖屏', badgeText: '', isLive: false, roomId: 0,
+      progressSec: 0, seasonId: 88
+    };
+    const ugcTarget = buildVideoShareTarget(
+      baseCard as never, 'BV1WxCuzbEyz', 'https://i0.hdslb.com/detail.jpg', 'UP 展示昵称', 75.6, 9
+    );
+    assert.equal(ugcTarget.isBangumi, false, 'UGC seasonId must not be treated as bangumi');
+    assert.equal(ugcTarget.bvid, 'BV1WxCuzbEyz');
+    assert.equal(ugcTarget.aid, 1081900);
+    assert.equal(ugcTarget.url, 'https://www.bilibili.com/video/BV1WxCuzbEyz');
+    assert.equal(ugcTarget.cover, 'https://i0.hdslb.com/detail.jpg');
+    assert.equal(ugcTarget.ownerName, 'UP 展示昵称');
+    assert.equal(ugcTarget.durationSec, 76);
+    assert.equal(ugcTarget.shareCount, 9);
+
+    const bangumiTarget = buildVideoShareTarget(
+      { ...baseCard, isBangumi: true, epId: 123456, bvid: 'BV1BANGUMI001' } as never,
+      '', '', '', 0, -4
+    );
+    assert.equal(bangumiTarget.isBangumi, true);
+    assert.equal(bangumiTarget.epId, 123456);
+    assert.equal(bangumiTarget.url, 'https://www.bilibili.com/bangumi/play/ep123456');
+    assert.equal(bangumiTarget.shareCount, 0);
+
+    // Missing bvid falls back to AV-derived BV; empty card stays safe
+    const derivedBv = avToBv(170001);
+    const aidOnly = buildVideoShareTarget(
+      { ...baseCard, bvid: '', aid: 170001, cover: '', ownerName: '' } as never,
+      '', '', '', 0, 0
+    );
+    assert.equal(aidOnly.bvid, derivedBv);
+    assert.equal(aidOnly.url, 'https://www.bilibili.com/video/' + derivedBv);
+    assert.equal(aidOnly.cover, '');
+    assert.equal(aidOnly.ownerName, '');
+    const itemFallback = buildVideoShareTarget(baseCard as never, '', '', '', 0, 0);
+    assert.equal(itemFallback.cover, 'https://i0.hdslb.com/base.jpg');
+    assert.equal(itemFallback.ownerName, 'UP 原昵称');
+    assert.equal(resolveVideoShareAid('', 0), 0);
+    assert.equal(buildVideoShareUrl('', 0, false, 0), '');
+    assert.equal(buildVideoShareUrl('', 170001, false, 0), 'https://www.bilibili.com/video/' + derivedBv);
+    assert.equal(resolveVideoShareDisplayCount(9, 1), 10);
+    assert.equal(resolveVideoShareDisplayCount(0, -2), 0);
+    assert.equal(EMPTY_VIDEO_SHARE_TARGET.url, '');
+
+    // 5-item rail geometry: ultra-short keeps only 3 count rows; standard/compact include all 5 labels
+    assert.equal(storyRailEstimatedHeightVp(true, true), 237);
+    assert.equal(storyRailEstimatedHeightVp(false, true), 301);
+    assert.equal(storyRailEstimatedHeightVp(false, false), 343);
+    const rail100 = storyScaledRailEstimatedHeight(343, false, 40, 11, 10);
+    assert.equal(rail100, 343);
+    const railUltra = storyScaledRailEstimatedHeight(237, true, 32, 9.5, 5);
+    assert.equal(railUltra, 237);
+    const rail125 = storyScaledRailEstimatedHeight(343, false, 50, 14, 13);
+    assert.ok(rail125 >= 430, '125% 5-item rail must reserve room for all labels and spacing');
+
+    assert.equal(rulesSrc.includes('return 237;'), true);
+    assert.equal(layoutSrc.includes('const itemCount: number = 5;'), true);
+    assert.equal(layoutSrc.includes('const itemCountWithLabel: number = ultraShortViewport ? 3 : 5;'), true);
+    assert.equal(storySrc.includes('this.storyRailHostPadV()'), true);
+    assert.equal(storySrc.includes('this.storyRailEstimatedHeight() + this.storyRailHostPadV() * 2'), true);
+
+    for (const [name, src] of [
+      ['StoryPage.ets', storySrc],
+      ['StoryActionCountRules.ets', rulesSrc],
+      ['VideoShareSheetHost.ets', hostSrc],
+      ['VideoShareRules.ets', shareRulesSrc],
+      ['PlayerControlLayout.ets', layoutSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
 });
 
 // ============================================================================
@@ -30237,8 +30351,8 @@ describe('Suite 146: ShareCardRules, ISO-18004 QR & ShareHelper Dual-Channel Pip
     assert.equal(rendererSrc.includes('generateBarcode.createBarcode('), true);
     assert.equal(sheetSrc.includes("id('player_share_system_btn')"), true);
     assert.equal(sheetSrc.includes("id('player_share_poster_btn')"), true);
-    assert.equal(playerSrc.includes('triggerSharePosterCard()'), true);
-    assert.equal(playerSrc.includes('onSharePosterCard: () =>'), true);
+    assert.equal(videoShareHostSource().includes('triggerSharePosterCard()'), true);
+    assert.equal(videoShareHostSource().includes('onSharePosterCard: () =>'), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     const files: Array<[string, string]> = [
@@ -31819,7 +31933,7 @@ describe('Suite 155: Whisper Video Share Resilience, Missing-Trailer Delivery & 
     assert.equal(msgApiSrc.includes('evaluated.authFailed'), true, 'sendImGrpcMessage must retry on grpc-status=16 UNAUTHENTICATED');
     assert.equal(authSrc.includes('shouldAcceptPolledAppKey('), true);
     assert.equal(playerSrc.includes('resolveWhisperShareCardMeta('), true);
-    assert.equal(playerSrc.includes('loadShareWhisperContacts('), true);
+    assert.equal(videoShareHostSource().includes('loadShareWhisperContacts('), true);
     assert.equal(sheetSrc.includes("id('player_share_reload_contacts_btn')"), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
@@ -33693,7 +33807,7 @@ describe('Suite 165: SDR Full-Color Capability Gating, Multi-Profile VPE Hardeni
     // Elevation: foldable outer->inner screen switch lazily subscribes system AI-HDR status
     assert.equal(setSrc.includes('private aiHdrSubscribed: boolean = false;'), true);
     assert.equal(setSrc.includes('if (!this.aiHdrSubscribed) {'), true);
-    assert.equal(setSrc.includes('this.aiHdrUnsub = SafeArea.subscribeSystemAiHdrStatus('), true);
+    assert.equal(setSrc.includes('this.aiHdrUnsub = subscribeColorCapabilityChange('), true);
 
     // Zero literal Emoji across all modified files
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
@@ -43609,7 +43723,7 @@ describe('Suite 217: WeChat OpenSDK Native Link Card Protocol, UTF-8 Byte Guards
     assert.equal(shareSheetSrc.includes("id('player_share_wechat_fallback_poster_btn')"), true);
     assert.equal(shareSheetSrc.includes("id('player_share_wechat_guide_box')"), true);
     assert.equal(playerSrc.includes("this.stack.pushPathByName('settings_wechat_share', null);"), true);
-    assert.equal(playerSrc.includes('WechatShareHelper.shareVideoCard(payload)'), true);
+    assert.equal(videoShareHostSource().includes('WechatShareHelper.shareVideoCard(payload)'), true);
     assert.equal(indexSrc.includes("name === 'settings_wechat_share'"), true);
     assert.equal(settingsPageSrc.includes("id('settings_wechat_share_row')"), true);
     assert.equal(simpleModeSrc.includes("if (id === 'wechat_share_card')"), true);
@@ -77963,8 +78077,8 @@ describe('Suite 410: Cross-Issue Synthesis & Sibling Elevation Regression (#769 
     assert.equal(msgApiSrc.includes('DiagLog.record(\'MSG\', \'im_share_list no_ak mid='), true);
     assert.equal(codecSrc.includes('export const BILI_IM_GRPC_PRIMARY_BASE: string = \'https://grpc.biliapi.net\';'), true);
     assert.equal(codecSrc.includes('export const BILI_IM_GRPC_FALLBACK_BASE: string = \'https://app.bilibili.com\';'), true);
-    // Only PlayerPage hosts the friend-share sheet; Story/Live do not mount a duplicate entry
-    assert.equal(playerSrc.includes('BiliUserApi.fetchWhisperShareContacts('), true);
+    // VideoShareSheetHost owns contacts for both video pages
+    assert.equal(videoShareHostSource().includes('BiliUserApi.fetchWhisperShareContacts('), true);
     assert.equal(storySrc.includes('fetchWhisperShareContacts'), false);
     assert.equal(liveSrc.includes('fetchWhisperShareContacts'), false);
 
@@ -78443,8 +78557,8 @@ describe('Suite 412: App access_key lifecycle, OAuth2 refresh & whisper share er
     assert.equal(indexSrc.includes('preferQrMode'), true);
 
     // PlayerPage & Share Sheet suppress duplicate Toast and expose player_share_app_auth_btn
-    assert.equal(playerSrc.includes('shouldSurfaceShareToastError(this.shareSheetOpen)'), true);
-    assert.equal(playerSrc.includes('isShareErrorAppAuthMissing(res.via, res.code)'), true);
+    assert.equal(videoShareHostSource().includes('shouldSurfaceShareToastError(this.sheetOpen)'), true);
+    assert.equal(videoShareHostSource().includes('isShareErrorAppAuthMissing(res.via, res.code)'), true);
     assert.equal(sheetSrc.includes("id('player_share_app_auth_btn')"), true);
     assert.equal(msgSrc.includes('runNonDestructiveAuthDiag'), false);
 
@@ -78758,7 +78872,7 @@ describe('Suite 414: Cross-Issue Synthesis & Sibling Elevation Regression (#828 
     assert.equal(rulesSrc.includes('classifyOAuth2InfoResponse('), true);
     assert.equal(authSrc.includes('oauth2/refresh_token'), true);
     assert.equal(authSrc.includes('shouldThrottleCookieConfirm('), true);
-    assert.equal(playerSrc.includes('isShareErrorAppAuthMissing(') || shareSrc.includes('isShareErrorAppAuthMissing('), true);
+    assert.equal(videoShareHostSource().includes('isShareErrorAppAuthMissing(') || shareSrc.includes('isShareErrorAppAuthMissing('), true);
     assert.equal(shareSrc.includes("id('player_share_app_auth_btn')") || playerSrc.includes("id('player_share_app_auth_btn')"), true);
     // #776 share contact failover remains intact after #829 credential lifecycle rework
     assert.equal(msgSrc.includes('BILI_IM_GRPC_PRIMARY_BASE'), true);
@@ -87521,5 +87635,374 @@ describe('Suite 473: Shell and appearance integration (#872 / #873 / #895 / #896
       assert.equal(/[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(source), false, file);
       assert.equal(/[A-Z]:\\(?:project|Users)\\/i.test(source), false, file);
     }
+  });
+});
+
+// ============================================================================
+// Suite 474: Large-screen click-to-fullscreen option (#876)
+// ============================================================================
+describe('Suite 474: Large-screen click-to-fullscreen option (#876)', () => {
+  const baseInput = {
+    enabled: true,
+    isLargeScreen: true,
+    isMultiWindow: false,
+    hasCommentJump: false,
+    audioOnlyMode: false
+  };
+
+  it('resolves direct fullscreen only for enabled large-screen single-window video entry', () => {
+    assert.equal(playerShouldEnterLargeScreenDirectFullscreen(baseInput), true);
+    assert.equal(playerShouldEnterLargeScreenDirectFullscreen({ ...baseInput, enabled: false }), false);
+    assert.equal(playerShouldEnterLargeScreenDirectFullscreen({ ...baseInput, isLargeScreen: false }), false);
+    assert.equal(playerShouldEnterLargeScreenDirectFullscreen({ ...baseInput, isMultiWindow: true }), false);
+    assert.equal(playerShouldEnterLargeScreenDirectFullscreen({ ...baseInput, hasCommentJump: true }), false);
+    assert.equal(playerShouldEnterLargeScreenDirectFullscreen({ ...baseInput, audioOnlyMode: true }), false);
+    assert.equal(playerShouldEnterLargeScreenDirectFullscreen({
+      enabled: true,
+      isLargeScreen: false,
+      isMultiWindow: false,
+      hasCommentJump: false,
+      audioOnlyMode: false
+    }), false, 'phone must keep existing split/no-auto-fullscreen behavior');
+  });
+
+  it('wires default/off, prefs domain, telemetry, backup, reset and settings search coherently', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.largeScreenDirectFullscreen, false, 'default must stay off to preserve existing split layout');
+    assert.equal(classifyPrefsFieldDomain('largeScreenDirectFullscreen'), 'playback');
+    assert.equal(PREFS_TELEMETRY_PRIMITIVE_KEYS.includes('largeScreenDirectFullscreen'), true);
+
+    const changed = computeChangedPrefsDomains(def, { ...def, largeScreenDirectFullscreen: true });
+    assert.equal(changed.any, true);
+    assert.equal(changed.playback, true);
+    assert.equal(changed.general, false);
+
+    const reset = buildResetAppSettings({ ...def, largeScreenDirectFullscreen: true }, def, defaultPrefsResetOptions());
+    assert.equal(reset.largeScreenDirectFullscreen, false);
+
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    assert.equal(backupSrc.includes("'largeScreenDirectFullscreen'"), true);
+    assert.equal(PrefsStore.knownSettingKeys().includes('largeScreenDirectFullscreen'), true);
+    assert.equal(
+      inspectCloudBackupJson(
+        JSON.stringify({ schemaVersion: 1, kind: 'settings', settings: { largeScreenDirectFullscreen: true } }),
+        PrefsStore.knownSettingKeys()
+      ).unknownSettingCount,
+      0
+    );
+
+    const registryItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_large_screen_direct_fullscreen');
+    assert.ok(registryItem !== undefined, 'sr_player_large_screen_direct_fullscreen must exist');
+    assert.equal(registryItem!.route, 'settings_player');
+    assert.equal(registryItem!.anchorId, 'large_screen_direct_fs');
+    assert.equal(registryItem!.simpleId, 'play_settings');
+    assert.ok(matchSettingsSearchRank(registryItem!, '大屏模式', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(registryItem!, '直接全屏', true, false) > 0);
+  });
+
+  it('guards settings row, prefs load merge and VOD/live player entry wiring', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const domainsSrc = read('entry/src/main/ets/core/storage/PrefsDomains.ets');
+    const teleSrc = read('entry/src/main/ets/core/storage/PrefsTelemetryRules.ets');
+    const settingsSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const rulesSrc = read('entry/src/main/ets/feature/player/PlayerAutoRotateRules.ets');
+
+    assert.equal(prefsSrc.includes('largeScreenDirectFullscreen: boolean;'), true);
+    assert.equal(prefsSrc.includes("out.largeScreenDirectFullscreen = mergeBool('largeScreenDirectFullscreen', def.largeScreenDirectFullscreen);"), true);
+    assert.equal(domainsSrc.includes("'largeScreenDirectFullscreen'"), true);
+    assert.equal(teleSrc.includes("'largeScreenDirectFullscreen'"), true);
+
+    assert.equal(settingsSrc.includes("title: '大屏模式点击视频直接全屏'"), true);
+    assert.equal(settingsSrc.includes(".id('settings_player_large_screen_direct_fullscreen_toggle')"), true);
+    assert.equal(settingsSrc.includes("c.largeScreenDirectFullscreen = v;"), true);
+    assert.equal(settingsSrc.includes("this.highlightAnchor === 'large_screen_direct_fs'"), true);
+    assert.equal(regSrc.includes("id: 'sr_player_large_screen_direct_fullscreen'"), true);
+
+    assert.equal(rulesSrc.includes('export function playerShouldEnterLargeScreenDirectFullscreen('), true);
+    assert.equal(playerSrc.includes('playerShouldEnterLargeScreenDirectFullscreen({'), true);
+    assert.equal(playerSrc.includes('enabled: cfg.largeScreenDirectFullscreen,'), true);
+    assert.equal(liveSrc.includes('playerShouldEnterLargeScreenDirectFullscreen({'), true);
+    assert.equal(liveSrc.includes('enabled: cfg.largeScreenDirectFullscreen,'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const changedFiles: Array<[string, string]> = [
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsDomains.ets', domainsSrc],
+      ['PrefsTelemetryRules.ets', teleSrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', regSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['PlayerAutoRotateRules.ets', rulesSrc]
+    ];
+    for (const [name, src] of changedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      assert.equal(/C:\\Users\\|D:\\project\\/.test(src), false, name + ' must not embed local paths');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 475: System AI-HDR cold-start transient false recovery (#877)
+// ============================================================================
+describe('Suite 475: system AI-HDR cold-start transient false must not evict native HdrType.AIHDR (#877)', () => {
+  it('keeps first cold-start false pending, confirms after recheck, and keeps confirmed-off state sticky', () => {
+    const first = resolveSystemAiHdrProbeUpdate(false, null, false, false, 0);
+    assert.deepEqual(first, {
+      enabled: null,
+      done: false,
+      falseCount: 1,
+      changed: false,
+      pending: true,
+      scheduleRecheck: true
+    });
+
+    const push = resolveSystemAiHdrPushUpdate(false, first.enabled, first.done, false, true);
+    assert.deepEqual(push, {
+      enabled: null,
+      done: false,
+      falseCount: 0,
+      changed: false,
+      pending: true,
+      scheduleRecheck: false
+    });
+    // A later onStatusChange(false) is a real state change and must be honored
+    const laterOff = resolveSystemAiHdrPushUpdate(false, null, false, false, false);
+    assert.deepEqual(laterOff, {
+      enabled: false,
+      done: true,
+      falseCount: 1,
+      changed: true,
+      pending: false,
+      scheduleRecheck: false
+    });
+
+    const recheck = resolveSystemAiHdrProbeUpdate(false, null, false, false, first.falseCount);
+    assert.deepEqual(recheck, {
+      enabled: false,
+      done: true,
+      falseCount: 2,
+      changed: true,
+      pending: false,
+      scheduleRecheck: false
+    });
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, recheck.enabled, true, true, recheck.done), false);
+    // Confirmed-off must stay sticky across later probe/push false instead of reverting to optimistic pending
+    const confirmedOffProbe = resolveSystemAiHdrProbeUpdate(false, recheck.enabled, recheck.done, false, recheck.falseCount);
+    assert.deepEqual(confirmedOffProbe, {
+      enabled: false,
+      done: true,
+      falseCount: 3,
+      changed: false,
+      pending: false,
+      scheduleRecheck: false
+    });
+    const confirmedOffPush = resolveSystemAiHdrPushUpdate(false, recheck.enabled, recheck.done, false, true);
+    assert.equal(confirmedOffPush.enabled, false);
+    assert.equal(confirmedOffPush.done, true);
+    assert.equal(confirmedOffPush.pending, false);
+    const confirmedOffNull = resolveSystemAiHdrProbeUpdate(null, recheck.enabled, recheck.done, false, recheck.falseCount);
+    assert.equal(confirmedOffNull.enabled, false);
+    assert.equal(confirmedOffNull.done, true);
+
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, null, true, true, false), true);
+    const pendingPlan = resolvePureColorPlan({
+      rawMode: SDR_FULL_COLOR_AI_HDR,
+      nativeHdrActive: false,
+      vrActive: false,
+      audioOnly: false,
+      videoW: 1920,
+      videoH: 1080,
+      aiHdrSupported: true,
+      vpeHardwareSupported: true,
+      vpeRuntimeFailed: false,
+      aiHdrNativeReady: true
+    });
+    assert.deepEqual(pendingPlan, {
+      surfaceKind: 'direct',
+      hdrBrightness: 1.0,
+      hdrKind: 'aihdr',
+      wantWideGamut: false,
+      effectiveMode: SDR_FULL_COLOR_AI_HDR
+    });
+    assert.equal(shouldBypassVideoStageBlurForHdr(false, pendingPlan.effectiveMode), true);
+
+    const on = resolveSystemAiHdrProbeUpdate(true, null, false, false, 0);
+    assert.deepEqual(on, {
+      enabled: true,
+      done: true,
+      falseCount: 0,
+      changed: true,
+      pending: false,
+      scheduleRecheck: false
+    });
+    const pushOn = resolveSystemAiHdrPushUpdate(true, null, false, false);
+    assert.equal(pushOn.enabled, true);
+    assert.equal(pushOn.done, true);
+    assert.equal(pushOn.changed, true);
+
+    const off = resolveSystemAiHdrPushUpdate(false, on.enabled, on.done, false);
+    assert.deepEqual(off, {
+      enabled: false,
+      done: true,
+      falseCount: 1,
+      changed: true,
+      pending: false,
+      scheduleRecheck: false
+    });
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, off.enabled, true, true, off.done), false);
+    const bridgePlan = resolvePureColorPlan({
+      rawMode: SDR_FULL_COLOR_AI_HDR,
+      nativeHdrActive: false,
+      vrActive: false,
+      audioOnly: false,
+      videoW: 1920,
+      videoH: 1080,
+      aiHdrSupported: true,
+      vpeHardwareSupported: true,
+      vpeRuntimeFailed: false,
+      aiHdrNativeReady: false
+    });
+    assert.equal(bridgePlan.surfaceKind, 'vpe');
+    assert.equal(bridgePlan.effectiveMode, SDR_FULL_COLOR_VPE_BT2020);
+
+    const strict = resolveSystemAiHdrProbeUpdate(false, null, false, true, 0);
+    assert.deepEqual(strict, {
+      enabled: false,
+      done: true,
+      falseCount: 1,
+      changed: true,
+      pending: false,
+      scheduleRecheck: false
+    });
+    const strictPush = resolveSystemAiHdrPushUpdate(false, null, false, true);
+    assert.equal(strictPush.enabled, false);
+    assert.equal(strictPush.done, true);
+
+    const keepTrue = resolveSystemAiHdrProbeUpdate(null, true, true, false, 0);
+    assert.equal(keepTrue.enabled, true);
+    assert.equal(keepTrue.done, true);
+    const unknownCompat = resolveSystemAiHdrProbeUpdate(null, null, false, false, 0);
+    assert.equal(unknownCompat.enabled, null);
+    assert.equal(unknownCompat.done, false);
+    assert.equal(unknownCompat.pending, true);
+  });
+
+  it('wires guarded probe/push reducers into controller and settings with pending-aware status text', async () => {
+    assert.equal(
+      sdrColorSysAiHdrStatusText(true, false, null, 1, false),
+      '系统状态待确认（将优先尝试系统 AI-HDR 通道）'
+    );
+    assert.equal(sdrColorSysAiHdrStatusText(true, false, null), '当前系统未开放该只读状态');
+
+    const rulesSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorRules.ets'), 'utf8');
+    const ctrlSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorController.ets'), 'utf8');
+    const setSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+
+    assert.equal(rulesSrc.includes('export function resolveSystemAiHdrProbeUpdate('), true);
+    assert.equal(rulesSrc.includes('export function resolveSystemAiHdrPushUpdate('), true);
+    assert.equal(ctrlSrc.includes('resolveSystemAiHdrProbeUpdate('), true);
+    assert.equal(ctrlSrc.includes('resolveSystemAiHdrPushUpdate('), true);
+    assert.equal(ctrlSrc.includes('export function applySystemAiHdrStatusPush('), true);
+    assert.equal(ctrlSrc.includes('keptPending=1'), true);
+    assert.equal(ctrlSrc.includes('if (upd.scheduleRecheck && compatProfile)'), true);
+    assert.equal(setSrc.includes('isSystemAiHdrProbeDone()'), true);
+    assert.equal(ctrlSrc.includes('applySystemAiHdrStatusPush(enabled, isInitial)'), true);
+
+    const mod = await import('../entry/src/main/ets/core/player/VideoColorController.ets');
+    assert.equal(typeof mod.resolveSystemAiHdrProbeUpdate, 'function');
+    assert.equal(typeof mod.resolveSystemAiHdrPushUpdate, 'function');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['VideoColorRules.ets', rulesSrc],
+      ['VideoColorController.ets', ctrlSrc],
+      ['SettingsPlayerPages.ets', setSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+
+function videoShareHostSource(): string {
+  return fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/VideoShareSheetHost.ets'), 'utf8');
+}
+
+describe('Playback integration (#870 / #876 / #877)', () => {
+  it('rejects delayed share callbacks after reopening, switching videos or changing accounts', () => {
+    const session = new VideoShareSession();
+    assert.equal(session.accepts(session.token(), -1, ''), false);
+    session.begin(7, 'first');
+    const original = session.token();
+    assert.equal(session.accepts(original, 7, 'first'), true);
+    assert.equal(session.accepts(original, 8, 'first'), false);
+    assert.equal(session.accepts(original, 7, 'second'), false);
+    session.begin(7, 'first');
+    assert.equal(session.accepts(original, 7, 'first'), false);
+    assert.equal(session.accepts(session.token(), 7, 'first'), true);
+  });
+
+  it('fits five actions between top controls and the bottom row across heights and control scales', () => {
+    for (const height of [320, 360, 380, 400, 480, 720, 900]) {
+      for (const pct of [65, 100, 125]) {
+        const ultra = height <= 380;
+        const compact = height <= 480;
+        const metrics = resolveStoryControlMetrics({
+          ultraShortViewport: ultra, compactViewport: compact, stageW: 390,
+          controlScalePct: pct, controlChromeStyle: 'default'
+        });
+        const rail = storyScaledRailEstimatedHeight(storyRailEstimatedHeightVp(ultra, compact), ultra,
+          metrics.orbSize, metrics.orbLabelFont, metrics.railItemSpace);
+        const bottom = metrics.botRowHeight + 30;
+        const scale = storyRailFitScale(height, 24, bottom, rail);
+        assert.ok(scale > 0 && scale <= 1);
+        assert.ok(rail * scale + 80 + bottom <= height + 0.001);
+        if (height >= 720) assert.equal(scale, 1);
+      }
+    }
+  });
+
+  it('keeps direct fullscreen out of restored sessions even on a large single window', () => {
+    assert.equal(playerShouldEnterLargeScreenDirectFullscreen({
+      enabled: true, isLargeScreen: true, isMultiWindow: false, hasCommentJump: false,
+      audioOnlyMode: false, restoringSession: true
+    }), false);
+  });
+
+  it('defers duplicate negative probes until the timer while accepting positive and native reports', () => {
+    assert.equal(shouldDeferAiHdrProbe(false, false, true), true);
+    assert.equal(shouldDeferAiHdrProbe(null, false, true), true);
+    assert.equal(shouldDeferAiHdrProbe(true, false, true), false);
+    assert.equal(shouldDeferAiHdrProbe(false, true, true), false);
+    assert.equal(shouldDeferAiHdrProbe(false, false, false), false);
+    assert.equal(resolveSystemAiHdrPushUpdate(false, true, true, false, true).enabled, true);
+    assert.equal(resolveSystemAiHdrProbeUpdate(false, true, true, false, 0).enabled, false);
+  });
+
+  it('shares one sheet implementation and one color subscription across playback surfaces', () => {
+    const read = (file: string) => fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets', file + '.ets'), 'utf8');
+    for (const page of ['feature/story/StoryPage', 'feature/player/PlayerPage']) {
+      const src = read(page);
+      assert.ok(src.includes('VideoShareSheetHost({'));
+      assert.ok(src.includes('currentSession: (): number =>'));
+      assert.ok(!src.includes('BiliUserApi.sendWhisperVideoCardDetailed('));
+    }
+    for (const page of ['feature/story/StoryPage', 'feature/player/PlayerPage', 'feature/live/LivePlayerPage',
+      'common/InAppPip', 'feature/settings/SettingsPlayerPages']) {
+      const src = read(page);
+      assert.ok(src.includes('subscribeColorCapabilityChange('));
+      assert.ok(!src.includes('SafeArea.subscribeSystemAiHdrStatus('));
+    }
+    assert.ok(read('feature/story/StoryMoreSheet').includes('buildVideoShareUrl('));
+    assert.ok(read('core/player/VideoColorController').includes('revision !== sysAiHdrRevision'));
+    assert.ok(videoShareHostSource().includes('this.session.accepts(generation, this.currentSession(), BiliHttp.authIdentityTag())'));
   });
 });

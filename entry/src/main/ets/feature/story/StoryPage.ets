@@ -59,6 +59,7 @@ import {
   ActiveContinuePayload,
   DanmakuItem,
   FavFolderItem,
+  LoginRouteParam,
   PlayStreamBundle,
   PlayerRouteParam,
   StoryRouteParam,
@@ -180,6 +181,8 @@ import {
 import { applyVideoNotInterested, COVER_MEMORY_READY, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
 import { StoryLockOverlay } from './StoryLockOverlay';
 import { StoryMoreSheetView, storyCopyVideoLink, storyToggleWatchLaterAction } from './StoryMoreSheet';
+import { VideoShareSheetHost } from '../player/VideoShareSheetHost';
+import { buildVideoShareTarget, EMPTY_VIDEO_SHARE_TARGET, VideoShareTarget } from '../player/VideoShareRules';
 import {
   resolveStoryToolSheetLayout,
   STORY_MORE_SHEET_MAX_VP,
@@ -394,6 +397,7 @@ import {
   storyLikeCountDelta,
   storyNormalizeCount,
   storyRailEstimatedHeightVp,
+  storyRailFitScale,
   storyRailHostWidthVp,
   storyRailNativeGlassScope,
   storyShouldPreloadFirstSlideMeta,
@@ -555,7 +559,9 @@ export struct StoryPage {
   @State private activeAcceptQualities: number[] = [];
   @State private qualitySheetOpen: boolean = false;
   @State private moreSheetOpen: boolean = false;
+  @State private shareSheetOpen: boolean = false;
   @State private sleepTimerSheetOpen: boolean = false;
+  @State private shareTarget: VideoShareTarget = EMPTY_VIDEO_SHARE_TARGET;
   @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
   @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
   @StorageLink(StorageKeys.PLAYER_SHOW_COVER) playerShowCover: boolean = PrefsStore.settings().playerShowCover;
@@ -1683,6 +1689,7 @@ export struct StoryPage {
       this.moreSheetOpen ||
       this.subtitleSheetOpen ||
       this.sponsorSheetOpen ||
+      this.shareSheetOpen ||
       this.sleepTimerSheetOpen;
   }
 
@@ -3518,8 +3525,12 @@ export struct StoryPage {
     return storyRailHostWidthVp(this.storyOrbSize());
   }
 
+  private storyRailHostPadV(): number {
+    return this.isUltraShortStoryViewport() ? 4 : 12;
+  }
+
   private storyRailHostHeight(): number {
-    return this.storyRailEstimatedHeight() + 24;
+    return this.storyRailEstimatedHeight() + this.storyRailHostPadV() * 2;
   }
 
   private isCommentGlassActive(): boolean {
@@ -3606,24 +3617,32 @@ export struct StoryPage {
   }
 
   /**
-   * 竖屏互动栏（点赞、评论、收藏、详情）整体距底视觉抬升高度：
+   * 竖屏互动栏（点赞、评论、收藏、分享、详情）整体距底视觉抬升高度：
    * - 默认稳定锚定在底部拇指舒适区（与左下角作者/标题信息区齐平，脱离底排发弹幕与进度条遮挡）；
    * - 仅当竖屏高画面（9:16 等，高度占舞台 ≥68% 且高宽比 ≥1.15）底边恰好切过最下方详情键时，
    *   才在有限范围（≤44vp）内微幅上移以避开「一半视频一半黑边」割裂；
    * - 4:3 / 1:1 / 3:4 / 16:9 等非满屏画面严禁跟随视频底边大幅上移至屏幕中上部，避免按钮漂移错位与遮挡字幕。
    */
-  private storyActionRailBottomOffset(item: VideoCardItem, rev: number): number {
+  private storyRailBaseBottom(): number {
     const padBottom: number = this.isCompactStoryViewport() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 8);
     const colSpace: number = this.isUltraShortStoryViewport() ? 4 : 6;
-    const baseBottom: number = padBottom + this.storyCtrlMetrics().botRowHeight + colSpace;
+    return padBottom + this.storyCtrlMetrics().botRowHeight + colSpace;
+  }
+
+  private storyRailScale(): number {
+    return storyRailFitScale(this.stageH, this.topInset, this.storyRailBaseBottom(), this.storyRailEstimatedHeight());
+  }
+
+  private storyActionRailBottomOffset(item: VideoCardItem, rev: number): number {
+    const baseBottom: number = this.storyRailBaseBottom();
     const baseLift: number = this.isUltraShortStoryViewport() ? 14 : (this.isCompactStoryViewport() ? 24 : 36);
-    const minBottom: number = baseBottom + baseLift;
     if (!Number.isFinite(this.stageH) || this.stageH <= 100) {
-      return minBottom;
+      return baseBottom + baseLift;
     }
     const topSafeEnd: number = Math.max(0, Number.isFinite(this.topInset) ? this.topInset : 0) + 56;
-    const railH: number = this.storyRailEstimatedHeight();
-    const maxBottom: number = Math.max(minBottom, Math.floor(this.stageH - topSafeEnd - railH));
+    const railH: number = this.storyRailEstimatedHeight() * this.storyRailScale();
+    const maxBottom: number = Math.max(baseBottom, Math.floor(this.stageH - topSafeEnd - railH));
+    const minBottom: number = Math.min(maxBottom, baseBottom + baseLift);
     const box: VideoRenderBox = this.slideRenderBox(item, rev);
     const videoBottomGap: number = this.slideVideoBottomGap(item, rev);
     if (videoBottomGap <= 2) {
@@ -4184,6 +4203,7 @@ export struct StoryPage {
     }
 
     const seq: number = ++this.sessionSeq;
+    this.shareSheetOpen = false;
     this.initialIndex = idx;
     this.currentIndex = idx;
     if (idx > this.furthestVisitedIndex) {
@@ -6206,6 +6226,8 @@ export struct StoryPage {
 
   aboutToDisappear(): void {
     this.flushStoryFavSelectionOnDismiss();
+    this.shareSheetOpen = false;
+    this.shareTarget = EMPTY_VIDEO_SHARE_TARGET;
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     this.reportActiveStoryHeartbeat(false, false);
     if (!this.startedWithInitialItems && this.items.length > 0) {
@@ -7001,6 +7023,36 @@ export struct StoryPage {
     this.syncStoryCommentStagePose(true, expanded, true);
   }
 
+  /**
+   * 打开 Story 竖屏转发与分享抽屉：
+   * - 在点击瞬间冻结当前条目的 BV/标题/封面/UP/时长快照，避免切条或详情回填导致分享对象漂移；
+   * - 同步复用播放页官方分享面板，提供转发动态、私信视频卡片、微信链接卡片、系统分享、封面图卡与复制入口。
+   */
+  private openStoryShareSheet(item: VideoCardItem): void {
+    if (this.shareSheetOpen) {
+      return;
+    }
+    const current: VideoCardItem | null = this.currentItem();
+    if (current === null || current.id !== item.id) {
+      return;
+    }
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    const duration: number = active !== null && active.itemId === current.id && active.durationMs > 0
+      ? active.durationMs : this.durationMs;
+    const target: VideoShareTarget = buildVideoShareTarget(
+      current, this.resolveItemBvid(current), this.resolvedSlideCover(current),
+      this.slideOwnerName(current, this.itemMetaRev), duration / 1000
+    );
+    if (target.url === '') {
+      Toast.info('分享链接尚未就绪');
+      return;
+    }
+    Haptics.tap();
+    this.moreSheetOpen = false;
+    this.shareTarget = target;
+    this.shareSheetOpen = true;
+  }
+
   private openDetailCurrent(startLandscapeFs: boolean = false): void {
     const it: VideoCardItem | null = this.currentItem();
     if (it === null) {
@@ -7723,6 +7775,37 @@ export struct StoryPage {
 
       Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+            .fontSize(this.storyCtrlMetrics().orbDetailIcon)
+            .fontColor([this.sRailIcon(inMaterialScope)])
+            .symbolShadow(this.sMinSymSh())
+        }
+        .width(this.storyOrbSize())
+        .height(this.storyOrbSize())
+        .borderRadius(this.storyOrbSize() / 2)
+        .backgroundColor(this.sRailBg(inMaterialScope))
+        .backgroundEffect(this.sRailEffect(inMaterialScope))
+        .border(this.sRailBorder(inMaterialScope))
+        .shadow(this.sRailShadow(inMaterialScope))
+        .systemMaterial(this.sRailMaterial(inMaterialScope))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+        if (!this.isUltraShortStoryViewport()) {
+          Text('分享')
+            .fontSize(this.storyCtrlMetrics().orbLabelFont)
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .textAlign(TextAlign.Center)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
+        }
+      }
+      .id('story_share_btn')
+      .accessibilityText('分享')
+      .onClick(() => { this.openStoryShareSheet(item); })
+
+      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
+        Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.info_circle'))
             .fontSize(this.storyCtrlMetrics().orbDetailIcon)
             .fontColor([this.sRailIcon(inMaterialScope)])
@@ -8348,7 +8431,7 @@ export struct StoryPage {
       }
       .width('100%')
       .height('100%')
-      .padding({ left: 6, right: 6, top: 12, bottom: 12 })
+      .padding({ left: 6, right: 6, top: this.storyRailHostPadV(), bottom: this.storyRailHostPadV() })
       .clip(false)
       .backgroundColor(Color.Transparent)
     }
@@ -8387,7 +8470,7 @@ export struct StoryPage {
       }
       .width(this.storyRailHostWidth())
       .height(this.storyRailHostHeight())
-      .padding({ left: 6, right: 6, top: 12, bottom: 12 })
+      .padding({ left: 6, right: 6, top: this.storyRailHostPadV(), bottom: this.storyRailHostPadV() })
       .clip(false)
       .backgroundColor(Color.Transparent)
     }
@@ -8466,7 +8549,7 @@ export struct StoryPage {
       onCopyLink: () => {
         const it: VideoCardItem | null = this.currentItem();
         this.moreSheetOpen = false;
-        if (it !== null) { storyCopyVideoLink(this.resolveItemBvid(it)); }
+        if (it !== null) { storyCopyVideoLink(this.resolveItemBvid(it), it.aid, it.isBangumi === true, it.epId ?? 0); }
       },
       onOpenDetail: () => { this.moreSheetOpen = false; this.openDetailCurrent(); },
       onOpenLandscapeFullscreen: () => { this.moreSheetOpen = false; this.openLandscapeFullscreenCurrent(); },
@@ -8817,7 +8900,7 @@ export struct StoryPage {
                     hasBottomNotice: this.shouldShowStoryNotice(item, this.itemMetaRev) ||
                       (this.itemMetaRev >= 0 && this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(item)),
                     actionRailBottomVp: this.storyActionRailBottomOffset(item, this.slotVisualRev),
-                    actionRailHeightVp: this.storyRailEstimatedHeight(),
+                    actionRailHeightVp: this.storyRailEstimatedHeight() * this.storyRailScale(),
                     actionRailWidthVp: this.storyOrbSize() + 18,
                     actionRailLeftSide: SmartGrip.isLeft(this.smartGripOn, this.smartGripSide),
                     pureProgressBarReserveVp: this.currentPureProgressReserveVp(),
@@ -9730,15 +9813,16 @@ export struct StoryPage {
                   })
                 }
 
-                // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 收藏 / 详情）：
+                // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 收藏 / 分享 / 详情）：
                 // 直接以真实尺寸通过 Edges 紧贴右侧（或智感握姿左侧）锚定并保持默认 HitTestMode，避免外层全宽 Transparent 容器把长按收藏事件穿透到下层倍速热区
                 Stack({ alignContent: Alignment.Center }) {
                   this.storyActionRailHost(item)
                 }
+                .scale({ x: this.storyRailScale(), y: this.storyRailScale(), centerY: '100%' })
                 .position(
                   SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)
-                    ? { left: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - 12) }
-                    : { right: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - 12) }
+                    ? { left: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - this.storyRailHostPadV() * this.storyRailScale()) }
+                    : { right: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - this.storyRailHostPadV() * this.storyRailScale()) }
                 )
                 .opacity(this.commentChromeOpacity)
                 .hitTestBehavior(HitTestMode.Default)
@@ -10013,6 +10097,31 @@ export struct StoryPage {
           buildSheetOpts: () => this.storyToolSheetOpts(() => {
             this.sleepTimerSheetOpen = false;
           }, true, '定时停止播放', 460, 0.58, true)
+        })
+        VideoShareSheetHost({
+          target: this.shareTarget,
+          open: this.shareSheetOpen,
+          currentSession: (): number => this.sessionSeq,
+          bottomInset: this.bottomInset,
+          onRequestClose: () => {
+            this.shareSheetOpen = false;
+          },
+          onOpenLogin: () => {
+            this.shareSheetOpen = false;
+            this.stack.pushPathByName('login', null);
+          },
+          onOpenAppAuthLogin: () => {
+            this.shareSheetOpen = false;
+            const loginParam: LoginRouteParam = { preferQrMode: 'app' };
+            this.stack.pushPathByName('login', loginParam);
+          },
+          onOpenWechatShareSettings: () => {
+            this.shareSheetOpen = false;
+            this.stack.pushPathByName('settings_wechat_share', null);
+          },
+          buildSheetOpts: () => this.storyToolSheetOpts(() => {
+            this.shareSheetOpen = false;
+          }, true, '转发与分享', 580, 0.76, true)
         })
         StorySubtitleSheetHost({
           open: $subtitleSheetOpen,
@@ -10414,6 +10523,10 @@ export struct StoryPage {
           this.sponsorSheetOpen = false;
           return true;
         }
+        if (this.shareSheetOpen) {
+          this.shareSheetOpen = false;
+          return true;
+        }
         if (this.sleepTimerSheetOpen) {
           this.sleepTimerSheetOpen = false;
           return true;
@@ -10647,6 +10760,10 @@ export struct StoryPage {
       }
       if (this.sponsorSheetOpen) {
         this.sponsorSheetOpen = false;
+        return true;
+      }
+      if (this.shareSheetOpen) {
+        this.shareSheetOpen = false;
         return true;
       }
       if (this.sleepTimerSheetOpen) {

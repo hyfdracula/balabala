@@ -196,6 +196,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'autoRotateReturnComments',
   'autoSystemPipOnBackground',
   'autoFullscreenOnEnter',
+  'largeScreenDirectFullscreen',
   'fullscreenOrientation',
   'verticalLandscapeFsBtn',
   'playerFsOrientSwitchBtn',

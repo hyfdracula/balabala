@@ -1,3 +1,4 @@
+import { buildVideoShareUrl } from '../player/VideoShareRules';
 import { Format } from '../../common/Format';
 import {
   LOCK_NON_PLAYER_PORTRAIT_DEFAULT,
@@ -127,8 +128,9 @@ export function storyToggleWatchLaterAction(bvid: string, aid: number = 0, curre
 }
 
 /** Story 抽屉快捷「复制视频链接」 */
-export function storyCopyVideoLink(bvid: string): void {
-  if (bvid !== '' && Format.copyText('https://www.bilibili.com/video/' + bvid)) {
+export function storyCopyVideoLink(bvid: string, aid: number, isBangumi: boolean, epId: number): void {
+  const url: string = buildVideoShareUrl(bvid, aid, isBangumi, epId);
+  if (url !== '' && Format.copyText(url)) {
     Haptics.success();
     Toast.ok('已复制视频链接');
   }

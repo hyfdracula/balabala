@@ -100,9 +100,8 @@ import {
 } from '../../common/NavRouteHelper';
 import { parseCutoutSnapshot, SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
 import { SleepTimerSheetHost, SleepTimerTopPill } from '../../common/SleepTimerSheet';
-import { WechatShareHelper, WechatShareLaunchOutcome } from '../../common/WechatShareHelper';
-import { ShareVideoPayload } from '../../common/ShareCardRules';
-import { ShareHelper } from '../../common/ShareHelper';
+import { VideoShareSheetHost } from './VideoShareSheetHost';
+import { buildVideoShareUrl, EMPTY_VIDEO_SHARE_TARGET, VideoShareTarget } from './VideoShareRules';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -144,8 +143,7 @@ import {
   VideoShotInfo,
   VideoStaffMember,
   VideoViewPoint,
-  WebRouteParam,
-  WhisperSessionItem
+  WebRouteParam
 } from '../../common/Types';
 import { VideoGalleryHelper, VideoGallerySaveResult } from '../../common/VideoGalleryHelper';
 import { resolvePlayerIntroViewCount } from '../../common/CoverViewCountPolicy';
@@ -163,17 +161,14 @@ import {
 } from '../../core/api/BiliStaffHelper';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { resolveWhisperShareCardMeta, WhisperShareMetaResolved } from '../../core/api/BiliImGrpcCodec';
-import { isShareErrorAppAuthMissing, shouldSurfaceShareToastError } from '../../core/api/BiliAppAuthRules';
 import {
   BiliUserApi,
   FavFoldersResult,
   OwnerCardStats,
   RelationActionResult,
-  RepostVideoResult,
   UpCollectionItem,
   UpCollectionsPage,
-  UpCollectionVideosPage,
-  WhisperSendResult
+  UpCollectionVideosPage
 } from '../../core/api/BiliUserApi';
 import {
   BangumiUserStatus,
@@ -758,6 +753,7 @@ import {
   PlayerPendingOrientDeferMode,
   PlayerWindowAutoFsDecision,
   playerCanAutoRotateFullscreen,
+  playerShouldEnterLargeScreenDirectFullscreen,
   playerResolveManualFsGravitySuppressTarget,
   playerShouldWatchGravityRotation,
   resolveAutoRotateModePatch,
@@ -829,7 +825,6 @@ import {
   PlayerFavPickSheetView,
   PlayerNoteSheetView,
   PlayerQualitySheetView,
-  PlayerShareSheetView,
   PlayerSpeedSheetView
 } from './PlayerMediaSheets';
 import { PlayerSponsorSheetView } from './PlayerSponsorSheet';
@@ -1580,16 +1575,7 @@ export struct PlayerPage {
   @State private likeCount: number = 0;
   @State private shareCount: number = 0;
   @State private shareSheetOpen: boolean = false;
-  @State private shareDraft: string = '';
-  @State private shareBusy: boolean = false;
-  @State private shareErrorMsg: string = '';
-  @State private shareErrorNeedsAppAuth: boolean = false;
-  @State private shareContactsLoading: boolean = false;
-  @State private shareWhisperContacts: WhisperSessionItem[] = [];
-  @State private shareSelectedContactMid: number = 0;
-  private shareContactsReqSeq: number = 0;
-  private shareContactsAuthTag: string = '';
-  private shareSubmitSeq: number = 0;
+  @State private shareTarget: VideoShareTarget = EMPTY_VIDEO_SHARE_TARGET;
   @State @Watch('syncCommentTabLabel') private comments: CommentItem[] = [];
   @State @Watch('syncCommentTabLabel') private commentServerTotal: number = 0;
   @State private commentSortMode: number = 3; // 3 按热度 | 2 按时间
@@ -3106,6 +3092,14 @@ export struct PlayerPage {
     this.storyOriginCid = 0;
     this.pendingPopToStoryOnPortrait = false;
     this.sessionFsOrientOverride = (this.param.startLandscapeFullscreen === true || this.enteredFromLandscape) ? 'landscape' : 'none';
+    const largeScreenDirectFs: boolean = playerShouldEnterLargeScreenDirectFullscreen({
+      enabled: cfg.largeScreenDirectFullscreen,
+      restoringSession: this.param.fromInAppPip === true || this.param.fromBgListen === true,
+      isLargeScreen: this.lastLargeScreen,
+      isMultiWindow: SafeArea.isCurrentMultiWindow(),
+      hasCommentJump: hasCommentJump || this.param.initialTab === 'comments',
+      audioOnlyMode: this.audioOnlyMode
+    });
     if (playerShouldEnterLandscapeFsOnAppear({
       enteredFromLandscape: this.enteredFromLandscape,
       canAutoRotate: this.canAutoRotateFullscreen(),
@@ -3120,7 +3114,8 @@ export struct PlayerPage {
       }
       void SafeArea.setFullscreenPlayer(true, false, true, cfg.autoRotatePlayer);
     } else if ((this.param.startLandscapeFullscreen === true ||
-      (cfg.autoFullscreenOnEnter && !hasCommentJump && playerShouldAllowAutoFullscreenWithAudioOnly(this.audioOnlyMode))) &&
+      (cfg.autoFullscreenOnEnter && !hasCommentJump && playerShouldAllowAutoFullscreenWithAudioOnly(this.audioOnlyMode)) ||
+      largeScreenDirectFs) &&
       !this.isFullscreen) {
       this.isFullscreen = true;
       this.infoPanelMounted = false;
@@ -5878,8 +5873,7 @@ export struct PlayerPage {
     this.coinPending = false;
     this.triplePending = false;
     this.watchLaterPending = false;
-    this.shareErrorMsg = '';
-    this.shareErrorNeedsAppAuth = false;
+    this.shareSheetOpen = false;
     this.resetSeasonSubscribeState();
     this.likeCount = 0;
     this.shareCount = 0;
@@ -13135,8 +13129,7 @@ export struct PlayerPage {
     this.coinPending = false;
     this.triplePending = false;
     this.watchLaterPending = false;
-    this.shareErrorMsg = '';
-    this.shareErrorNeedsAppAuth = false;
+    this.shareSheetOpen = false;
     this.seasonRelationSyncedBvid = '';
     this.stopCoinCharge();
     this.coinSheetOpen = false;
@@ -14759,6 +14752,7 @@ export struct PlayerPage {
   ): Promise<void> {
     this.sponsorFadeHost.cancel(false);
     const sessionSeq: number = this.sessionScope.nextSession();
+    this.shareSheetOpen = false;
     this.videoSessionSeq = sessionSeq;
     this.manualStartRequestedSeq = -1;
     this.sessionLoadInFlightSeq = sessionSeq;
@@ -15117,8 +15111,7 @@ export struct PlayerPage {
     this.coinPending = false;
     this.triplePending = false;
     this.watchLaterPending = false;
-    this.shareErrorMsg = '';
-    this.shareErrorNeedsAppAuth = false;
+    this.shareSheetOpen = false;
     if (!BiliHttp.hasLoginCookie()) {
       this.liked = false;
       this.coined = false;
@@ -15145,9 +15138,6 @@ export struct PlayerPage {
       this.bangumiFollowTouched = false;
       this.bangumiFollowServerSyncedSid = 0;
       this.syncBangumiFollowStatus(activeSid, this.videoSessionSeq);
-    }
-    if (this.shareSheetOpen) {
-      this.loadShareWhisperContacts(true);
     }
   }
 
@@ -16283,6 +16273,7 @@ export struct PlayerPage {
   ): Promise<void> {
     this.sponsorFadeHost.cancel(false);
     const sessionSeq: number = this.sessionScope.nextSession();
+    this.shareSheetOpen = false;
     this.videoSessionSeq = sessionSeq;
     this.manualStartRequestedSeq = -1;
     this.sessionLoadInFlightSeq = sessionSeq;
@@ -18570,8 +18561,7 @@ export struct PlayerPage {
     this.coinPending = false;
     this.triplePending = false;
     this.watchLaterPending = false;
-    this.shareErrorMsg = '';
-    this.shareErrorNeedsAppAuth = false;
+    this.shareSheetOpen = false;
     this.resetSeasonSubscribeState();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
@@ -18798,8 +18788,7 @@ export struct PlayerPage {
     this.coinPending = false;
     this.triplePending = false;
     this.watchLaterPending = false;
-    this.shareErrorMsg = '';
-    this.shareErrorNeedsAppAuth = false;
+    this.shareSheetOpen = false;
     this.resetSeasonSubscribeState();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
@@ -19099,8 +19088,7 @@ export struct PlayerPage {
     this.coinPending = false;
     this.triplePending = false;
     this.watchLaterPending = false;
-    this.shareErrorMsg = '';
-    this.shareErrorNeedsAppAuth = false;
+    this.shareSheetOpen = false;
     this.resetSeasonSubscribeState();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
@@ -22220,14 +22208,6 @@ export struct PlayerPage {
     })
   }
 
-  private currentShareUrl(): string {
-    if (this.detail !== null && this.detail.isBangumi === true && this.currentEpId > 0) {
-      return 'https://www.bilibili.com/bangumi/play/ep' + String(this.currentEpId);
-    }
-    const bv: string = this.currentBvid !== '' ? this.currentBvid : this.param.bvid;
-    return bv !== '' ? ('https://www.bilibili.com/video/' + bv) : '';
-  }
-
   private currentShareTitle(): string {
     return this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title;
   }
@@ -22240,128 +22220,8 @@ export struct PlayerPage {
     return this.detail !== null && this.detail.ownerName !== '' ? this.detail.ownerName : this.param.ownerName;
   }
 
-  private loadShareWhisperContacts(force: boolean = false): void {
-    if (this.param.isLive === true || !BiliHttp.hasLoginCookie()) {
-      this.shareContactsLoading = false;
-      return;
-    }
-    const authTag: string = BiliHttp.authIdentityTag();
-    if (this.shareContactsAuthTag !== '' && this.shareContactsAuthTag !== authTag) {
-      this.shareWhisperContacts = [];
-      this.shareSelectedContactMid = 0;
-    }
-    if (this.shareContactsLoading && !force) {
-      return;
-    }
-    this.shareContactsAuthTag = authTag;
-    this.shareContactsLoading = true;
-    const reqSeq: number = ++this.shareContactsReqSeq;
-    void BiliUserApi.fetchWhisperShareContacts(12).then((list: WhisperSessionItem[]) => {
-      if (this.pageDisposed || reqSeq !== this.shareContactsReqSeq) {
-        return;
-      }
-      this.shareWhisperContacts = list;
-      this.shareContactsLoading = false;
-      if (this.shareSelectedContactMid > 0) {
-        let stillExists: boolean = false;
-        for (let i = 0; i < list.length; i++) {
-          if (list[i].talkerId === this.shareSelectedContactMid) {
-            stillExists = true;
-            break;
-          }
-        }
-        if (!stillExists) {
-          this.shareSelectedContactMid = 0;
-        }
-      }
-    }).catch(() => {
-      if (!this.pageDisposed && reqSeq === this.shareContactsReqSeq) {
-        this.shareContactsLoading = false;
-      }
-    });
-  }
-
   private openShareSheet(): void {
-    Haptics.tap();
-    this.shareDraft = '';
-    this.shareSelectedContactMid = 0;
-    this.shareBusy = false;
-    this.shareErrorMsg = '';
-    this.shareErrorNeedsAppAuth = false;
-    this.shareSubmitSeq += 1;
-    this.shareSheetOpen = true;
-    this.loadShareWhisperContacts(false);
-  }
-
-  private bumpLocalShareStat(): void {
-    this.shareCount = Math.max(0, this.shareCount) + 1;
-    if (this.param.isLive !== true && (this.currentBvid !== '' || this.currentAid > 0)) {
-      void BiliVideoApi.reportShare(this.currentBvid, this.currentAid);
-    }
-  }
-
-  private submitShareToDynamic(): void {
-    if (this.shareBusy) {
-      return;
-    }
-    if (!BiliHttp.hasLoginCookie()) {
-      Toast.info('请先登录 B 站账号');
-      return;
-    }
-    const isBangumi: boolean = this.detail !== null && this.detail.isBangumi === true && this.currentEpId > 0;
-    const aidVal: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : this.param.aid);
-    const rid: number = isBangumi ? this.currentEpId : aidVal;
-    const dynType: number = isBangumi ? 4097 : 8;
-    if (rid <= 0) {
-      Toast.err('视频信息尚未就绪，请稍后重试');
-      return;
-    }
-    this.shareBusy = true;
-    this.shareErrorMsg = '';
-    this.shareErrorNeedsAppAuth = false;
-    const submitSeq: number = ++this.shareSubmitSeq;
-    const sessionSeq: number = this.videoSessionSeq;
-    Haptics.confirm();
-    void BiliUserApi.repostVideoToDynamic(rid, dynType, this.shareDraft).then((res: RepostVideoResult) => {
-      if (this.pageDisposed || submitSeq !== this.shareSubmitSeq || sessionSeq !== this.videoSessionSeq) {
-        return;
-      }
-      this.shareBusy = false;
-      if (res.ok) {
-        Haptics.success();
-        this.bumpLocalShareStat();
-        this.shareDraft = '';
-        this.shareErrorMsg = '';
-        this.shareErrorNeedsAppAuth = false;
-        this.shareSheetOpen = false;
-        AppStorage.setOrCreate('dynamicFeedRefreshTick', Date.now());
-        Toast.ok('已以视频卡片转发至 B 站动态');
-      } else {
-        const dynErr: string = res.message !== '' ? res.message : '转发动态失败';
-        this.shareErrorMsg = dynErr;
-        this.shareErrorNeedsAppAuth = false;
-        if (shouldSurfaceShareToastError(this.shareSheetOpen)) {
-          Toast.err(dynErr);
-        }
-      }
-    }).catch(() => {
-      if (!this.pageDisposed && submitSeq === this.shareSubmitSeq && sessionSeq === this.videoSessionSeq) {
-        this.shareBusy = false;
-        this.shareErrorMsg = '网络异常，转发动态失败';
-        this.shareErrorNeedsAppAuth = false;
-        if (shouldSurfaceShareToastError(this.shareSheetOpen)) {
-          Toast.err('网络异常，转发动态失败');
-        }
-      }
-    });
-  }
-
-  private submitShareToWhisper(target: WhisperSessionItem): void {
-    if (this.shareBusy || target.talkerId <= 0) {
-      return;
-    }
-    if (!BiliHttp.hasLoginCookie()) {
-      Toast.info('请先登录 B 站账号');
+    if (this.shareSheetOpen) {
       return;
     }
     const meta: WhisperShareMetaResolved = resolveWhisperShareCardMeta({
@@ -22382,276 +22242,31 @@ export struct PlayerPage {
       detailOwnerMid: this.detail !== null ? this.detail.ownerMid : 0,
       paramOwnerMid: this.param.ownerMid
     });
-    const seasonIdVal: number = meta.seasonId;
-    const aidVal: number = meta.aid > 0 ? meta.aid : bvToAv(this.currentBvid);
-    const draftSnap: string = this.shareDraft;
-    const submitSeq: number = ++this.shareSubmitSeq;
-    const sessionSeq: number = this.videoSessionSeq;
-    this.shareBusy = true;
-    this.shareErrorMsg = '';
-    this.shareErrorNeedsAppAuth = false;
-    Haptics.confirm();
-    void BiliUserApi.sendWhisperVideoCardDetailed(
-      target.talkerId,
-      aidVal,
-      meta.bvid,
-      this.currentShareTitle(),
-      this.currentShareCover(),
-      this.currentShareOwnerName(),
-      meta.ownerMid,
-      draftSnap,
-      meta.isBangumi,
-      meta.epId,
-      target.sessionType ?? 1,
-      seasonIdVal
-    ).then((res: WhisperSendResult) => {
-      if (this.pageDisposed || submitSeq !== this.shareSubmitSeq || sessionSeq !== this.videoSessionSeq) {
-        return;
-      }
-      this.shareBusy = false;
-      if (res.ok) {
-        Haptics.success();
-        this.bumpLocalShareStat();
-        this.shareDraft = '';
-        this.shareErrorMsg = '';
-        this.shareErrorNeedsAppAuth = false;
-        this.shareSelectedContactMid = 0;
-        this.shareSheetOpen = false;
-        const targetLabel: string = PrefsStore.formatUpName(target.talkerId, target.uname);
-        if (draftSnap.trim() !== '' && res.extraTextOk === false) {
-          Toast.info('视频卡片已发送给 ' + targetLabel + '（附言发送失败）');
-        } else {
-          Toast.ok('已转发视频卡片给 ' + targetLabel);
-        }
-      } else {
-        const errMsg: string = res.message !== '' ? res.message : '私信转发失败，请稍后重试';
-        this.shareErrorMsg = errMsg;
-        this.shareErrorNeedsAppAuth = isShareErrorAppAuthMissing(res.via, res.code);
-        if (shouldSurfaceShareToastError(this.shareSheetOpen)) {
-          Toast.err(errMsg);
-        }
-      }
-    }).catch(() => {
-      if (!this.pageDisposed && submitSeq === this.shareSubmitSeq && sessionSeq === this.videoSessionSeq) {
-        this.shareBusy = false;
-        this.shareErrorMsg = '网络异常，私信转发失败';
-        this.shareErrorNeedsAppAuth = false;
-        if (shouldSurfaceShareToastError(this.shareSheetOpen)) {
-          Toast.err('网络异常，私信转发失败');
-        }
-      }
-    });
-  }
-
-  private currentShareDurationSec(): number {
-    return this.detail !== null && this.detail.duration > 0
-      ? this.detail.duration
-      : Math.floor(this.durationMs / 1000);
-  }
-
-  private triggerSystemShareCard(): void {
-    const url: string = this.currentShareUrl();
+    const bv: string = meta.bvid !== '' ? meta.bvid : (meta.aid > 0 ? avToBv(meta.aid) : '');
+    const url: string = buildVideoShareUrl(bv, meta.aid, meta.isBangumi, meta.epId);
     if (url === '') {
       Toast.info('分享链接尚未就绪');
       return;
     }
     Haptics.tap();
-    this.shareSheetOpen = false;
-    void ShareHelper.shareVideoCard(
-      this.currentShareTitle(),
-      this.currentShareOwnerName(),
-      url,
-      this.currentShareCover(),
-      this.currentShareDurationSec(),
-      this.currentBvid,
-      this.detail !== null && this.detail.isBangumi === true,
-      this.param.isLive === true
-    ).then((ok: boolean) => {
-      if (ok && !this.pageDisposed) {
-        this.bumpLocalShareStat();
-      }
-    });
-  }
-
-  private buildCurrentSharePayload(url: string): ShareVideoPayload {
-    return {
+    this.shareTarget = {
       title: this.currentShareTitle(),
       ownerName: this.currentShareOwnerName(),
-      url: url,
-      coverUrl: this.currentShareCover(),
-      durationSec: this.currentShareDurationSec(),
-      bvid: this.currentBvid,
-      isBangumi: this.detail !== null && this.detail.isBangumi === true,
-      isLive: this.param.isLive === true
-    };
-  }
-
-  private triggerSharePosterCard(): void {
-    const url: string = this.currentShareUrl();
-    if (url === '') {
-      Toast.info('分享链接尚未就绪');
-      return;
-    }
-    Haptics.tap();
-    this.shareSheetOpen = false;
-    void ShareHelper.shareVideoPosterCard(this.buildCurrentSharePayload(url)).then((ok: boolean) => {
-      if (ok && !this.pageDisposed) {
-        this.bumpLocalShareStat();
-      }
-    });
-  }
-
-  private triggerShareWechatCard(): void {
-    const url: string = this.currentShareUrl();
-    if (url === '') {
-      Toast.info('分享链接尚未就绪');
-      return;
-    }
-    Haptics.tap();
-    this.shareSheetOpen = false;
-    const payload: ShareVideoPayload = this.buildCurrentSharePayload(url);
-    void WechatShareHelper.shareVideoCard(payload).then((res: WechatShareLaunchOutcome) => {
-      if (this.pageDisposed) {
-        return;
-      }
-      if (res.ok) {
-        this.bumpLocalShareStat();
-        Toast.ok(res.message);
-      } else if (res.status === 'not_configured') {
-        Toast.info(res.message);
-        this.openWechatShareSettingsPage();
-      } else if (res.status === 'wechat_not_installed') {
-        Toast.info('未检测到鸿蒙微信客户端，已改用封面图卡系统分享');
-        void ShareHelper.shareVideoPosterCard(payload).then((fallbackOk: boolean) => {
-          if (fallbackOk && !this.pageDisposed) {
-            this.bumpLocalShareStat();
-          }
-        });
-      } else if (res.status !== 'busy') {
-        Toast.err(res.message);
-      }
-    });
-  }
-
-  private openWechatShareSettingsPage(): void {
-    this.shareSheetOpen = false;
-    this.leaveFullscreenForSubPage();
-    this.stack.pushPathByName('settings_wechat_share', null);
-  }
-
-  @Builder
-  shareSheet() {
-    PlayerShareSheetView({
-      title: this.currentShareTitle(),
       cover: this.currentShareCover(),
-      ownerName: this.currentShareOwnerName(),
-      bvid: this.currentBvid,
-      durationSec: this.currentShareDurationSec(),
-      shareCount: this.shareCount,
-      isBangumi: (this.detail !== null && this.detail.isBangumi === true) ||
-        (this.detail === null && !this.switchedInPlace && this.param.isBangumi === true),
+      ownerMid: meta.ownerMid,
+      bvid: bv,
+      aid: meta.aid,
+      cid: this.currentCid,
+      isBangumi: meta.isBangumi,
       isLive: this.param.isLive === true,
-      loggedIn: BiliHttp.hasLoginCookie(),
-      shareDraft: this.shareDraft,
-      busy: this.shareBusy,
-      shareErrorMsg: this.shareErrorMsg,
-      shareErrorNeedsAppAuth: this.shareErrorNeedsAppAuth,
-      contactsLoading: this.shareContactsLoading,
-      whisperContacts: this.shareWhisperContacts,
-      selectedContactMid: this.shareSelectedContactMid,
-      bottomInset: this.bottomInset,
-      onDraftChange: (v: string) => {
-        this.shareDraft = v;
-        if (this.shareErrorMsg !== '') {
-          this.shareErrorMsg = '';
-          this.shareErrorNeedsAppAuth = false;
-        }
-      },
-      onRepostDynamic: () => {
-        this.submitShareToDynamic();
-      },
-      onSelectContact: (mid: number) => {
-        this.shareSelectedContactMid = mid;
-        this.shareErrorMsg = '';
-        this.shareErrorNeedsAppAuth = false;
-      },
-      onSendWhisperCard: (s: WhisperSessionItem) => {
-        this.submitShareToWhisper(s);
-      },
-      onReloadContacts: () => {
-        this.loadShareWhisperContacts(true);
-      },
-      onSystemShare: () => {
-        this.triggerSystemShareCard();
-      },
-      onSharePosterCard: () => {
-        this.triggerSharePosterCard();
-      },
-      onShareWechatCard: () => {
-        this.triggerShareWechatCard();
-      },
-      onOpenWechatShareSettings: () => {
-        this.openWechatShareSettingsPage();
-      },
-      onCopyLink: () => {
-        const link: string = this.currentShareUrl();
-        if (link !== '' && Format.copyText(link)) {
-          Haptics.success();
-          this.bumpLocalShareStat();
-          Toast.ok(this.param.isLive === true ? '已复制直播间链接' : '已复制视频链接');
-        }
-        this.shareSheetOpen = false;
-      },
-      onCopyTitleAndLink: () => {
-        const link: string = this.currentShareUrl();
-        const title: string = this.currentShareTitle();
-        const text: string = title !== '' ? ('【' + title + '】' + link) : link;
-        if (text !== '' && Format.copyText(text)) {
-          Haptics.success();
-          this.bumpLocalShareStat();
-          Toast.ok('已复制标题与视频链接');
-        }
-        this.shareSheetOpen = false;
-      },
-      onCopyBvid: () => {
-        if (this.currentBvid !== '' && Format.copyText(this.currentBvid)) {
-          Haptics.success();
-          Toast.ok('已复制 ' + this.currentBvid);
-        }
-        this.shareSheetOpen = false;
-      },
-      onOpenLogin: () => {
-        this.shareSheetOpen = false;
-        if (this.isFullscreen) {
-          this.isFullscreen = false;
-          this.infoPanelMounted = true;
-          this.panelFsOpacity = 1;
-          void SafeArea.setFullscreenPlayer(
-            false,
-            false,
-            false,
-            shouldAllowAutoRotateOnExitToNonPlayer(PrefsStore.settings().lockNonPlayerPortrait, true)
-          );
-        }
-        this.stack.pushPathByName('login', null);
-      },
-      onOpenAppAuthLogin: () => {
-        this.shareSheetOpen = false;
-        if (this.isFullscreen) {
-          this.isFullscreen = false;
-          this.infoPanelMounted = true;
-          this.panelFsOpacity = 1;
-          void SafeArea.setFullscreenPlayer(
-            false,
-            false,
-            false,
-            shouldAllowAutoRotateOnExitToNonPlayer(PrefsStore.settings().lockNonPlayerPortrait, true)
-          );
-        }
-        const loginParam: LoginRouteParam = { preferQrMode: 'app' };
-        this.stack.pushPathByName('login', loginParam);
-      }
-    })
+      epId: meta.epId,
+      seasonId: meta.seasonId,
+      durationSec: this.detail !== null && this.detail.duration > 0
+        ? this.detail.duration : Math.floor(this.durationMs / 1000),
+      shareCount: this.shareCount,
+      url: url
+    };
+    this.shareSheetOpen = true;
   }
 
   private handleLike(): void {
@@ -31360,15 +30975,30 @@ export struct PlayerPage {
               this.mountedSheetsMask |= 16384;
             })
         }
-        if (this.shareSheetOpen || (this.mountedSheetsMask & 32768) !== 0) {
-          Row().width(0).height(0)
-            .bindSheet($$this.shareSheetOpen, this.shareSheet(), this.cachedSheetOpts('share', this.shareSheetOpen, () => this.toolSheetOpts(() => {
-              this.shareSheetOpen = false;
-            }, '转发与分享', 580, 0.76)))
-            .onAppear(() => {
-              this.mountedSheetsMask |= 32768;
-            })
-        }
+        VideoShareSheetHost({
+          target: this.shareTarget,
+          open: this.shareSheetOpen,
+          bottomInset: this.bottomInset,
+          currentSession: (): number => this.videoSessionSeq,
+          onShared: () => { this.shareCount = Math.max(0, this.shareCount) + 1; },
+          onRequestClose: () => { this.shareSheetOpen = false; },
+          onOpenLogin: () => {
+            this.leaveFullscreenForSubPage();
+            this.stack.pushPathByName('login', null);
+          },
+          onOpenAppAuthLogin: () => {
+            this.leaveFullscreenForSubPage();
+            const loginParam: LoginRouteParam = { preferQrMode: 'app' };
+            this.stack.pushPathByName('login', loginParam);
+          },
+          onOpenWechatShareSettings: () => {
+            this.leaveFullscreenForSubPage();
+            this.stack.pushPathByName('settings_wechat_share', null);
+          },
+          buildSheetOpts: () => this.cachedSheetOpts('share', this.shareSheetOpen, () => this.toolSheetOpts(() => {
+            this.shareSheetOpen = false;
+          }, '转发与分享', 580, 0.76))
+        })
         if (this.subtitleSheetOpen || (this.mountedSheetsMask & 65536) !== 0) {
           PlayerSubtitleSheetHost({
             open: $subtitleSheetOpen, initialTab: this.subtitleSheetInitialTab,
