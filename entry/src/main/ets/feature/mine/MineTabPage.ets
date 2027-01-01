@@ -82,6 +82,7 @@ import {
   MineShortcutTile,
   mineShortcutSymbol
 } from './MineShortcutComponents';
+import { PurchasedCoursesEntry } from './PurchasedCoursesSheet';
 import { MineHistoryCard, MineHistoryEntry } from './MineHistoryCard';
 import { mergeLocalWatchProgressCards, resolveVideoCardAutoResumeMs } from './MineNavHelper';
 import { HISTORY_LOCAL_MERGE_WINDOW_SEC, mergeCloudHistoryWithRecentLocal } from './HistoryHelpers';
@@ -2653,7 +2654,11 @@ export struct MineTabPage {
                     .fontSize(Tokens.fsCaption)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.dim2)
-                  Blank()
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  PurchasedCoursesEntry()
+                    .margin({ right: 6 })
                   Row({ space: 4 }) {
                     SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
                       .fontSize(12)
@@ -2722,6 +2727,12 @@ export struct MineTabPage {
                   : { width: 0, color: Color.Transparent })
               }
               .width('100%')
+            } else if (this.isMineVisible('mine_profile')) {
+              Row() {
+                PurchasedCoursesEntry()
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.End)
             }
 
             // 3. 可自定义底部内容模块区（默认「历史记录」+「稍后再看」+「我的收藏」，支持自由增删与调整先后顺序）

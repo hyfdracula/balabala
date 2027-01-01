@@ -105,6 +105,7 @@ import { VideoShareSheetHost } from './VideoShareSheetHost';
 import { buildVideoShareUrl, EMPTY_VIDEO_SHARE_TARGET, VideoShareTarget } from './VideoShareRules';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SmartGrip } from '../../common/SmartGrip';
+import { playerAudioBarExtraVp } from '../../common/SafeAreaReservePolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { formatSubtitleTrackPlainLabel } from '../../common/SubtitleTrackRules';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
@@ -1093,6 +1094,9 @@ export struct PlayerPage {
 
   @StorageLink('topInset') @Watch('onSystemInsetsChange') topInset: number = 40;
   @StorageLink('sysStatusBarVp') sysStatusBarVp: number = 0;
+  @StorageProp(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageProp(StorageKeys.AUDIO_VIDEO_RETURN_MODE) audioVideoReturnMode: boolean = false;
+  @StorageProp(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
   @StorageLink('bottomInset') @Watch('onSystemInsetsChange') bottomInset: number = 20;
   @StorageLink('playerWinWidthVp') winWidthVp: number = Adaptive.currentWidthVp();
   @StorageLink('playerWinHeightVp') winHeightVp: number = Adaptive.currentHeightVp();
@@ -18977,7 +18981,7 @@ export struct PlayerPage {
         if (this.isFullscreen && (link.kind === 'mention' || targetKind === 'mention' || targetKind === 'space' ||
           targetKind === 'article' || targetKind === 'opus' || targetKind === 'dynamic' ||
           targetKind === 'lottery' || targetKind === 'upower_qa' || targetKind === 'upower' ||
-          targetKind === 'music_detail' || link.kind === 'word_search' || targetKind === 'word_search')) {
+          targetKind === 'music_detail' || targetKind === 'course' || link.kind === 'word_search' || targetKind === 'word_search')) {
           this.isFullscreen = false;
           this.abortFsCommentDrawerImmediate(false);
           this.infoPanelMounted = true;
@@ -30526,6 +30530,8 @@ export struct PlayerPage {
             .flexShrink(this.isStageGpuCompositing() ? 0 : 1)
             .width('100%')
             .height(this.panelMetrics.wideSplit ? '100%' : this.stageGpuCompPanelHeight())
+            .padding({ bottom: playerAudioBarExtraVp(this.bottomInset, this.audioActive && this.audioVideoReturnMode,
+              this.audioMiniRightMode, this.isFullscreen) })
             .margin({ top: this.stageGpuCompPanelMarginTop() })
             .zIndex(this.isStageGpuCompositing() ? 2 : 0)
             .backgroundColor(this.playerPanelOuterBackdrop())
@@ -30752,6 +30758,8 @@ export struct PlayerPage {
             .flexShrink(this.isStageGpuCompositing() ? 0 : 1)
             .width('100%')
             .height(this.panelMetrics.wideSplit ? '100%' : this.stageGpuCompPanelHeight())
+            .padding({ bottom: playerAudioBarExtraVp(this.bottomInset, this.audioActive && this.audioVideoReturnMode,
+              this.audioMiniRightMode, this.isFullscreen) })
             .margin({ top: this.stageGpuCompPanelMarginTop() })
             .zIndex(this.isStageGpuCompositing() ? 2 : 0)
             .backgroundColor(this.playerPanelOuterBackdrop())

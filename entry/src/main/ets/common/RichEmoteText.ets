@@ -550,7 +550,7 @@ export struct RichEmoteText {
     if (kind === 'lottery') {
       return $r('sys.symbol.gift');
     }
-    if (kind === 'video' || kind === 'bangumi') {
+    if (kind === 'video' || kind === 'bangumi' || kind === 'course') {
       return $r('sys.symbol.play_circle');
     }
     if (kind === 'live') {

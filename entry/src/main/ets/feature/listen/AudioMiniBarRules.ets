@@ -338,3 +338,8 @@ export function resolveAudioMiniRingValue(
   const ratio: number = clamp(safePos / durMs, 0, 1);
   return Math.round(ratio * 1000);
 }
+
+/** 后台听会话在新视频实际接管时由音频管理器清除。 */
+export function allowsAudioMiniBarOnRoute(route: string, videoReturnMode: boolean): boolean {
+  return route !== 'story' && route !== 'login' && (route !== 'player' || videoReturnMode);
+}

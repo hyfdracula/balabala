@@ -22,6 +22,7 @@ import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { DeviceGravityOrient, parseCutoutSnapshot, SafeArea } from '../../common/SafeArea';
 import { SleepTimerSheetHost, SleepTimerTopPill } from '../../common/SleepTimerSheet';
 import { SmartGrip } from '../../common/SmartGrip';
+import { playerAudioBarExtraVp } from '../../common/SafeAreaReservePolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -388,6 +389,9 @@ export struct LivePlayerPage {
   @Consume('stack') stack: NavPathStack;
 
   @StorageLink('topInset') @Watch('onSystemInsetsChange') topInset: number = 40;
+  @StorageProp(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageProp(StorageKeys.AUDIO_VIDEO_RETURN_MODE) audioVideoReturnMode: boolean = false;
+  @StorageProp(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
   @StorageLink('bottomInset') @Watch('onSystemInsetsChange') bottomInset: number = 20;
   @StorageLink(StorageKeys.CUTOUT_BOUNDS_VP) @Watch('onCutoutBoundsChange') cutoutBoundsVp: string = SafeArea.getCutoutBoundsVp();
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -6715,6 +6719,8 @@ export struct LivePlayerPage {
           .layoutWeight(1)
           .width('100%')
           .height(this.livePanelMetrics.wideSplit ? '100%' : undefined)
+          .padding({ bottom: playerAudioBarExtraVp(this.bottomInset, this.audioActive && this.audioVideoReturnMode,
+            this.audioMiniRightMode, this.isFullscreen) })
           .backgroundColor(this.livePanelSurfaceBg())
           .border({ width: { left: this.livePanelMetrics.wideSplit ? 0.5 : 0 }, color: this.pal.lineSoft })
           .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)

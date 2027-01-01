@@ -38,6 +38,7 @@ import {
   AUDIO_MINI_BAR_DOCK_GAP_VP,
   AudioMiniBarGeometry,
   AudioPlayerExpandPose,
+  allowsAudioMiniBarOnRoute,
   computeAudioMiniBarGeometry,
   computeAudioMiniSwipeExpandProgress,
   computeAudioPlayerExpandPose,
@@ -85,7 +86,7 @@ export struct AudioMiniBar {
   @StorageLink('audioDurMs') audioDurMs: number = 0;
   @StorageLink('audioQualityLabel') audioQualityLabel: string = '音频';
   @StorageLink('audioPlayerSheetOpen') @Watch('onMiniContextChanged') audioPlayerSheetOpen: boolean = false;
-  @StorageLink(StorageKeys.AUDIO_VIDEO_RETURN_MODE) audioVideoReturnMode: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_VIDEO_RETURN_MODE) @Watch('onMiniContextChanged') audioVideoReturnMode: boolean = false;
   @StorageLink(StorageKeys.AUDIO_MINI_EXPAND_REQ) @Watch('onExpandReqChanged') audioMiniExpandReq: number = 0;
   @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) @Watch('onMiniContextChanged') audioMiniRightMode: boolean =
     PrefsStore.settings().audioMiniRightMode;
@@ -422,10 +423,7 @@ export struct AudioMiniBar {
     if (!this.audioActive || this.playerFullscreenActive || this.bigImg !== '') {
       return false;
     }
-    if (this.navTopRoute === 'player' || this.navTopRoute === 'story' || this.navTopRoute === 'login') {
-      return false;
-    }
-    return true;
+    return allowsAudioMiniBarOnRoute(this.navTopRoute, this.audioVideoReturnMode);
   }
 
   private shouldShow(): boolean {

@@ -32,7 +32,7 @@ import {
 } from '../common/BigImageViewerRules';
 import { BigImageZoomPane } from '../common/BigImageZoomPane';
 import { BiliLinkNavigator } from '../common/BiliLinkNavigator';
-import { IncomingLinkPayload, ParsedBiliLink } from '../common/BiliLinkParser';
+import { resolveBiliWebRoute, IncomingLinkPayload, ParsedBiliLink } from '../common/BiliLinkParser';
 import { ClipboardLinkBanner } from '../common/ClipboardLinkBanner';
 import { QuietStartUpdateService } from '../core/update/QuietStartUpdateService';
 import { QuietStartUpdateHost } from '../feature/settings/QuietStartUpdateSheet';
@@ -2179,23 +2179,9 @@ struct Index {
         item: BiliLinkNavigator.buildSeedDynamic(link.dynamicId ?? '', '')
       };
       this.stack.pushPathByName('dynamic_detail', dynParam);
-    } else if (link.kind === 'lottery' || link.kind === 'upower_qa' || link.kind === 'upower' ||
-      link.kind === 'music_detail') {
-      const targetUrl: string = (link.webUrl !== undefined && link.webUrl !== '') ? link.webUrl : link.sourceUri;
-      if (targetUrl !== '') {
-        const webTitle: string = link.kind === 'lottery'
-          ? '互动抽奖'
-          : (link.kind === 'music_detail'
-            ? '音乐详情'
-            : (link.kind === 'upower_qa'
-              ? ((link.qaId !== undefined && link.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
-              : '充电专属'));
-        const webParam: WebRouteParam = {
-          url: targetUrl,
-          title: webTitle,
-          upMid: link.mid > 0 ? Math.floor(link.mid) : undefined,
-          qaId: (link.qaId !== undefined && link.qaId !== '') ? link.qaId : undefined
-        };
+    } else {
+      const webParam = resolveBiliWebRoute(link, link.sourceUri);
+      if (webParam !== null) {
         this.stack.pushPathByName('web_view', webParam);
       }
     }

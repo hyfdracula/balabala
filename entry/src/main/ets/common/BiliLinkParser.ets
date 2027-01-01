@@ -1,9 +1,18 @@
 import { Want } from '@kit.AbilityKit';
 import { avToBv, bvToAv } from '../core/net/Md5';
 import { extractMergedUrlParams, isBiliLotteryH5Url, normalizeLotteryH5Url } from './DynamicLotteryJumpHelper';
+import { WebRouteParam } from './Types';
+
+export const COURSE_PLAY_BASE: string = 'https://www.bilibili.com/cheese/play/';
+
+export function courseKeyFromUrl(url: string): string {
+  const match = stripQueryAndHash(url).toLowerCase().match(
+    /^https?:\/\/(?:(?:www|m)\.)?bilibili\.com\/cheese\/play\/((?:ss|ep)[1-9]\d*)\/?$/);
+  return match !== null && Number.isSafeInteger(Number(match[1].substring(2))) ? match[1] : '';
+}
 
 export interface ParsedBiliLink {
-  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'lottery' | 'upower_qa' | 'upower' | 'music_detail' | 'shortlink'
+  kind: string; // 'video' | 'bangumi' | 'course' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'lottery' | 'upower_qa' | 'upower' | 'music_detail' | 'shortlink'
   bvid: string;
   aid: number;
   cid: number;
@@ -497,6 +506,17 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   const startMs: number = mods[2];
   const basePath: string = stripQueryAndHash(clean);
   const lowerBase: string = basePath.toLowerCase();
+
+  // 课堂和番剧共用 ss/ep，但编号不互通。无效课堂编号也不能回落为番剧。
+  if (/^https?:\/\/(?:(?:www|m)\.)?bilibili\.com\/cheese\/play\//.test(lowerBase)) {
+    const key = courseKeyFromUrl(basePath);
+    if (key === '') {
+      return null;
+    }
+    const course = makeEmptyLink('course', clean);
+    course.webUrl = COURSE_PLAY_BASE + key;
+    return course;
+  }
 
   // 1. 优先识别路径或参数中的 BV 号（不抢占显式嵌套 URL 中的短链，先匹配外层路径与 bvid 参数）
   const pathBv: string = normalizeBvid(basePath);
@@ -1036,4 +1056,32 @@ export function extractRedirectUrlFromHtml(html: string, baseUrl: string): strin
 
 export function isShortLinkHostUrl(url: string): boolean {
   return isShortBiliHost(url);
+}
+
+/** 外部唤起、站内点击与网页初始地址共享同一组目标和标题。 */
+export function resolveBiliWebRoute(link: ParsedBiliLink, fallbackUrl: string, hint: string = ''): WebRouteParam | null {
+  let title: string = '';
+  if (link.kind === 'course') {
+    title = '课程详情';
+  } else if (link.kind === 'music_detail') {
+    title = '音乐详情';
+  } else if (link.kind === 'lottery') {
+    title = '互动抽奖';
+  } else if (link.kind === 'upower_qa') {
+    title = (link.qaId !== undefined && link.qaId !== '') ? '充电专属问答详情' : '充电专属问答';
+  } else if (link.kind === 'upower') {
+    title = '充电专属';
+  } else {
+    return null;
+  }
+  const url: string = link.webUrl || fallbackUrl;
+  if (url === '') {
+    return null;
+  }
+  return {
+    url: url,
+    title: hint !== '' && hint !== '网页链接' && !/^https?:\/\//i.test(hint) ? hint : title,
+    upMid: link.mid > 0 ? Math.floor(link.mid) : undefined,
+    qaId: link.qaId || undefined
+  };
 }

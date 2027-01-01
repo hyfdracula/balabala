@@ -73,7 +73,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '外观与显示',
     items: [
-      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片样式与首页封面比例、顶栏底栏与触感' },
+      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片样式与首页封面比例、顶栏底栏、动态更新数量与触感' },
       { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、分区域光感开关、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
       { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 70 款样式配色自由定制（含白框字标与纯线单色）' },
       { id: 'desktop_widget', title: '桌面小卡片', subtitle: '鸿蒙原生桌面服务卡片（哔哩推荐 2×2/2×4/4×4 与快捷直达 2×2/2×4）' }
@@ -302,9 +302,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dock_dyn_badge',
-    title: '动态标签新动态角标（默认关闭 / 数字角标 99+ / 精简红点）',
+    title: '动态更新数量（默认关闭 / 数字角标 99+ / 精简红点）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
-    keywords: '动态 动态标签 新动态 新增动态 动态角标 角标 红点 小红点 未读 未读数 数量 99+ 提示 导航栏 底栏 底部导航栏 清零 开关',
+    keywords: '动态 动态标签新动态角标 动态未读数 未读数量 更新条数 新动态数量 动态标签 新动态 新增动态 动态角标 角标 红点 小红点 未读 未读数 数量 99+ 提示 导航栏 底栏 底部导航栏 清零 开关',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'dock',

@@ -3228,7 +3228,7 @@ export struct SettingsDockCustomPage {
                     icon: $r('sys.symbol.bolt_fill'),
                     selectedId: normalizeDockDynamicBadgeMode(this.cfg.dockDynamicBadgeMode),
                     idPrefix: 'dock_chip_dynbadge',
-                    title: '动态标签新动态角标',
+                    title: '动态更新数量',
                     subtitle: dockDynamicBadgeModeDesc(this.cfg.dockDynamicBadgeMode),
                     options: DYNAMIC_BADGE_OPTIONS,
                     entered: this.entered,

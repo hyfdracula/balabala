@@ -324,7 +324,7 @@ export interface CommentJumpLink {
   key: string;
   title: string;
   url: string;
-  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'lottery' | 'upower_qa' | 'upower' | 'music_detail' | 'shortlink' | 'web' | 'mention' | 'view_picture' | 'word_search'
+  kind: string; // 'video' | 'bangumi' | 'course' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'lottery' | 'upower_qa' | 'upower' | 'music_detail' | 'shortlink' | 'web' | 'mention' | 'view_picture' | 'word_search'
   picUrls?: string[];
   picRid?: string;
   matchOccurrence?: number;

@@ -406,7 +406,7 @@ export class BiliVideoApi {
     });
   }
 
-  private static parsePlayUrlBundleFromData(d: Record<string, Object>, qn: number): PlayStreamBundle {
+  static parsePlayUrlBundleFromData(d: Record<string, Object>, qn: number): PlayStreamBundle {
     const acceptQ: number[] = [];
     const rawAq = d['accept_quality'];
     if (Array.isArray(rawAq)) {

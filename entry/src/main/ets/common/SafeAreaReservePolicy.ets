@@ -109,8 +109,7 @@ export function resolveSubPageBottomReserveVp(
   if (!audioBottomBarActive) {
     return baseReserve;
   }
-  const miniBarBottomMargin: number = Math.max(10, safeInset + 10);
-  const miniBarTopVp: number = miniBarBottomMargin + AUDIO_MINI_BAR_HEIGHT_VP;
+  const miniBarTopVp: number = playerAudioBarExtraVp(safeInset, true, false, false);
   return Math.max(baseReserve, miniBarTopVp + AUDIO_MINI_BAR_SUBPAGE_EXTRA_VP);
 }
 
@@ -280,4 +279,14 @@ export function bottomMaskTopLineColor(themeDark: boolean, pureBlackDark: boolea
     return pureBlackDark ? '#151922' : '#1B202B';
   }
   return '#EDF0F5';
+}
+
+/** 整个内容视窗止于横条上沿。全屏及侧边悬浮球不占行。 */
+export function playerAudioBarExtraVp(bottomInset: number, barActive: boolean, rightMode: boolean,
+  fullscreen: boolean): number {
+  if (!barActive || rightMode || fullscreen) {
+    return 0;
+  }
+  const safeInset: number = Number.isFinite(bottomInset) ? Math.max(0, bottomInset) : 20;
+  return safeInset + AUDIO_MINI_BAR_GAP_VP + AUDIO_MINI_BAR_HEIGHT_VP;
 }

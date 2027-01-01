@@ -1437,6 +1437,7 @@ import {
   isSocialBridgeHostName,
   mergeShortlinkModifiers,
   parseBiliLink,
+  resolveBiliWebRoute,
   unwrapSocialBridgeBiliUrl
 } from '../entry/src/main/ets/common/BiliLinkParser.ets';
 import {
@@ -3088,6 +3089,7 @@ import {
   resolveShellViewportBottomInsetVp,
   isShellDockAutoCollapsed,
   resolveSubPageAudioBottomMaskHeightVp,
+  playerAudioBarExtraVp,
   resolveSubPageBottomReserveVp
 } from '../entry/src/main/ets/common/SafeAreaReservePolicy.ets';
 import {
@@ -3625,6 +3627,7 @@ import {
   AUDIO_MINI_EXPAND_ANIM_DEFAULT,
   computeAudioMiniBarGeometry,
   computeAudioMiniSwipeExpandProgress,
+  allowsAudioMiniBarOnRoute,
   computeAudioPlayerExpandPose,
   computeAudioPlayerSwipeCollapseProgress,
   resolveAudioMiniRingValue,
@@ -3836,6 +3839,10 @@ import {
   simpleMineIdToModuleId,
   toggleMineModule
 } from '../entry/src/main/ets/feature/mine/MineModulesConfig.ets';
+import { CourseRequestScope, initialCourseLesson, parseCourseDetail, parsePurchasedCoursePage }
+  from '../entry/src/main/ets/core/api/PurchasedCourseRules.ets';
+import { resolveCourseStageLayout } from '../entry/src/main/ets/feature/mine/CourseLayoutRules.ets';
+
 import {
   ALL_MINE_SHORTCUTS,
   chunkMineShortcutRows,
@@ -4762,6 +4769,22 @@ describe('Suite 364: Home/Dynamic bottom-tab re-tap auto refresh opt-in switch (
 });
 
 describe('2. BiliLinkParser & module.json5 deep-link invariants', () => {
+  it('keeps purchased course IDs separate from bangumi and video IDs (#889)', () => {
+    for (const key of ['ss61', 'ep2425']) {
+      const url = 'https://www.bilibili.com/cheese/play/' + key;
+      for (const source of [url, '//m.bilibili.com/cheese/play/' + key + '?season_id=61&bvid=BV17x411w7KC',
+        'bilibili://main/h5awaken?url=' + encodeURIComponent(url)]) {
+        const course = parseBiliLink(source);
+        assert.equal(course?.kind, 'course');
+        assert.equal(course?.webUrl, url);
+        assert.equal(course?.seasonId, 0);
+        assert.equal(course?.epId, 0);
+      }
+      assert.equal(parseBiliLink('https://www.bilibili.com/bangumi/play/' + key)?.kind, 'bangumi');
+      assert.notEqual(parseBiliLink('https://example.org/cheese/play/' + key)?.kind, 'course');
+    }
+  });
+
   it('round-trips BV <-> av IDs and parses video/bangumi/shortlink/h5awaken URLs', () => {
     const bvid = avToBv(170001);
     assert.ok(bvid.startsWith('BV1'));
@@ -21443,6 +21466,56 @@ describe('Suite 97: Dock Dynamic Unread Badge Policy, Default-Off Switch & Share
     });
   });
 
+  it('uses a dot for updated authors and shows a number only for counted posts (#886)', () => {
+    const tracker = new DynamicUnreadStateTracker();
+    tracker.syncAccount('reader', '');
+    const render = () => {
+      const snap = tracker.getSnapshot();
+      return resolveDynamicBadgeRenderState('count', snap.unreadCount, snap.hasRedDot, false);
+    };
+    const portal = parseDynamicPortalUpdateFallback({
+      data: { up_list: { items: [{ has_update: true }, { has_update: true }] } }
+    });
+    tracker.applyPollResult('reader', portal, false, 100000);
+    assert.equal(render().dotOnly, true);
+    assert.equal(render().text, '');
+    tracker.applyPollResult('reader', parseDynamicPortalUpdateFallback({ data: { up_list: [] } }), false, 160000);
+    assert.equal(render().visible, false);
+
+    tracker.applyPollResult('reader', parseDynamicUpdateApiResult(
+      { data: { update_info: { type: 'count', item: { count: 5 } } } }, '', 'entrance'
+    ), false, 220000);
+    assert.equal(render().text, '5');
+    tracker.onEnterDynamicTab(221000);
+    assert.equal(render().visible, false);
+    assert.equal(tracker.recordFeedTopBaseline('reader', '101', 222000), '101');
+    tracker.applyPollResult('reader', parseDynamicUpdateApiResult(
+      { data: { update_num: 108, update_baseline: '209' } }, '101', 'feed_all_update'
+    ), false, 280000);
+    assert.equal(render().text, '99+');
+  });
+
+  it('finds the update count in both settings modes and exposes the row at the dock search anchor (#886)', () => {
+    const entry = SETTINGS_SEARCH_INDEX.find((item) => item.id === 'sr_dock_dyn_badge');
+    assert.ok(entry);
+    assert.equal(entry.basic, true);
+    assert.equal(entry.simpleId, 'appearance');
+    assert.equal(entry.route, 'settings_appearance');
+    assert.equal(entry.anchorId, 'dock');
+    for (const simple of [true, false]) {
+      for (const query of ['动态更新数量', '动态更新', '未读数量', '动态角标', '动态标签新动态角标']) {
+        assert.ok(matchSettingsSearchRank(entry, query, simple, true) > 0, query);
+      }
+    }
+    const appearance = SIMPLE_SETTINGS_GROUPS.flatMap((group) => group.items).find((item) => item.id === 'appearance');
+    assert.ok(appearance?.subtitle?.includes('动态更新数量'));
+    const src = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const dock = src.slice(src.indexOf("label: '顶栏与底栏'"), src.indexOf("this.recordAnchor('dock', n)"));
+    const row = dock.indexOf(".id('settings_appearance_dock_dyn_badge_row')");
+    assert.ok(row > 0 && row < dock.indexOf('if (!this.simpleSettingsMode)'));
+    assert.equal(dock.match(/settings_appearance_dock_dyn_badge_row/g)?.length, 1);
+  });
+
   it('enforces poll throttling, per-account isolation, 20s anti-rebound clear guard, and one-shot auto-refresh in tracker', () => {
     const tracker = new DynamicUnreadStateTracker();
     tracker.syncAccount('acc_1', '1000000000000000010');
@@ -28566,7 +28639,10 @@ describe('Suite 135: Discover Video Music, Opt-In Toggle & Whole-Repo Link Routi
     // Whole-repo music_detail elevation: BiliWebPage cookie/unwrap, Index external Want, RichEmoteText icon
     assert.equal(webSrc.includes('https://music.bilibili.com'), true);
     assert.equal(webSrc.includes("parsed.kind === 'music_detail'"), true);
-    assert.equal(indexSrc.includes("link.kind === 'music_detail'"), true);
+    assert.ok(indexSrc.includes('resolveBiliWebRoute(link, link.sourceUri)'));
+    const music = parseBiliLink('https://music.bilibili.com/h5/music-detail?music_id=MA471265943482274588');
+    assert.ok(music);
+    assert.equal(resolveBiliWebRoute(music, '')?.title, '音乐详情');
     assert.equal(richSrc.includes("if (kind === 'music_detail')"), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
@@ -69936,8 +70012,12 @@ describe('Suite 363: Repost Dynamic Stay-In-Place & Interactive Lottery In-App S
     // Link & WebView wiring
     assert.equal(parserSrc.includes('isBiliLotteryH5Url(basePath)'), true);
     assert.equal(clhSrc.includes("link.kind === 'lottery'"), true);
-    assert.equal(navSrc.includes("parsed.kind === 'lottery'"), true);
-    assert.equal(indexSrc.includes("link.kind === 'lottery'"), true);
+    assert.ok(navSrc.includes('resolveBiliWebRoute(parsed, cleanUrl, titleHint)'));
+    assert.ok(indexSrc.includes('resolveBiliWebRoute(link, link.sourceUri)'));
+    assert.ok(parserSrc.includes("link.kind === 'lottery'"));
+    const lottery = parseBiliLink('https://www.bilibili.com/h5/lottery/result?business_id=12345');
+    assert.ok(lottery);
+    assert.equal(resolveBiliWebRoute(lottery, '')?.title, '互动抽奖');
     assert.equal(richSrc.includes("if (kind === 'lottery')"), true);
     assert.equal(richSrc.includes('sys.symbol.gift'), true);
     assert.equal(webSrc.includes("'https://api.vc.bilibili.com'"), true);
@@ -88896,5 +88976,140 @@ describe('Suite 478: Glass and home hit testing (#874 / #875)', () => {
     for (const action of ['onOpenCompose', 'onOpenEmote', 'onOpenPic']) assert.ok(bar.includes('this.' + action + '()'));
     assert.equal(resolveCommentSendGlassActive(true, 'exquisite', true, false), false);
     assert.equal(resolveCommentTriggerBarGlassActive(true, 'exquisite', true), true);
+  });
+});
+
+describe('#878 后台听播放页避让', () => {
+  it('播放页放行后台听，保留普通听单和沉浸页限制', () => {
+    assert.equal(allowsAudioMiniBarOnRoute('player', true), true);
+    assert.equal(allowsAudioMiniBarOnRoute('player', false), false);
+    assert.equal(allowsAudioMiniBarOnRoute('story', true), false);
+    assert.equal(allowsAudioMiniBarOnRoute('login', true), false);
+    assert.equal(allowsAudioMiniBarOnRoute('', false), true);
+  });
+  it('仅待播横条补足高度与间距，接管、悬浮球和全屏不占位', () => {
+    assert.equal(playerAudioBarExtraVp(24, true, false, false), 90);
+    assert.equal(playerAudioBarExtraVp(24, false, false, false), 0);
+    assert.equal(playerAudioBarExtraVp(24, true, true, false), 0);
+    assert.equal(playerAudioBarExtraVp(24, true, false, true), 0);
+  });
+});
+
+describe('Mine purchased courses (#889)', () => {
+  it('reserves catalogue space on phone, cover screen, foldable, wide fold, tri-fold and tablet', () => {
+    for (const [width, height] of [[390, 740], [320, 580], [580, 360], [720, 780], [820, 640],
+      [980, 720], [1280, 800], [800, 1180]]) {
+      const layout = resolveCourseStageLayout(width, height);
+      if (width >= 600 && width > height) {
+        assert.deepEqual(layout, { split: true, height });
+      } else {
+        assert.equal(layout.split, false);
+        assert.equal(layout.height, Math.min(width * 9 / 16, height / 2));
+      }
+    }
+  });
+
+  it('requires playable rights, matches explicit lesson links, and keeps unopened lessons in the catalogue', () => {
+    const detail = parseCourseDetail({ code: 0, data: {
+      title: '课程', episodes: [
+        { id: 51, aid: 501, cid: 601, episode_can_view: true, playable: false, status: 2 },
+        { id: 52, aid: 502, cid: 602, playable: true, duration: 2223, label: '全集试看' },
+        { id: 53, aid: 503, cid: 603, playable: true, status: 2 },
+        { id: 54, aid: 504, playable: true }, { id: 52 }, null
+      ]
+    } });
+    assert.ok(detail);
+    assert.deepEqual(detail.lessons.map(item => item.playable), [false, true, true, false]);
+    assert.equal(detail.lessons[1].duration, 2223);
+    assert.equal(initialCourseLesson(detail.lessons, 'ss61'), 1);
+    assert.equal(initialCourseLesson(detail.lessons, 'ep51'), 0);
+    assert.equal(initialCourseLesson(detail.lessons, 'ep53'), 2);
+    assert.equal(initialCourseLesson(detail.lessons, 'ep99'), -1);
+    assert.equal(initialCourseLesson([], 'ss61'), -1);
+    assert.equal(parseCourseDetail({ code: -101, data: { episodes: [] } }), null);
+    assert.equal(parseCourseDetail({ code: 0, data: {} }), null);
+  });
+
+  it('reads the paid list, preserves server order and never uses avid as a course ID', () => {
+    const first = parsePurchasedCoursePage({ code: 0, data: { total: 12, data: [
+      { id: '61', aid: 170001, title: ' 日语 ', cover: '//i0.hdslb.com/a.jpg', update_info: '更新到第 2 课' },
+      { id: 61, title: 'duplicate' }, { aid: 1 }, { id: -1 }, { id: 0.5 }, null,
+      { id: 62, is_expired: true }, { id: 63, status: -3 }
+    ] } }, 1, []);
+    assert.ok(first);
+    assert.equal(first.hasMore, true);
+    assert.deepEqual(first.items.map(x => x.id), [61, 62, 63]);
+    assert.equal(first.items[0].title, '日语');
+    assert.equal(first.items[0].subtitle, '更新到第 2 课');
+    assert.equal(parseBiliLink(first.items[0].url)?.kind, 'course');
+    assert.equal(first.items[0].url, 'https://www.bilibili.com/cheese/play/ss61');
+    assert.equal(first.items[1].subtitle, '已过期');
+    assert.equal(first.items[2].url, '');
+    const second = parsePurchasedCoursePage({ code: 0, data: { total: 12, data: [
+      { id: 62 }, { id: 64, sub_title: '入门' }
+    ] } }, 2, first.items);
+    assert.deepEqual(second?.items.map(x => x.id), [61, 62, 63, 64]);
+    assert.equal(second?.items[3].subtitle, '入门');
+    assert.equal(second?.hasMore, false);
+    assert.equal(first.items.length, 3);
+    assert.deepEqual(parsePurchasedCoursePage({ code: 0, data: { total: 0, data: null } }, 1, first.items),
+      { items: [], hasMore: false });
+  });
+
+  it('distinguishes an empty account from expired login, partial and malformed responses', () => {
+    assert.deepEqual(parsePurchasedCoursePage({ code: 0, data: { total: 0, data: [] } }, 1, []),
+      { items: [], hasMore: false });
+    for (const raw of [null, { code: -101 }, { code: 0 }, { code: 0, data: {} },
+      { code: 0, data: { total: 5, data: [] } }, { code: 0, data: { data: [{ id: 'bad' }] } }]) {
+      assert.equal(parsePurchasedCoursePage(raw, 1, []), null);
+    }
+  });
+});
+
+describe('Course navigation and background listening (#878 / #889)', () => {
+  it('drops stale catalogue, page and stream results across rapid changes, account switches and dismissal', () => {
+    const scope = new CourseRequestScope();
+    scope.reset('reader');
+    const first = scope.token();
+    assert.equal(scope.isStale(first, 'reader'), false);
+    assert.equal(scope.isStale(first, 'other'), true);
+    scope.invalidate();
+    const next = scope.token();
+    assert.equal(scope.isStale(first, 'reader'), true);
+    assert.equal(scope.isStale(next, 'reader'), false);
+    scope.reset('other');
+    scope.reset('reader');
+    assert.equal(scope.isStale(next, 'reader'), true);
+    const visible = scope.token();
+    scope.invalidate();
+    assert.equal(scope.isStale(visible), true);
+  });
+
+  it('resolves clipboard, incoming and in-app course links to the same native content', () => {
+    const url = 'https://www.bilibili.com/cheese/play/ep123';
+    const match = matchLocalBiliFormat(url + '?bvid=BV17x411w7KC');
+    assert.equal(match?.kindLabel, '课程');
+    assert.equal(match?.preview, 'ep123');
+    assert.ok(match);
+    const route = resolveBiliWebRoute(match.parsed, '');
+    assert.equal(route?.url, url);
+    assert.equal(route?.title, '课程详情');
+    assert.equal(resolveBiliWebRoute(match.parsed, '', '试看')?.title, '试看');
+    for (const key of ['ep0', 'ss01', 'ep9007199254740992', 'ss22/extra']) {
+      assert.equal(parseBiliLink('https://m.bilibili.com/cheese/play/' + key + '?season_id=1'), null);
+    }
+  });
+
+  it('reserves the bar once on web_view and rejects invalid media IDs before playback', () => {
+    for (const mode of [true, false]) {
+      assert.equal(allowsAudioMiniBarOnRoute('web_view', mode), true);
+    }
+    assert.equal(playerAudioBarExtraVp(0, true, false, false) + 24, playerAudioBarExtraVp(24, true, false, false));
+    assert.equal(playerAudioBarExtraVp(-4, true, false, false), 66);
+    assert.equal(playerAudioBarExtraVp(NaN, true, false, false), 86);
+    const detail = parseCourseDetail({ code: 0, data: { episodes: [
+      { id: 1, playable: true, aid: 1.5, cid: 2 }, { id: 2, playable: 1, aid: 3, cid: 1e20 }
+    ] } });
+    assert.deepEqual(detail?.lessons.map(l => l.playable), [false, false]);
   });
 });

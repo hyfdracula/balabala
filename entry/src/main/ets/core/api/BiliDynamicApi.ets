@@ -1,7 +1,7 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
-import { ParsedBiliLink, parseBiliLink } from '../../common/BiliLinkParser';
+import { ParsedBiliLink, parseBiliLink, resolveBiliWebRoute } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import {
   hasCommercialUrlInText,
@@ -640,12 +640,11 @@ function extractRichTextJumpLinks(
     }
     const isGenericLabel: boolean = nodeText === '' || nodeText === '网页链接' || /^https?:\/\//i.test(nodeText);
     let title: string = nodeText !== '' ? nodeText : key;
-    if (parsed.kind === 'lottery' && isGenericLabel) {
-      title = '互动抽奖';
-    } else if (parsed.kind === 'upower_qa' && isGenericLabel) {
-      title = (parsed.qaId !== undefined && parsed.qaId !== '') ? '充电专属问答详情' : '充电专属问答';
-    } else if (parsed.kind === 'upower' && isGenericLabel) {
-      title = '充电专属';
+    if (isGenericLabel) {
+      const route = resolveBiliWebRoute(parsed, rawJump);
+      if (route !== null && route.title !== undefined) {
+        title = route.title;
+      }
     }
     out.push({
       key: key,

@@ -225,9 +225,9 @@ const DOCK_LAYOUT_OPTIONS: PickOption[] = [
 ];
 
 const DOCK_DYNAMIC_BADGE_OPTIONS: PickOption[] = [
-  { id: DOCK_DYNAMIC_BADGE_OFF, label: '关闭（默认）', desc: '保持原版清爽导航栏，不显示动态标签角标，也不发起后台更新检测' },
-  { id: DOCK_DYNAMIC_BADGE_COUNT, label: '数字角标', desc: '显示关注 UP 主新增动态数量（上限 99+），进入动态页自动清零' },
-  { id: DOCK_DYNAMIC_BADGE_DOT, label: '精简红点', desc: '有新动态时仅在动态图标右上角显示红点提示，弱化数字干扰' }
+  { id: DOCK_DYNAMIC_BADGE_OFF, label: '关闭（默认）', desc: '不显示角标，也不检查新动态' },
+  { id: DOCK_DYNAMIC_BADGE_COUNT, label: '数字角标', desc: dockDynamicBadgeModeDesc(DOCK_DYNAMIC_BADGE_COUNT) },
+  { id: DOCK_DYNAMIC_BADGE_DOT, label: '精简红点', desc: dockDynamicBadgeModeDesc(DOCK_DYNAMIC_BADGE_DOT) }
 ];
 
 const TABLET_NAV_MODE_OPTIONS: PickOption[] = [
@@ -2014,16 +2014,17 @@ export struct SettingsAppearancePage {
       .edgeEffect(EdgeEffect.Spring)
     } else if (this.activeSheet === 'dockDynBadge') {
       OptionSheetContent({
-        title: '动态标签新动态角标',
+        title: '动态更新数量',
         options: DOCK_DYNAMIC_BADGE_OPTIONS,
         selectedId: normalizeDockDynamicBadgeMode(this.cfg.dockDynamicBadgeMode),
         onPick: (id: string) => {
           const nextMode: DockDynamicBadgeMode = normalizeDockDynamicBadgeMode(id);
           this.save((c: AppSettings) => { c.dockDynamicBadgeMode = nextMode; });
           this.sheetOpen = false;
-          Toast.ok('动态标签角标已设为「' + dockDynamicBadgeModeLabel(nextMode) + '」');
+          Toast.ok('动态提醒已设为「' + dockDynamicBadgeModeLabel(nextMode) + '」');
         }
       })
+        .id('settings_appearance_dock_dyn_badge_sheet')
     } else if (this.activeSheet === 'startTab') {
       OptionSheetContent({
         title: '默认启动页',
@@ -2780,6 +2781,17 @@ export struct SettingsAppearancePage {
                     this.stack.pushPathByName('settings_dock_custom', null);
                   }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.bolt_fill'),
+                  title: '动态更新数量',
+                  subtitle: dockDynamicBadgeModeDesc(this.cfg.dockDynamicBadgeMode),
+                  valueText: dockDynamicBadgeModeLabel(this.cfg.dockDynamicBadgeMode),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dock', 540),
+                  onTap: () => { this.openSheet('dockDynBadge'); }
+                })
+                  .id('settings_appearance_dock_dyn_badge_row')
                 if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsLinkRow({
@@ -2916,18 +2928,6 @@ export struct SettingsAppearancePage {
                     }
                   })
                     .id('settings_appearance_dock_active_bg_toggle')
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.bolt_fill'),
-                    title: '动态标签新动态角标',
-                    subtitle: dockDynamicBadgeModeDesc(this.cfg.dockDynamicBadgeMode),
-                    valueText: dockDynamicBadgeModeLabel(this.cfg.dockDynamicBadgeMode),
-                    showArrow: false,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_dock', 540),
-                    onTap: () => { this.openSheet('dockDynBadge'); }
-                  })
-                    .id('settings_appearance_dock_dyn_badge_row')
                 }
                 SettingsDivider()
                 SettingsToggleRow({

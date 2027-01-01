@@ -1,6 +1,7 @@
 import { BiliEmoteApi, EmoteSegment } from '../core/api/BiliEmoteApi';
 import {
   isBiliShortHostName,
+  resolveBiliWebRoute,
   ParsedBiliLink,
   parseBiliLink,
   unwrapSocialBridgeBiliUrl
@@ -1009,18 +1010,14 @@ function friendlyLinkTitle(rawTitle: string, fallbackKey: string, parsed: Parsed
   const cleanTitle: string = rawTitle.trim();
   const isGenericOrRawUrl: boolean = cleanTitle === '' || cleanTitle === '网页链接' ||
     /^https?:\/\//i.test(cleanTitle) || /^(?:www|m|member)\.bilibili\.com\//i.test(cleanTitle);
-  if (parsed.kind === 'lottery' && isGenericOrRawUrl) {
-    return '互动抽奖';
-  }
-  if (parsed.kind === 'upower_qa' && isGenericOrRawUrl) {
-    const lowUrl: string = (parsed.webUrl ?? parsed.sourceUri).toLowerCase();
-    if ((parsed.qaId !== undefined && parsed.qaId !== '') || lowUrl.indexOf('qa-detail') >= 0) {
+  if (isGenericOrRawUrl) {
+    const route = resolveBiliWebRoute(parsed, fallbackKey);
+    if (parsed.kind === 'upower_qa' && (parsed.webUrl ?? parsed.sourceUri).toLowerCase().includes('qa-detail')) {
       return '充电专属问答详情';
     }
-    return '充电专属问答';
-  }
-  if (parsed.kind === 'upower' && isGenericOrRawUrl) {
-    return '充电专属';
+    if (route !== null && route.title !== undefined) {
+      return route.title;
+    }
   }
   return cleanTitle !== '' ? cleanTitle : fallbackKey;
 }

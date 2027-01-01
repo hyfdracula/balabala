@@ -114,12 +114,12 @@ export function dockDynamicBadgeModeLabel(raw: string): string {
 export function dockDynamicBadgeModeDesc(raw: string): string {
   const mode: DockDynamicBadgeMode = normalizeDockDynamicBadgeMode(raw);
   if (mode === DOCK_DYNAMIC_BADGE_COUNT) {
-    return '显示关注 UP 主新增动态数量（上限 99+），进入动态页自动清零';
+    return '登录后显示新动态条数（最多 99+），条数未知时显示红点，进入动态页清零';
   }
   if (mode === DOCK_DYNAMIC_BADGE_DOT) {
-    return '有新动态时仅在动态图标右上角显示红点提示，进入动态页自动清除';
+    return '登录后有新动态时只显示红点，进入动态页后清除';
   }
-  return '保持原版清爽导航栏，不显示动态角标也不发起后台检测（默认）';
+  return '登录后可在导航栏「动态」上显示更新条数或红点（默认关闭）';
 }
 
 export function formatDynamicUnreadBadgeText(count: number): string {
@@ -468,8 +468,10 @@ export class DynamicUnreadStateTracker {
     ) {
       return this.clearDisplayedOnly();
     }
-    const nextCount: number = Math.max(0, Math.floor(result.count));
-    const nextDot: boolean = nextCount === 0 && result.hasRedDot;
+    // portal 返回更新作者人数，只能判定是否有更新，不可当成动态条数。
+    const authorsOnly: boolean = result.source === 'portal_up_updates';
+    const nextCount: number = authorsOnly ? 0 : Math.max(0, Math.floor(result.count));
+    const nextDot: boolean = nextCount === 0 && (result.hasRedDot || (authorsOnly && result.count > 0));
     const changed: boolean = this.unreadCount !== nextCount || this.hasRedDot !== nextDot;
     this.unreadCount = nextCount;
     this.hasRedDot = nextDot;

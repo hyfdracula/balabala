@@ -1,7 +1,8 @@
 import { webview } from '@kit.ArkWeb';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
-import { ParsedBiliLink, parseBiliLink } from '../../common/BiliLinkParser';
+import { CourseDetailContent } from '../mine/CourseDetailContent';
+import { courseKeyFromUrl, ParsedBiliLink, parseBiliLink, resolveBiliWebRoute } from '../../common/BiliLinkParser';
 import { isBiliLotteryH5Url } from '../../common/DynamicLotteryJumpHelper';
 import { FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
@@ -78,6 +79,9 @@ export struct BiliWebPage {
   @State private loadProgress: number = 0;
   @State private isLoading: boolean = true;
   @State private loadError: string = '';
+  @State private courseRevision: number = 0;
+  @State private courseVisible: boolean = true;
+  private courseKey: string = '';
   @State private menuSheetOpen: boolean = false;
 
   private webCtrl: webview.WebviewController = new webview.WebviewController();
@@ -104,11 +108,11 @@ export struct BiliWebPage {
       clean = 'https://' + clean;
     }
     const parsed: ParsedBiliLink | null = parseBiliLink(clean);
-    if (parsed !== null &&
-      (parsed.kind === 'lottery' || parsed.kind === 'upower_qa' || parsed.kind === 'upower' ||
-        parsed.kind === 'music_detail') &&
-      parsed.webUrl !== undefined && parsed.webUrl !== '') {
-      return parsed.webUrl;
+    if (parsed !== null) {
+      const route = resolveBiliWebRoute(parsed, clean);
+      if (route !== null) {
+        return route.url;
+      }
     }
     return clean;
   }
@@ -255,6 +259,10 @@ export struct BiliWebPage {
   }
 
   private reloadCurrentPage(): void {
+    if (this.courseKey !== '') {
+      this.courseRevision++;
+      return;
+    }
     if (!this.controllerAttached) {
       return;
     }
@@ -390,7 +398,7 @@ export struct BiliWebPage {
     if (low.startsWith('http://') || low.startsWith('https://')) {
       const parsed: ParsedBiliLink | null = parseBiliLink(clean);
       if (parsed !== null &&
-        (parsed.kind === 'video' || parsed.kind === 'bangumi' || parsed.kind === 'live' ||
+        (parsed.kind === 'video' || parsed.kind === 'bangumi' || parsed.kind === 'course' || parsed.kind === 'live' ||
           parsed.kind === 'space' || parsed.kind === 'article' || parsed.kind === 'opus' ||
           parsed.kind === 'dynamic')) {
         void BiliLinkNavigator.open({
@@ -409,6 +417,8 @@ export struct BiliWebPage {
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
     const initial: string = this.normalizeInitialUrl(this.param.url);
     this.currentUrl = initial;
+    this.courseKey = courseKeyFromUrl(initial);
+    this.isLoading = this.courseKey === '';
     this.pageTitle = this.defaultTitleForUrl(initial);
     this.lastAuthTag = BiliHttp.authIdentityTag();
     this.webCtrl = new webview.WebviewController();
@@ -540,7 +550,14 @@ export struct BiliWebPage {
           }
 
           Stack({ alignContent: Alignment.Center }) {
-            Web({ src: '', controller: this.webCtrl })
+            if (this.courseKey !== '') {
+              CourseDetailContent({
+                courseKey: this.courseKey,
+                revision: this.courseRevision,
+                visiblePage: this.courseVisible
+              })
+            } else {
+              Web({ src: '', controller: this.webCtrl })
               .width('100%')
               .height('100%')
               .backgroundColor(Tokens.bg)
@@ -646,6 +663,7 @@ export struct BiliWebPage {
                   this.stack.pop();
                 }
               })
+            }
 
             if (this.isLoading && this.loadProgress < 35 && this.loadError === '') {
               Column({ space: 10 }) {
@@ -742,11 +760,14 @@ export struct BiliWebPage {
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onShown(() => {
+      this.courseVisible = true;
       SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
       const curAuth: string = BiliHttp.authIdentityTag();
       if (curAuth !== this.lastAuthTag) {
         this.lastAuthTag = curAuth;
-        this.reloadCurrentPage();
+        if (this.courseKey === '') {
+          this.reloadCurrentPage();
+        }
       }
       KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
         if (this.menuSheetOpen) {
@@ -766,6 +787,7 @@ export struct BiliWebPage {
       });
     })
     .onHidden(() => {
+      this.courseVisible = false;
       KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     })
     .onBackPressed(() => {

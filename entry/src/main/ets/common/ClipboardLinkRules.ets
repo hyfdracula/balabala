@@ -1,4 +1,5 @@
 import {
+  courseKeyFromUrl,
   isBiliShortHostName,
   ParsedBiliLink,
   parseBiliLink,
@@ -195,6 +196,9 @@ export function formatClipboardBiliKindLabel(kind: string): string {
   if (kind === 'shortlink') {
     return '分享短链';
   }
+  if (kind === 'course') {
+    return '课程';
+  }
   if (kind === 'bangumi') {
     return '番剧';
   }
@@ -224,6 +228,9 @@ export function formatClipboardBiliPreview(parsed: ParsedBiliLink): string {
   }
   if (parsed.kind === 'shortlink' && parsed.shortUrl !== '') {
     return parsed.shortUrl.replace(/^https?:\/\//i, '');
+  }
+  if (parsed.kind === 'course') {
+    return courseKeyFromUrl(parsed.webUrl || '');
   }
   if (parsed.kind === 'bangumi') {
     if (parsed.epId > 0) {
