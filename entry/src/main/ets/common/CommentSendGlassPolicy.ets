@@ -78,6 +78,27 @@ export function resolveCommentSendGlassActive(
   return resolveRegionGlassActive(hdsOn, materialQuality, glassCommentOn);
 }
 
+/** 常驻栏跟随评论区域，编辑器另需开启发送光感。 */
+export function resolveCommentTriggerBarGlassActive(
+  hdsOn: boolean,
+  materialQuality: string,
+  glassCommentOn: boolean
+): boolean {
+  return resolveRegionGlassActive(hdsOn, materialQuality, glassCommentOn);
+}
+
+export function resolveCommentTriggerBarFieldSpec(
+  hdsOn: boolean,
+  materialQuality: string,
+  glassCommentOn: boolean,
+  themeDark: boolean,
+  glassStrength: number,
+  surface2Hex: string
+): CommentComposerFieldSpec {
+  const active: boolean = resolveCommentTriggerBarGlassActive(hdsOn, materialQuality, glassCommentOn);
+  return resolveCommentComposerFieldSpec(active, themeDark, glassStrength, surface2Hex);
+}
+
 /**
  * 判定播放页底部右下/左下角悬浮圆钮是否启用原生 `Tabs(BarPosition.End)` + `ImmersiveMaterial`：
  * - `fabOrbKind === 'compose'`（评论页发评论圆钮）：需评论分区域光感开启，且「播放页信息区按钮沉浸光感」或

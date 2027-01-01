@@ -20,7 +20,7 @@ import {
   canRenderPullRefreshInScrollSpacer,
   shouldSuppressDuplicateOnRefreshing
 } from '../../common/PullRefreshIndicatorPolicy';
-import { resolveDynamicMediaSourceSize, stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
+import { stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
@@ -1228,7 +1228,6 @@ export struct DynamicUpFeedPane {
             .borderRadius(17)
             .objectFit(ImageFit.Cover)
             .autoResize(true)
-            .sourceSize(resolveDynamicMediaSourceSize('avatar_strip'))
             .backgroundColor(this.pal.surface2)
         }
 
@@ -1400,7 +1399,6 @@ export struct DynamicUpFeedPane {
                     .borderRadius(21)
                     .objectFit(ImageFit.Cover)
                     .autoResize(true)
-                    .sourceSize(resolveDynamicMediaSourceSize('avatar_strip'))
                     .backgroundColor(this.pal.surface2)
                     .border({ width: 2, color: this.pal.accent })
                   Text('直播')

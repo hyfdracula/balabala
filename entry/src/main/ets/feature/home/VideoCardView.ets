@@ -1246,7 +1246,6 @@ export struct VideoCardView {
               .borderRadius(17)
               .objectFit(ImageFit.Cover)
               .autoResize(true)
-              .sourceSize({ width: 128, height: 128 })
               .draggable(false)
               .backgroundColor(this.pal.surface2)
               .onError(() => {

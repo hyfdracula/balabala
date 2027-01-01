@@ -62,6 +62,7 @@ export struct OfficialVerifyBadge {
 
 /**
  * 通用圆形网络头像 + 右下角官方认证角标组件：
+ * - 合集头像可能是横向封面。固定方形解码会在 Cover 裁剪前压扁原图，旧缓存也须等比解码。
  * - 无认证时零额外角标节点；有认证时精确叠加在右下角且保持外框尺寸严格等于 avatarSize；
  * - 适配个人空间、视频详情、动态、专栏、搜索、关注/粉丝、我的、直播等所有非 CachedAvatarImage 头像场景。
  */
@@ -94,10 +95,6 @@ export struct VerifiedAvatarView {
           .borderRadius(this.avatarSize / 2)
           .objectFit(ImageFit.Cover)
           .autoResize(true)
-          .sourceSize({
-            width: Math.min(160, Math.max(96, Math.round(this.avatarSize * 3))),
-            height: Math.min(160, Math.max(96, Math.round(this.avatarSize * 3)))
-          })
           .backgroundColor(this.onDarkSurface ? '#33FFFFFF' : this.pal.surface2)
           .border(this.ringWidth > 0 ? { width: this.ringWidth, color: this.ringColor !== '' ? this.ringColor : '#CCFFFFFF' } : { width: 0 })
           .onError(() => {

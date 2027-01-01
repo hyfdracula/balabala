@@ -45,7 +45,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
-import { resolveDynamicMediaSourceSize, stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
+import { stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
 import {
   FLOATING_GLASS_INVERT_DEFAULT,
   FloatingGlassInvertMode,
@@ -4568,7 +4568,6 @@ export struct DynamicTabPage {
                   .borderRadius(21)
                   .objectFit(ImageFit.Cover)
                   .autoResize(true)
-                  .sourceSize(resolveDynamicMediaSourceSize('avatar_strip'))
                   .backgroundColor(this.pal.surface2)
                   .border({ width: 2, color: this.pal.accent })
                 Text('直播')
@@ -4709,7 +4708,6 @@ export struct DynamicTabPage {
             .borderRadius(17)
             .objectFit(ImageFit.Cover)
             .autoResize(true)
-            .sourceSize(resolveDynamicMediaSourceSize('avatar_strip'))
             .backgroundColor(this.pal.surface2)
         }
 

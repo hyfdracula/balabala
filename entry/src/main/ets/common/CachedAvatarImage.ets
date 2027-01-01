@@ -153,8 +153,8 @@ export struct CachedAvatarImage {
             .borderRadius(this.avatarSize / 2)
             .objectFit(ImageFit.Cover)
             .backgroundColor(this.pal.surface2)
+            .autoResize(true)
             .syncLoad(false)
-            .sourceSize({ width: 96, height: 96 })
             .onError(() => {
               this.handleLocalAvatarError();
             })
@@ -186,8 +186,8 @@ export struct CachedAvatarImage {
         .borderRadius(this.avatarSize / 2)
         .objectFit(ImageFit.Cover)
         .backgroundColor(this.pal.surface2)
+        .autoResize(true)
         .syncLoad(false)
-        .sourceSize({ width: 96, height: 96 })
         .flexShrink(0)
         .onError(() => {
           this.handleLocalAvatarError();

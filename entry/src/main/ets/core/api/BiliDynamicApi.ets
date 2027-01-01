@@ -738,7 +738,8 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
   const basicJumpUrl: string = basic !== null ? asStr(basic['jump_url']) : '';
   const authorMidRaw: number = author !== null ? asNum(author['mid']) : 0;
   const authorNameVal: string = author !== null ? asStr(author['name']) : '';
-  const authorFaceVal: string = author !== null ? Format.imgUrl(asStr(author['face']), 120) : '';
+  // 合集头像可来自横向封面，仅头像请求方形裁剪，剧集封面保留原比例。
+  const authorFaceVal: string = author !== null ? Format.avatarUrl(asStr(author['face']), 120) : '';
   const isPgcDynType: boolean = rawType === 'DYNAMIC_TYPE_PGC' || rawType === 'DYNAMIC_TYPE_PGC_UNION';
   const isAuthorSpaceUrl: boolean = authorJumpUrl.indexOf('space.bilibili.com') >= 0;
   const isPgcAuthor: boolean = authorType === 'AUTHOR_TYPE_PGC' ||
@@ -1155,8 +1156,8 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
     if (pgcTitle === '') {
       pgcTitle = text !== '' ? text : authorNameVal;
     }
-    if (pgcCover === '' && authorFaceVal !== '') {
-      pgcCover = authorFaceVal;
+    if (pgcCover === '' && author !== null) {
+      pgcCover = Format.imgUrl(asStr(author['face']), 720);
     }
     if (pgcBadge === '') {
       pgcBadge = '追剧';
@@ -1360,7 +1361,7 @@ export class BiliDynamicApi {
       const entry: DynamicUpItem = {
         mid: mid,
         uname: asStr(obj['uname'] ?? obj['name']),
-        face: Format.imgUrl(asStr(obj['face']), 120),
+        face: Format.avatarUrl(asStr(obj['face']), 120),
         hasUpdate: obj['has_update'] === true,
         isLive: liveHit !== undefined,
         roomId: liveHit !== undefined ? liveHit.roomId : 0,
@@ -1439,7 +1440,7 @@ export class BiliDynamicApi {
           const entry: DynamicLiveUpItem = {
             mid: mid,
             uname: asStr(obj['uname']),
-            face: Format.imgUrl(asStr(obj['face']), 120),
+            face: Format.avatarUrl(asStr(obj['face']), 120),
             roomId: roomId,
             title: Format.stripHtml(asStr(obj['title'])),
             cover: Format.imgUrl(asStr(obj['face']), 120)
@@ -1549,7 +1550,7 @@ export class BiliDynamicApi {
             const entry: DynamicLiveUpItem = {
               mid: mid,
               uname: asStr(obj['uname']),
-              face: Format.imgUrl(asStr(obj['face']), 120),
+              face: Format.avatarUrl(asStr(obj['face']), 120),
               roomId: roomId,
               title: Format.stripHtml(asStr(obj['title'])),
               cover: Format.imgUrl(asStr(obj['room_cover'] ?? obj['cover'] ?? obj['face']), 480)
@@ -2191,7 +2192,7 @@ export class BiliDynamicApi {
           authorMid: hostMid,
           authorName: authObj !== null && asStr(authObj['name']) !== '' ? asStr(authObj['name']) : fallbackAuthorName,
           authorFace: authObj !== null && asStr(authObj['face']) !== ''
-            ? Format.imgUrl(asStr(authObj['face']), 120)
+            ? Format.avatarUrl(asStr(authObj['face']), 120)
             : fallbackAuthorFace,
           pubTime: asStr(obj['pub_time']),
           pubAction: '发布了动态',

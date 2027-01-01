@@ -3733,6 +3733,7 @@ export struct HomeFeedCanvas {
               Column() {
                 Stack({ alignContent: Alignment.TopStart }) {
                   ForEach(this.visibleGridItems(), (item: VideoCardItem) => {
+                    // 仅在已定位的根 Stack 设置层级，避免外层 __Common__ 在首格重叠拦截点击和长按 (#875)。
                     MorphVideoCard({
                       item: item,
                       enableFollowBadge: this.tabId === 'rcmd',
@@ -3745,7 +3746,6 @@ export struct HomeFeedCanvas {
                       onNotInterested: this.cbOnNotInterested
                     })
                       .reuseId('morph_video_card')
-                      .zIndex(this.morphActive ? Math.max(1, 80 - this.lookupCardIndex(item.id)) : 0)
                   }, (item: VideoCardItem) => item.id)
 
                   if (this.dividerAfterIdx > 0) {

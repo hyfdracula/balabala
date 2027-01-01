@@ -1398,7 +1398,6 @@ export struct MorphVideoCard {
               .opacity(this.layoutMode === 'large' ? 1 : 0)
               .objectFit(ImageFit.Cover)
               .autoResize(true)
-              .sourceSize({ width: 128, height: 128 })
               .draggable(false)
               .backgroundColor(Tokens.surface2)
               .animation(this.morphAnim())
