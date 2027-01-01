@@ -6492,6 +6492,27 @@ describe('22. PlaybackTransport & SystemMediaBridge state machines (Dolby/HDR, P
     assert.equal(evaluatePrematureCompletedState({ ...base, liveStreamMode: true }), -1, 'live stream bypasses VOD EOF guard');
   });
 
+  it('delivers a finished episode to the loop policy when the native clock resets at EOF (#879)', () => {
+    const end = {
+      liveStreamMode: false, totalDurMs: 600000, hadUpstreamErr: false,
+      nativeCurMs: 0, lastKnownPosMs: 599870, seekPending: false, seekTargetMs: -1,
+      firstFrameEmitted: true, lastPosWallTs: 100000, currentSpeed: 1,
+      resumeAnchorPosMs: -1, resumeStartedTs: 0, resumeGuardUntilTs: 0, nowTs: 100130
+    };
+    assert.equal(evaluatePrematureCompletedState({ ...end, lastKnownPosMs: 591999 }), 591999);
+    assert.equal(evaluatePrematureCompletedState({ ...end, lastKnownPosMs: 592000 }), -1);
+    assert.equal(evaluatePrematureCompletedState(end), -1, 'do not rebuild and autoplay from zero');
+    assert.equal(evaluatePrematureCompletedState({ ...end, lastKnownPosMs: 120000 }), 120000);
+    assert.equal(evaluatePrematureCompletedState({ ...end, firstFrameEmitted: false }), 0,
+      'an initial position alone does not prove playback reached the end');
+    assert.equal(evaluatePrematureCompletedState({ ...end, seekPending: true, seekTargetMs: 0 }), 0,
+      'an explicit seek to the beginning is not a clock reset');
+    assert.equal(evaluatePrematureCompletedState({ ...end, nativeCurMs: 120000 }), 120000);
+    assert.equal(evaluatePrematureCompletedState({
+      ...end, resumeAnchorPosMs: 90000, resumeStartedTs: 100000, resumeGuardUntilTs: 108000
+    }), 90000, 'a fresh resume far from EOF still takes precedence');
+  });
+
   it('enforces foreground-return, AVSession cast-video invariant, and 9800005 bg-task recovery rules', () => {
     const fgBase = {
       needSurface: true,
@@ -14369,7 +14390,7 @@ describe('Suite 62: Card-to-Story Hero Transition when storyAutoAllVideos is ena
     const fillRect = storyComputeHeroStageRect(390, 844, 40, 20, 1920, 1080, 'fill', false, false, null);
     assert.deepEqual(fillRect, { left: 0, top: 0, width: 390, height: 844 });
     assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fill', false, false), 0);
-    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', true, false), landShift);
+    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', true, false), 0);
     assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', false, true), 0);
 
     const foldPort = storyComputeHeroStageRect(840, 760, 32, 16, 1080, 1920, 'fit', false, false, {
@@ -24974,6 +24995,32 @@ describe('Suite 116: Story Protocol Alignment, Dual-End App Cursor, Continuation
 // Suite 117: High UI Scale (>100%) Player Controls Non-Offset & Non-Clipping + LivePlayerPage #475 Coexistence (#495)
 // ============================================================================
 describe('Suite 117: High UI Scale (>100%) Player Controls Non-Offset & Non-Clipping + LivePlayerPage #475 Coexistence (#495)', () => {
+  it('anchors fullscreen subtitles to visible controls across stage heights (#899)', () => {
+    const base = {
+      stageH: 374, isFullscreen: true, isWideFullscreenBar: true, topPadVp: 12,
+      bottomPadVp: 14, ctrlTopRowH: 42, hasTopSecondRow: true, hasVrRow: false,
+      hasChapters: false, hasHighEnergy: false, useTwoRowBottomBar: true,
+      hideProgressBar: false, useNativeGlass: true, ctrlBotPlaySize: 44, ctrlBotFsHeight: 42
+    };
+    const floor = (overrides: Partial<typeof base> & { actionsOnTop?: boolean, sliderBlockSize?: number }) =>
+      geoPlayerControlVerticalMetrics({ ...base, sliderBlockSize: 16, ...overrides }).fullscreenSubtitleFloor;
+    assert.equal(floor({}), 92);
+    assert.equal(floor({ stageH: 300 }), 87);
+    assert.equal(floor({ stageH: 900, topPadVp: 60, hasTopSecondRow: false }), 92);
+    assert.equal(floor({ bottomPadVp: 32 }), 110);
+    assert.equal(floor({ hideProgressBar: true }), 62);
+    assert.equal(floor({ useTwoRowBottomBar: false }), 64);
+    assert.equal(floor({ actionsOnTop: true }), 100);
+    assert.equal(floor({ sliderBlockSize: 24 }), 95);
+    assert.ok(floor({ hasHighEnergy: true }) > 100);
+    assert.ok(floor({ hasChapters: true }) > 100);
+    for (const controlScalePct of [65, 100, 125]) {
+      const metrics = geoPlayerControlVerticalMetrics({ ...base, controlScalePct, minimalChrome: true, sliderBlockSize: 48 });
+      assert.equal(metrics.fullscreenSubtitleFloor, Math.ceil(metrics.estimatedTotalHeight -
+        metrics.topHostHeight - metrics.bottomPadTop + 4));
+    }
+  });
+
   it('fits vertical portrait and landscape control budgets across 105%-125% uiScale while keeping 100% unchanged', () => {
     const normPort = geoPlayerControlVerticalMetrics({
       stageH: 210,
@@ -67652,6 +67699,19 @@ describe('Suite 353: Sequential Play vs List Loop Boundary Convergence & Full-St
     );
   });
 
+  it('keeps pause distinct from sequential advance for both parts and collections (#879)', () => {
+    const episode = {
+      mode: 'pause', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+      partCount: 1, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+      seasonCount: 4, currentSeasonIdx: 1, relatedCount: 5
+    };
+    for (const partCount of [1, 3]) {
+      assert.equal(pickPlayerAutoNextSlot({ ...episode, partCount }).kind, '');
+      assert.equal(pickPlayerAutoNextSlot({ ...episode, partCount, mode: 'list' }).kind,
+        partCount > 1 ? 'part' : 'season');
+    }
+  });
+
   it('converges pickPlayerAutoNextSlot at structured list boundaries without leaking to related videos or looping in sequential mode (#747)', () => {
     assert.deepEqual(
       pickPlayerAutoNextSlot({
@@ -76134,7 +76194,7 @@ describe('Suite 398: Portrait Fullscreen No Auto-Next Related Switch Across Play
 // Suite 399: Story Pure Mode Silent Toggle, Stable Video Frame Alignment,
 // TopInset Restoration Guard & Bottom Progress Bar (#784)
 // ============================================================================
-describe('Suite 399: Story Pure Mode Silent Toggle, Stable Alignment & Bottom Progress Bar (#784)', () => {
+describe('Suite 399: Story Pure Mode Silent Toggle, Centered Playback & Bottom Progress Bar (#784)', () => {
   it('suppresses enter/exit toast blocks for all tap and two-finger gesture combinations (#784)', () => {
     for (const entering of [true, false]) {
       for (const tapMode of ['classic', 'pure_toggle', 'invalid']) {
@@ -76149,31 +76209,30 @@ describe('Suite 399: Story Pure Mode Silent Toggle, Stable Alignment & Bottom Pr
     }
   });
 
-  it('keeps Story slide shiftUp and hero stage rect 100% invariant across pure-mode toggle while preserving fill/stretch/VR zeroing (#784)', () => {
-    const portNormal = storyComputeSlideShiftUp(844, 695, 40, 20, 'fit', false, false);
-    const portPure = storyComputeSlideShiftUp(844, 695, 40, 20, 'fit', true, false);
-    assert.ok(portNormal > 0, '9:16 video on tall phone should still shift up below status bar');
-    assert.equal(portPure, portNormal, '9:16 pure mode shiftUp must match normal mode (0vp jump)');
-
-    const landNormal = storyComputeSlideShiftUp(844, 220, 40, 20, 'fit', false, false);
-    const landPure = storyComputeSlideShiftUp(844, 220, 40, 20, 'fit', true, false);
-    assert.equal(landNormal, 48);
-    assert.equal(landPure, landNormal, '16:9 pure mode shiftUp must match normal mode (0vp jump)');
-
-    assert.equal(
-      storyComputeSlideShiftUp(750, 675, 28, 16, 'fit', true, false),
-      storyComputeSlideShiftUp(750, 675, 28, 16, 'fit', false, false)
-    );
+    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', true, false), 0);
+  it('centers pure Story slides and hero targets while retaining normal controls clearance (#890)', () => {
+    for (const [stageH, renderH, expected] of [[844, 695, 34], [844, 220, 48]]) {
+      assert.equal(storyComputeSlideShiftUp(stageH, renderH, 40, 20, 'fit', false, false), expected);
+      assert.equal(storyComputeSlideShiftUp(stageH, renderH, 40, 20, 'fit', true, false), 0);
+    }
+    for (const [w, h] of [[391, 844], [750, 760], [1024, 800], [1280, 900]]) {
+      for (const [vw, vh] of [[1080, 1920], [1920, 1080]]) {
+        const pure = storyComputeHeroStageRect(w, h, 40, 20, vw, vh, 'fit', true, false);
+        const normal = storyComputeHeroStageRect(w, h, 40, 20, vw, vh, 'fit', false, false);
+        assert.equal(pure.top + pure.height / 2, h / 2);
+        assert.equal(pure.width, normal.width);
+        assert.equal(pure.height, normal.height);
+      }
+    }
+    const fallback = storyComputeHeroStageRect(390, 844, 40, 20, 0, 0, 'fit', true, false);
+    assert.equal(fallback.top + fallback.height / 2, 422);
+    assert.equal(storyComputeSlideShiftUp(750, 675, 28, 16, 'fit', true, false), 0);
     assert.equal(storyComputeSlideShiftUp(760, 760, 32, 16, 'fit', true, false), 0);
 
     assert.equal(storyComputeSlideShiftUp(844, 220, 40, 20, 'fill', false, false), 0);
     assert.equal(storyComputeSlideShiftUp(844, 220, 40, 20, 'fill', true, false), 0);
     assert.equal(storyComputeSlideShiftUp(844, 220, 40, 20, 'stretch', true, false), 0);
     assert.equal(storyComputeSlideShiftUp(844, 220, 40, 20, 'fit', true, true), 0);
-
-    const rectNormal = storyComputeHeroStageRect(391, 844, 40, 20, 1080, 1920, 'fit', false, false);
-    const rectPure = storyComputeHeroStageRect(391, 844, 40, 20, 1080, 1920, 'fit', true, false);
-    assert.deepEqual(rectPure, rectNormal);
   });
 
   it('prevents transient topInset dip-and-rebound during status bar restoration on cutout phones (#784)', () => {

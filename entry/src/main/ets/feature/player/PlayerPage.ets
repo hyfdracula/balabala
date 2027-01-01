@@ -643,7 +643,6 @@ import {
 import { PlayerPanelLayoutMode } from './PlayerPanelLayoutPolicy';
 import { shouldHidePlayerStatusBarScope } from './PlayerStatusBarPolicy';
 import {
-  FS_BOTTOM_PAD_DEFAULT,
   FsStatusResolvedPlacement,
   LockButtonVisibility,
   OnlinePillResolvedPlacement,
@@ -991,7 +990,7 @@ import {
   shouldSuppressAutoNextOverlay,
   shouldWrapLoopNavigation
 } from './PlayerAutoNextRules';
-import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComputeSubtitleFloorPad, playerSetSubtitleBtnMode, playerSetSubtitleBtnTapMode, playerShouldShowSubtitleCtrlBtn, playerShouldShowSubtitlePillInTopBar, playerSubtitleCtrlBtnLabel, PlayerSubtitleCtrlPill, PlayerSubtitleOverlay, PlayerSubtitleSheetHost, playerToggleCenterPlayBtn } from './PlayerSubtitleSheet';
+import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComputeWindowedSubtitleFloorPad, playerSetSubtitleBtnMode, playerSetSubtitleBtnTapMode, playerShouldShowSubtitleCtrlBtn, playerShouldShowSubtitlePillInTopBar, playerSubtitleCtrlBtnLabel, PlayerSubtitleCtrlPill, PlayerSubtitleOverlay, PlayerSubtitleSheetHost, playerToggleCenterPlayBtn } from './PlayerSubtitleSheet';
 import {
   SubtitleBtnActionResult,
   SubtitleExternalSyncResult,
@@ -9662,10 +9661,16 @@ export struct PlayerPage {
   }
 
   private subtitleControlsFloorPad(): number {
-    const baseFloor: number = playerComputeSubtitleFloorPad(this.isFullscreen, this.shouldShowHighEnergyBar(), this.useTwoRowBottomBar() && !this.hidePlayerProgressBar, (this.isFullscreen && this.isPortraitFullscreen()) || this.panelMetrics.wideSplit, this.bottomInset);
-    const extraBot: number = this.isFullscreen ? Math.max(0, this.playerLayout().fsBottomPadVp - FS_BOTTOM_PAD_DEFAULT) : 0;
-    return baseFloor + extraBot;
+    if (!this.controlsVisible || this.screenLocked || this.isVideoCollapsedActive()) {
+      return 0;
+    }
+    if (this.isFullscreen) {
+      return this.ctrlVerticalMetrics().fullscreenSubtitleFloor;
+    }
+    return playerComputeWindowedSubtitleFloorPad(this.shouldShowHighEnergyBar(),
+      this.useTwoRowBottomBar() && !this.hidePlayerProgressBar, this.panelMetrics.wideSplit, this.bottomInset);
   }
+
   private effectiveSubtitleBottomPad(): number { return playerComputeSubtitleBottomPad(this.effectiveStageH(), this.isFullscreen || this.isWideSplitLayout(), this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive(), this.subtitleControlsFloorPad(), PrefsStore.settings()); }
 
   private openSubtitleSheet(tab: string = 'tracks'): void {
@@ -25065,6 +25070,8 @@ export struct PlayerPage {
       hideProgressBar: this.hidePlayerProgressBar,
       useNativeGlass: this.useNativeVideoCtrlGlass(),
       ctrlBotPlaySize: twoRow ? row2.playSize : this.ctrlBotPlaySize(),
+      actionsOnTop: layout.fsBottomRowOrder === 'actions_top',
+      sliderBlockSize: this.ctrlMetrics().sliderBlockSize,
       ctrlBotFsHeight: twoRow ? row2.fsBtnHeight : this.ctrlBotFsSize(),
       controlScalePct: this.effectiveControlScalePct(),
       minimalChrome: layout.controlChromeStyle === 'minimal'

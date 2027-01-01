@@ -1538,6 +1538,8 @@ export interface PlayerControlVerticalInput {
   useNativeGlass: boolean;
   ctrlBotPlaySize: number;
   ctrlBotFsHeight: number;
+  actionsOnTop?: boolean;
+  sliderBlockSize?: number;
   /** 可选：播放页按键大小缩放百分比（65..125，默认 100） */
   controlScalePct?: number;
   /** 可选：是否启用无底框极简外观（默认 false） */
@@ -1560,6 +1562,7 @@ export interface PlayerControlVerticalMetrics {
   highEnergyWaveHeight: number;
   row2HostHeight: number;
   row2HostNegMargin: number;
+  fullscreenSubtitleFloor: number;
   estimatedTotalHeight: number;
 }
 
@@ -1661,7 +1664,13 @@ export function geoPlayerControlVerticalMetrics(input: PlayerControlVerticalInpu
   const estBottomCoreH: number = input.useTwoRowBottomBar
     ? (estSliderH + estRow2H)
     : Math.max(estSliderH, row2NetH);
-  const estBottomH: number = bottomPadTop + estChapterH + estBottomCoreH + bottomPadBottom;
+  const bottomContentH: number = estChapterH + estBottomCoreH + bottomPadBottom;
+  // 普通进度行居顶时复用上半段透明触摸区。时间文字至少占 18vp，字幕另留 4vp。
+  const plainSliderOnTop: boolean = input.useTwoRowBottomBar && !input.hideProgressBar &&
+    !input.actionsOnTop && !input.hasChapters && !input.hasHighEnergy;
+  const transparentTop: number = plainSliderOnTop
+    ? Math.max(0, (sliderRowHeight - Math.max(18, input.sliderBlockSize ?? 0)) / 2)
+    : 0;
 
   return {
     tightStage: tightStage,
@@ -1677,7 +1686,8 @@ export function geoPlayerControlVerticalMetrics(input: PlayerControlVerticalInpu
     highEnergyWaveHeight: highEnergyWaveHeight,
     row2HostHeight: row2HostHeight,
     row2HostNegMargin: row2HostNegMargin,
-    estimatedTotalHeight: topHostHeight + estBottomH
+    fullscreenSubtitleFloor: Math.ceil(bottomContentH - transparentTop + 4),
+    estimatedTotalHeight: topHostHeight + (bottomPadTop + bottomContentH)
   };
 }
 

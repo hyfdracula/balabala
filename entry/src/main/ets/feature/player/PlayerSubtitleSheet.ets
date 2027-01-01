@@ -1312,14 +1312,13 @@ export function playerToggleCenterPlayBtn(): void {
   Toast.playerInfo(cfg.centerPlayBtn ? '已开启暂停中央图标' : '已隐藏暂停中央图标');
 }
 
-export function playerComputeSubtitleFloorPad(
-  isFullscreen: boolean,
+export function playerComputeWindowedSubtitleFloorPad(
   showHighEnergy: boolean,
   twoRowVisibleProgress: boolean,
   addBottomSafe: boolean,
   bottomInset: number
 ): number {
-  const baseCtrl: number = isFullscreen ? (showHighEnergy ? 84 : 74) : (showHighEnergy ? 62 : 54);
+  const baseCtrl: number = showHighEnergy ? 62 : 54;
   return baseCtrl + (twoRowVisibleProgress ? 24 : 0) + (addBottomSafe ? bottomInset : 0);
 }
 

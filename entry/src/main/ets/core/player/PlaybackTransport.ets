@@ -446,6 +446,11 @@ export function evaluatePrematureCompletedState(input: PrematureCompletedInput):
     }
   }
 
+  // completed 时原生时钟可能归零。续播保护优先，真实片尾交由上层决定暂停、循环或切集。
+  if (nativeCur === 0 && !input.seekPending && input.firstFrameEmitted && knownPos >= endThresholdMs) {
+    return -1;
+  }
+
   // 情况 1：AVPlayer 自身汇报的当前进度明显早于片尾阈值
   if (nativeCur >= 0 && nativeCur < endThresholdMs) {
     const bestPos: number = (knownPos >= 0 && knownPos < endThresholdMs)
