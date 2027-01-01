@@ -31,7 +31,6 @@ const CACHE_SUBDIR: string = 'rcmd_covers';
 const INDEX_FILE_NAME: string = 'pool_index.json';
 const INDEX_VERSION: number = 3;
 const MAX_POOL_SETS_WIFI: number = 4;
-const MAX_POOL_SETS_CELL: number = 2;
 const SET_TTL_MS: number = 72 * 60 * 60 * 1000;
 const TARGET_ITEMS_PER_SET: number = 20;
 const MAX_ITEMS_PER_SET: number = 30;
@@ -144,7 +143,7 @@ function isValidHttpUrl(url: string): boolean {
 
 /**
  * 首页推荐多套本地预缓存池与封面磁盘缓存引擎：
- * - 在应用沙箱 cacheDir/rcmd_covers 下持久化储存多套（Wi-Fi 3 套 / 蜂窝 2 套）完整推荐列表及其视频封面；
+ * - 在应用沙箱 cacheDir/rcmd_covers 下持久化储存多套（Wi-Fi 4 套，蜂窝只消费已有缓存）完整推荐列表及其视频封面；
  * - 每次冷启动或下拉刷新直接取出一套已就绪本地推荐与本地封面瞬时呈现（零网络等待、零灰块闪屏）；
  * - 消费后在后台低并发（3 路）静默预拉取下一套推荐与封面补齐缓存池，并自动清理过期与孤儿封面文件；
  * - 严守账号/推荐源/游客模式/筛选规则上下文隔离与蜂窝省流模式克制策略，item.cover 始终保持原始 HTTPS 链接不破坏详情/历史/接续。
@@ -1124,11 +1123,7 @@ export class HomeRcmdCache {
   }
 
   private static targetPoolSize(): number {
-    const cfg: AppSettings = PrefsStore.settings();
-    if (NetUtil.isCellular()) {
-      return cfg.dataSaverReadMode ? 0 : MAX_POOL_SETS_CELL;
-    }
-    return MAX_POOL_SETS_WIFI;
+    return NetUtil.isCellular() ? 0 : MAX_POOL_SETS_WIFI;
   }
 
   /** 下载单张封面并原子落盘至 cacheDir/rcmd_covers/<md5>.<ext> */
@@ -1256,6 +1251,10 @@ export class HomeRcmdCache {
               break;
             }
           }
+          // 刷新、延迟补图及补池共用队列。等待动画或前一张完成期间也可能已离开 Wi-Fi。
+          if (NetUtil.isCellular()) {
+            break;
+          }
           const idx: number = cursor;
           cursor += 1;
           const ok: boolean = await HomeRcmdCache.downloadCoverToDisk(unique[idx], expectedGen);
@@ -1295,8 +1294,7 @@ export class HomeRcmdCache {
     if (items.length === 0 || !HomeRcmdCache.ensureInitialized()) {
       return;
     }
-    const cfg: AppSettings = PrefsStore.settings();
-    if (NetUtil.isCellular() && cfg.dataSaverReadMode) {
+    if (NetUtil.isCellular()) {
       return;
     }
     const urls: string[] = [];
@@ -1338,7 +1336,7 @@ export class HomeRcmdCache {
       return;
     }
     const cfg: AppSettings = PrefsStore.settings();
-    if (NetUtil.isCellular() && cfg.dataSaverReadMode) {
+    if (NetUtil.isCellular()) {
       return;
     }
     const gen: number = HomeRcmdCache.generation;
@@ -1457,7 +1455,7 @@ export class HomeRcmdCache {
     }
   }
 
-  /** 延时调度后台预加载，将多套推荐及封面补齐至目标套数（每套目标 20 个视频，默认 Wi-Fi 4 套 / 蜂窝 2 套）；滑动期间自动让行 */
+  /** 延时调度后台预加载，将多套推荐及封面补齐至目标套数（每套目标 20 个视频，Wi-Fi 4 套，蜂窝不补池）；滑动期间自动让行 */
   static scheduleRefill(pageSize: number = 20, currentItems?: VideoCardItem[], immediate: boolean = false): void {
     if (!HomeRcmdCache.ensureInitialized()) {
       return;
@@ -1538,7 +1536,7 @@ export class HomeRcmdCache {
         const maxAttempts: number = target + 2;
         let attempts: number = 0;
 
-        while (HomeRcmdCache.poolSets.length < target && attempts < maxAttempts) {
+        while (HomeRcmdCache.poolSets.length < target && attempts < maxAttempts && !NetUtil.isCellular()) {
           if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
             break;
           }
@@ -1585,7 +1583,7 @@ export class HomeRcmdCache {
           appendUnique(res.items);
 
           // 若去重后不足 20 个，补拉一轮凑齐整套 20 个视频缓存
-          if (uniqueItems.length < targetPerSet && myGen === HomeRcmdCache.generation &&
+          if (uniqueItems.length < targetPerSet && !NetUtil.isCellular() && myGen === HomeRcmdCache.generation &&
             HomeRcmdCache.currentContextKey() === myCtxKey) {
             const topUpIdx: number = HomeRcmdCache.nextFreshIndex();
             const topUpRes: FeedResult = await BiliFeedApi.fetchRecommend(topUpIdx, targetPerSet, false, activeKeys);

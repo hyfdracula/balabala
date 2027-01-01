@@ -1239,6 +1239,12 @@ export class AvPlayerController implements SystemMediaHost {
     this.compactBufferMode = compact;
   }
 
+  private syncCompactPlayback(active: boolean): void {
+    if (this.activeDashSid > 0) {
+      LocalMpdServer.shared().setCompactPlaybackActive(this.activeDashSid, active);
+    }
+  }
+
   isFirstFrameEmitted(): boolean {
     return this.firstFrameEmitted;
   }
@@ -3079,6 +3085,7 @@ export class AvPlayerController implements SystemMediaHost {
    * - keepVideoFrame=true 时用 pause() 代替 stop()，在 0ms 静音停播的同时保留硬件 Surface 末帧，避免退场转场闪黑。
    */
   silenceAndPauseNow(stopping: boolean = false, keepVideoFrame: boolean = false, deferBgRelease: boolean = false): void {
+    this.syncCompactPlayback(false);
     if (!this.pipActive || stopping) {
       this.disarmAutoPiPNow(stopping);
     }
@@ -4222,6 +4229,7 @@ export class AvPlayerController implements SystemMediaHost {
           }
         }
       } else if (state === 'playing') {
+        this.syncCompactPlayback(true);
         this.lastPosWallTs = Date.now();
         this.hadFatalError = false;
         this.pausedByAudioInterrupt = false;
@@ -4290,6 +4298,7 @@ export class AvPlayerController implements SystemMediaHost {
           this.armProgressStallWatchdog(boundGen, boundAttempt);
         }
       } else if (state === 'paused') {
+        this.syncCompactPlayback(false);
         this.pitchSidecar.pauseImmediate();
         this.clearStartupWatchdog();
         this.resetBufferingTracking();
@@ -6056,6 +6065,7 @@ export class AvPlayerController implements SystemMediaHost {
   }
 
   pause(): void {
+    this.syncCompactPlayback(false);
     this.pitchSidecar.pauseImmediate();
     this.clearFgHealthTimer();
     this.clearResumeVerifyWatchdog();
@@ -6225,6 +6235,7 @@ export class AvPlayerController implements SystemMediaHost {
     if (st === 'playing') {
       this.clearPendingPlayPauseIntent();
       this.claimAudioFocus();
+      this.syncCompactPlayback(true);
       this.applyAvOutputVolume(av);
       this.applyAvLoudnessGain(av);
       this.syncPitchAudioSidecar();

@@ -78,7 +78,7 @@ function shouldRedirectPlayerParamToStory(param: PlayerRouteParam): boolean {
   if (param.bvid === '' && param.aid <= 0) {
     return false;
   }
-  if (NetUtil.isCellular() && (cfg.dataSaverReadMode || cfg.cellularWarn)) {
+  if (NetUtil.isCellular() && (cfg.dataSaverReadMode || cfg.cellularWarn || cfg.autoPlayWifiOnly)) {
     return false;
   }
   return true;

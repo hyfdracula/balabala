@@ -124,11 +124,11 @@ interface EvictCandidate {
 }
 
 export function isHighResDashTrack(trackId: number, width: number, height: number, bandwidth: number): boolean {
-  return trackId >= 112 || height >= 1440 || width >= 2560 || bandwidth >= 4500000;
+  return trackId >= 112 || Math.min(width, height) >= 1440 || Math.max(width, height) >= 2560 || bandwidth >= 4500000;
 }
 
 export function isUltraHighResDashTrack(trackId: number, width: number, height: number, bandwidth: number): boolean {
-  return trackId >= 120 || height >= 1800 || width >= 3000 || bandwidth >= 8000000;
+  return trackId >= 120 || Math.min(width, height) >= 1800 || Math.max(width, height) >= 3000 || bandwidth >= 8000000;
 }
 
 /**
@@ -146,7 +146,7 @@ export function resolveDashPlaybackBufferStrategy(input: DashBufferStrategyInput
 
   let bufDur: number = 18;
   if (input.compactBufferMode) {
-    bufDur = highRes ? 16 : (input.trackId >= 80 ? 12 : 6);
+    bufDur = input.isCellular ? (highRes ? 6 : 4) : (highRes ? 16 : (input.trackId >= 80 ? 12 : 6));
   } else if (input.smoothPriority === 'on') {
     bufDur = Math.min(14, Math.max(8, safeSec * 2));
   } else if (highRes) {
@@ -211,8 +211,8 @@ export function resolveRollingCachePlan(input: RollingCachePlanInput): RollingCa
     if (input.isCellular || input.compactBufferMode) {
       return {
         enabled: true,
-        chunkBytes: 512 * 1024,
-        readAheadBytes: 512 * 1024,
+        chunkBytes: input.isCellular && input.compactBufferMode ? 128 * 1024 : 512 * 1024,
+        readAheadBytes: input.isCellular && input.compactBufferMode ? 128 * 1024 : 512 * 1024,
         maxTrackBytes: 1024 * 1024,
         keepBehindBytes: 128 * 1024,
         maxConcurrentWorkers: 1,
@@ -240,7 +240,7 @@ export function resolveRollingCachePlan(input: RollingCachePlanInput): RollingCa
     return {
       enabled: true,
       chunkBytes: 512 * 1024,
-      readAheadBytes: 1536 * 1024,
+      readAheadBytes: input.compactBufferMode ? 512 * 1024 : 1536 * 1024,
       maxTrackBytes: 3 * 1024 * 1024,
       keepBehindBytes: 512 * 1024,
       maxConcurrentWorkers: input.btrEnabled ? 2 : 1,

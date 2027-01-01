@@ -1345,6 +1345,7 @@ export struct PlayerPage {
   private suppressStoryAutoRedirect: boolean = false;
   private switchingVideoSession: boolean = false;
   private awaitingManualStart: boolean = false;
+  private deferredCellularSessionSeq: number = -1;
   private suppressControlsOnCollapseExpand: boolean = false;
   private manualStartRequestedSeq: number = -1;
   private sessionLoadInFlightSeq: number = -1;
@@ -4389,6 +4390,11 @@ export struct PlayerPage {
       this.playError = '';
       if (ctrl.getState() === 'completed') {
         this.completedProgressKey = '';
+      }
+      if (this.deferredCellularSessionSeq === this.videoSessionSeq) {
+        // 仅 Wi-Fi 自动播放时未向原生播放器装载媒体。点击封面后再启动当前条，避免复播旧源。
+        void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, true);
+        return;
       }
       const loadInFlight: boolean = this.sessionLoadInFlightSeq === this.videoSessionSeq;
       const nativeAccepted: boolean = loadInFlight ? ctrl.promoteToAutoPlay() : ctrl.play();
@@ -16674,21 +16680,21 @@ export struct PlayerPage {
     this.dataSaverHold = false;
     this.cellularConfirmHold = false;
 
-    // 省流量阅读模式 / 移动数据播放提醒拦截（评论、字幕与 AI 总结依然正常加载）
-    if (isCell && !this.bypassNetworkHold) {
-      const holdOid: string = this.resolveCommentOid(bvid, detail !== null ? detail.aid : resolvedAidInit);
-      this.triggerSecondaryLoads(bvid, activeCid, holdOid, cfg, sessionSeq);
-      if (cfg.dataSaverReadMode) {
+    // 在触发次要加载前设置拦截状态。保留评论、字幕与 AI 总结，暂缓弹幕及媒体装载。
+    if (isCell) {
+      this.dataSaverHold = !this.bypassNetworkHold && cfg.dataSaverReadMode;
+      this.cellularConfirmHold = !this.bypassNetworkHold && !this.dataSaverHold && cfg.cellularWarn;
+      const waitForTap: boolean = cfg.autoPlayWifiOnly && !forceAutoPlay && !suppressAutoPlay &&
+        this.manualStartRequestedSeq !== sessionSeq;
+      if (this.dataSaverHold || this.cellularConfirmHold || waitForTap) {
+        if (!this.dataSaverHold && !this.cellularConfirmHold) {
+          this.deferredCellularSessionSeq = sessionSeq;
+          this.awaitingManualStart = true;
+        }
         this.switchingVideoSession = false;
         this.isBuffering = false;
-        this.dataSaverHold = true;
-        this.revealControlsIfSessionBlocked(false);
-        return;
-      }
-      if (cfg.cellularWarn) {
-        this.switchingVideoSession = false;
-        this.isBuffering = false;
-        this.cellularConfirmHold = true;
+        const holdOid: string = this.resolveCommentOid(bvid, detail !== null ? detail.aid : resolvedAidInit);
+        this.triggerSecondaryLoads(bvid, activeCid, holdOid, cfg, sessionSeq);
         this.revealControlsIfSessionBlocked(false);
         return;
       }
@@ -17840,6 +17846,9 @@ export struct PlayerPage {
   }
 
   private async loadDanmakuSegment(cid: number, segIdx: number): Promise<void> {
+    if (this.dataSaverHold || this.cellularConfirmHold || this.deferredCellularSessionSeq === this.videoSessionSeq) {
+      return;
+    }
     if (cid <= 0 || segIdx <= 0 || cid !== this.currentCid || this.pageDisposed) {
       return;
     }

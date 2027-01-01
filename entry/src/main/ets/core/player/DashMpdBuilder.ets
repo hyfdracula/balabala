@@ -31,6 +31,7 @@ import {
   findCoveringBlockIndex,
   GLOBAL_ROLLING_CACHE_CELL_BYTES,
   GLOBAL_ROLLING_CACHE_WIFI_BYTES,
+  isUltraHighResDashTrack,
   MAX_ROLLING_DEMAND_BYTES,
   MPD_MIN_BUFFER_TIME_TAG,
   pickRoundRobinCandidates,
@@ -192,7 +193,7 @@ export function computeVideoPrewarmEnd(track: VideoStreamTrack): number {
   const cfg: AppSettings = PrefsStore.settings();
   // 开启 BTR 或 Wi-Fi 4K/高码率自适应多节点加速时，单连接首段预热收敛至首 GOP（Wi-Fi 512KB / 蜂窝 256KB），避免慢单连接拖慢后续多节点并发接管
   const autoUhdBtr: boolean = !isCell &&
-    (track.id >= 120 || track.width >= 3000 || track.height >= 1800 || track.bandwidth >= 8000000);
+    isUltraHighResDashTrack(track.id, track.width, track.height, track.bandwidth);
   if ((cfg.btrEnabled || autoUhdBtr) && cfg.smoothPriority !== 'on' && !(isCell && cfg.dataSaverReadMode)) {
     const btrHeadBudget: number = isCell ? BTR_PREWARM_CELL_BYTES : BTR_PREWARM_WIFI_BYTES;
     return Math.min(MAX_PREWARM_END, Math.max(DEFAULT_SIDX_PREFETCH_END, baseOffset + btrHeadBudget - 1));
@@ -389,6 +390,8 @@ interface DashProxySession {
   lastAudioUrl: string;
   playbackSpeed: number;
   compactBufferMode: boolean;
+  // 仅用于 Story。未设置表示预备中，0 表示已暂停，正值为本次实际起播时间。
+  playingSinceMs?: number;
   isStandaloneAudio: boolean;
   lastDeliveryMs: number;
   activeUpstreamFetches: number;
@@ -461,6 +464,10 @@ const VIDEO_SLOW_HOST_WIFI_KBPS: number = 220;              // Wi-Fi 实测 <220
 const VIDEO_SLOW_HOST_CELL_KBPS: number = 140;              // 蜂窝实测 <140KB/s 视为限速节点
 const MAX_CONSECUTIVE_CHUNK_FAILS: number = 5;
 const DEFAULT_SIDX_PREFETCH_END: number = 4095;
+const STORY_CELL_DWELL_MS: number = 1200;
+const STORY_CELL_VIDEO_HEAD_BYTES: number = 256 * 1024;
+// 典型 132 kbps 的 4 秒音频分片略超 64 KiB，留少量余量以免再发一次极短的尾段请求。
+const STORY_CELL_AUDIO_HEAD_BYTES: number = 80 * 1024;
 const MAX_PREWARM_END: number = 4456447;       // ~4.25MB 单轨积极预缓存上限，完整覆盖 4K/HDR 首分片
 const MAX_HEAD_CACHE_SLOTS: number = 8;
 const MAX_PROXY_SESSIONS: number = 24;
@@ -1295,7 +1302,7 @@ export class LocalMpdServer {
     if (target.isAudio) {
       return false;
     }
-    return target.qualityId >= 120 || target.height >= 1800 || target.width >= 3000 || target.bandwidth >= 8000000;
+    return isUltraHighResDashTrack(target.qualityId, target.width, target.height, target.bandwidth);
   }
 
   private isSpeedBoostAccelTarget(target: ProxyTrackTarget): boolean {
@@ -1968,18 +1975,20 @@ export class LocalMpdServer {
     return out;
   }
 
-  private createVideoPrewarmSlot(vt: VideoStreamTrack, mime: string): TrackHeadSlot | null {
+  private createVideoPrewarmSlot(vt: VideoStreamTrack, mime: string, compactCell: boolean): TrackHeadSlot | null {
     if (vt.baseUrl === '') {
       return null;
     }
-    return this.prewarmTrackUrl(vt.baseUrl, mime, computeVideoPrewarmEnd(vt), vt.backupUrls);
+    const end: number = compactCell ? computeTrackSidxEnd(vt) + STORY_CELL_VIDEO_HEAD_BYTES : computeVideoPrewarmEnd(vt);
+    return this.prewarmTrackUrl(vt.baseUrl, mime, end, vt.backupUrls);
   }
 
-  private createAudioPrewarmSlot(at: VideoStreamTrack, mime: string): TrackHeadSlot | null {
+  private createAudioPrewarmSlot(at: VideoStreamTrack, mime: string, compactCell: boolean): TrackHeadSlot | null {
     if (at.baseUrl === '') {
       return null;
     }
-    return this.prewarmTrackUrl(at.baseUrl, mime, computeAudioPrewarmEnd(at), at.backupUrls);
+    const end: number = compactCell ? computeTrackSidxEnd(at) + STORY_CELL_AUDIO_HEAD_BYTES : computeAudioPrewarmEnd(at);
+    return this.prewarmTrackUrl(at.baseUrl, mime, end, at.backupUrls);
   }
 
   /**
@@ -2193,6 +2202,7 @@ export class LocalMpdServer {
     const dvMode: string = normalizeDolbyVisionMode(PrefsStore.settings().dolbyVisionMode);
     const vOverrides: string[] = [];
     const vTargets: ProxyTrackTarget[] = [];
+    const compactCell: boolean = compactBufferMode && NetUtil.isCellular();
     for (let i = 0; i < videoTracks.length; i++) {
       const vt: VideoStreamTrack = videoTracks[i];
       vOverrides.push(prefix + '/seg/' + String(sid) + '/v_' + String(i) + '.m4s');
@@ -2201,7 +2211,7 @@ export class LocalMpdServer {
         needsDolbyVisionBaseLayerNormalize(vt.codecs);
       // 播中切换清晰度 / 断点续播（seekStart=true）仅预热 init+sidx，严禁拉取无用的 0:00 2.5MB 首段挤占跳转分片带宽
       const head: TrackHeadSlot | null = (i === 0 && !seekStart)
-        ? this.createVideoPrewarmSlot(vt, mime)
+        ? this.createVideoPrewarmSlot(vt, mime, compactCell)
         : this.prewarmTrackUrl(vt.baseUrl, mime, computeTrackSidxEnd(vt), vt.backupUrls, true);
       vTargets.push({
         primaryUrl: vt.baseUrl,
@@ -2230,7 +2240,7 @@ export class LocalMpdServer {
       const aMime: string = selectedAudio.mimeType !== '' ? selectedAudio.mimeType : 'audio/mp4';
       const aHead: TrackHeadSlot | null = seekStart
         ? this.prewarmTrackUrl(selectedAudio.baseUrl, aMime, computeTrackSidxEnd(selectedAudio), selectedAudio.backupUrls, true)
-        : this.createAudioPrewarmSlot(selectedAudio, aMime);
+        : this.createAudioPrewarmSlot(selectedAudio, aMime, compactCell);
       aTarget = {
         primaryUrl: selectedAudio.baseUrl,
         backupUrls: selectedAudio.backupUrls,
@@ -2338,7 +2348,7 @@ export class LocalMpdServer {
   private resolveActiveRollingSessionId(): number {
     if (this.activeForegroundSid > 0) {
       const cur: DashProxySession | undefined = this.sessions.get(this.activeForegroundSid);
-      if (cur !== undefined && !cur.isStandaloneAudio) {
+      if (cur !== undefined && !cur.isStandaloneAudio && cur.playingSinceMs !== 0) {
         return this.activeForegroundSid;
       }
       this.activeForegroundSid = 0;
@@ -2346,12 +2356,34 @@ export class LocalMpdServer {
     for (let i = this.sessionOrder.length - 1; i >= 0; i--) {
       const candId: number = this.sessionOrder[i];
       const cand: DashProxySession | undefined = this.sessions.get(candId);
-      if (cand !== undefined && !cand.isStandaloneAudio) {
+      if (cand !== undefined && !cand.isStandaloneAudio && cand.playingSinceMs !== 0) {
         this.activeForegroundSid = candId;
         return candId;
       }
     }
     return 0;
+  }
+
+  /** 暂停立即让出预读权；仅停止无人消费的后台块，保留已完成缓存和前台 Range。 */
+  setCompactPlaybackActive(sid: number, active: boolean): void {
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    if (sess === undefined || !sess.compactBufferMode) {
+      return;
+    }
+    if (active) {
+      if (sess.playingSinceMs === undefined || sess.playingSinceMs === 0) {
+        sess.playingSinceMs = Date.now();
+      }
+      if (sid !== this.activeForegroundSid) {
+        this.promoteRollingForegroundSession(sid);
+      }
+    } else {
+      sess.playingSinceMs = 0;
+      this.abortInFlightBackgroundBlocksForSession(sess, true);
+      if (sid === this.activeForegroundSid) {
+        this.activeForegroundSid = 0;
+      }
+    }
   }
 
   private promoteRollingForegroundSession(sid: number): void {
@@ -2363,14 +2395,14 @@ export class LocalMpdServer {
     this.activeForegroundSid = sid;
   }
 
-  private abortInFlightBackgroundBlocksForSession(sess: DashProxySession): void {
+  private abortInFlightBackgroundBlocksForSession(sess: DashProxySession, speculativeOnly: boolean = false): void {
     const abortTrack = (target: ProxyTrackTarget | null): void => {
       if (target === null || target.rollingBlocks.length === 0) {
         return;
       }
       for (let i = target.rollingBlocks.length - 1; i >= 0; i--) {
         const b: RollingCacheBlock = target.rollingBlocks[i];
-        if (!b.done && b.activeReaders === 0) {
+        if (!b.done && b.activeReaders === 0 && (!speculativeOnly || !b.priorityDemand)) {
           b.aborted = true;
           b.done = true;
           if (b.cancelWorkerFn !== null) {
@@ -3027,11 +3059,11 @@ export class LocalMpdServer {
     return evictedOnCurrentTarget;
   }
 
-  private buildRollingCachePlan(sess: DashProxySession, target: ProxyTrackTarget): RollingCachePlan {
+  private buildRollingCachePlan(sess: DashProxySession, target: ProxyTrackTarget, isCell: boolean): RollingCachePlan {
     const cfg: AppSettings = PrefsStore.settings();
     return resolveRollingCachePlan({
       isAudio: target.isAudio,
-      isCellular: NetUtil.isCellular(),
+      isCellular: isCell,
       smoothPriority: cfg.smoothPriority,
       dataSaverReadMode: cfg.dataSaverReadMode,
       compactBufferMode: sess.compactBufferMode,
@@ -3628,12 +3660,21 @@ export class LocalMpdServer {
     if (this.sessions.get(sid) !== sess || target.totalSize <= 0 || anchorOffset < 0 || anchorOffset >= target.totalSize) {
       return;
     }
+    if (sess.playingSinceMs === 0) {
+      return;
+    }
     const topSid: number = this.resolveActiveRollingSessionId();
     const ageMs: number = sess.lastDeliveryMs > 0 ? Math.max(0, Date.now() - sess.lastDeliveryMs) : -1;
     if (!shouldAllowRollingReadAhead(sid, topSid, ageMs, false)) {
       return;
     }
-    const plan: RollingCachePlan = this.buildRollingCachePlan(sess, target);
+    const isCell: boolean = NetUtil.isCellular();
+    // 只延后预测下载。播放器当前需要的 Range 不等待计时器，稳定播放后的下一次读自然恢复预读。
+    if (sess.compactBufferMode && isCell &&
+      (sess.playingSinceMs === undefined || Date.now() - sess.playingSinceMs < STORY_CELL_DWELL_MS)) {
+      return;
+    }
+    const plan: RollingCachePlan = this.buildRollingCachePlan(sess, target, isCell);
     if (!plan.enabled || plan.chunkBytes <= 0 || plan.readAheadBytes <= 0 || plan.maxConcurrentWorkers <= 0) {
       return;
     }
@@ -3696,7 +3737,9 @@ export class LocalMpdServer {
     isConnDead: () => boolean,
     setActiveCancel: (fn: (() => void) | null) => void
   ): Promise<boolean> {
-    const plan: RollingCachePlan = this.buildRollingCachePlan(sess, target);
+    const isCell: boolean = NetUtil.isCellular();
+    const exactDemand: boolean = sess.compactBufferMode && isCell;
+    const plan: RollingCachePlan = this.buildRollingCachePlan(sess, target, isCell);
     if (!plan.enabled || plan.chunkBytes <= 0) {
       return false;
     }
@@ -3727,7 +3770,7 @@ export class LocalMpdServer {
       }
     }
 
-    if (!sess.isStandaloneAudio && !target.isAudio && this.activeForegroundSid !== sid) {
+    if (!sess.isStandaloneAudio && sess.playingSinceMs !== 0 && !target.isAudio && this.activeForegroundSid !== sid) {
       this.promoteRollingForegroundSession(sid);
     }
 
@@ -3758,7 +3801,7 @@ export class LocalMpdServer {
         let launchWindowEnd: number = demandEnd;
         if (target.totalSize > 0) {
           const spanLen: number = demandEnd - reqStart + 1;
-          const alignedLen: number = Math.ceil(spanLen / plan.chunkBytes) * plan.chunkBytes;
+          const alignedLen: number = exactDemand ? spanLen : Math.ceil(spanLen / plan.chunkBytes) * plan.chunkBytes;
           launchWindowEnd = Math.min(target.totalSize - 1, reqStart + alignedLen - 1);
         } else {
           launchWindowEnd = Math.min(demandEnd, reqStart + plan.chunkBytes - 1);
@@ -3852,7 +3895,7 @@ export class LocalMpdServer {
       );
       if (stillMissingDemand.length > 0) {
         const spanLen: number = actualEnd - reqStart + 1;
-        const alignedLen: number = Math.ceil(spanLen / plan.chunkBytes) * plan.chunkBytes;
+        const alignedLen: number = exactDemand ? spanLen : Math.ceil(spanLen / plan.chunkBytes) * plan.chunkBytes;
         const alignedWindowEnd: number = Math.min(target.totalSize - 1, reqStart + alignedLen - 1);
         const remainSpans: ByteSpan[] = computeMissingReadAheadSpans(
           metasAfterFirst,
@@ -3922,7 +3965,7 @@ export class LocalMpdServer {
           if (spawnGuardCount > 2) {
             break;
           }
-          const spanEnd: number = Math.min(target.totalSize - 1, cursor + plan.chunkBytes - 1);
+          const spanEnd: number = Math.min(exactDemand ? actualEnd : target.totalSize - 1, cursor + plan.chunkBytes - 1);
           this.evictRollingCache(target, plan);
           this.spawnRollingBlock(sid, sess, target, cursor, spanEnd, true, plan);
           bIdx = findCoveringBlockIndex(this.toRollingMetas(target.rollingBlocks), cursor);
@@ -5652,7 +5695,7 @@ export class LocalMpdServer {
                 return;
               }
             }
-            if (!sess.isStandaloneAudio && !target.isAudio && this.activeForegroundSid !== sid) {
+            if (!sess.isStandaloneAudio && sess.playingSinceMs !== 0 && !target.isAudio && this.activeForegroundSid !== sid) {
               this.promoteRollingForegroundSession(sid);
             }
             await this.proxySegmentWithFailover(conn, sess, target, rangeHdr, isConnDead, setActiveCancel);

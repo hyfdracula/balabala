@@ -376,10 +376,11 @@ export class PlayPreloadCache {
     allowFastStart: boolean = true,
     pinned: boolean = true
   ): string[] {
-    void LocalMpdServer.shared().warmUp();
-    if (bundle === null || bundle.dashVideos.length === 0) {
+    // 蜂窝下只共享播放地址和详情。由实际选中的播放会话请求首段，避免确认前回源及切条重复下载。
+    if (bundle === null || bundle.dashVideos.length === 0 || NetUtil.isCellular()) {
       return [];
     }
+    void LocalMpdServer.shared().warmUp();
     const cfg: AppSettings = PrefsStore.settings();
     if (cfg.playerEngine === 'direct_mp4') {
       return [];
@@ -433,11 +434,10 @@ export class PlayPreloadCache {
         urls.push(uOrdered[0]);
       }
     }
-    const aQn: number = NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
+    const aQn: number = cfg.wifiAudioQuality;
     const aTrack: VideoStreamTrack | null = pickAudioTrackForWarm(bundle.dashAudios, aQn);
     if (aTrack !== null) {
-      const enforceDirectCell: boolean = cfg.biliDirectTraffic && NetUtil.isCellular();
-      const aOrdered: string[] = (cfg.audioIgnoreCdn && !enforceDirectCell)
+      const aOrdered: string[] = cfg.audioIgnoreCdn
         ? [aTrack.baseUrl].concat(aTrack.backupUrls)
         : NetUtil.buildOrderedCdnUrls(
             aTrack.baseUrl,

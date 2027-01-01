@@ -26622,6 +26622,52 @@ describe('Suite 126: Tablet Landscape & Cutout-Aware Danmaku Top Avoidance (#488
 // Suite 127: DASH Rolling Read-Ahead Cache, Seek Waterline, CDN Guard & #483/Story Arbitration (#508)
 // ============================================================================
 describe('Suite 127: DASH Rolling Read-Ahead Cache, Seek Waterline, CDN Guard & #483/Story Arbitration (#508)', () => {
+  it('exercises mobile traffic with isolated upstream sessions and in-memory Range responses', async () => {
+    // 该用例需替换网络和播放器单例。用子进程隔离，避免影响本套件的其他回归。
+    const { spawnSync } = await import('node:child_process');
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const run = spawnSync(process.execPath, ['--import', './tests/ets_loader.mjs', '--test', 'tests/mobile-traffic.test.mjs'], {
+      cwd: REPO_ROOT, env, encoding: 'utf8', timeout: 16000, windowsHide: true
+    });
+    assert.equal(run.status, 0, [run.error?.message, run.stdout, run.stderr].join('\n'));
+  });
+
+  it('guards cellular autoplay routes, deferred manual start and danmaku before loading media', () => {
+    const read = (name: string) => fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets', name), 'utf8');
+    const page = read('feature/player/PlayerPage.ets');
+    const dm = page.slice(page.indexOf('private async loadDanmakuSegment('), page.indexOf('private async loadDanmakuSegment(') + 450);
+    assert.match(dm, /this\.dataSaverHold \|\| this\.cellularConfirmHold \|\| this\.deferredCellularSessionSeq === this\.videoSessionSeq/);
+    const start = page.indexOf('private async loadVideoSessionImpl(');
+    const hold = page.indexOf('this.deferredCellularSessionSeq = sessionSeq;', start);
+    const secondary = page.indexOf('this.triggerSecondaryLoads(', start);
+    const media = page.indexOf('this.avCtrl.playBundle(', start);
+    assert.ok(start > 0 && start < hold && hold < secondary && secondary < media);
+    assert.match(page, /if \(this\.deferredCellularSessionSeq === this\.videoSessionSeq\) \{[^}]*this\.loadVideoSession\(this\.currentBvid, this\.currentCid, this\.currentAid, false, true\)/);
+    for (const file of ['feature/home/HomeFeedCanvas.ets', 'common/NavRouteHelper.ets']) {
+      assert.match(read(file), /dataSaverReadMode \|\| \w+\.cellularWarn \|\| \w+\.autoPlayWifiOnly/);
+    }
+  });
+
+  it('keeps portrait and landscape DASH classification consistent and bounds mobile Story buffers', () => {
+    assert.equal(isHighResDashTrack(80, 1080, 1920, 2500000), false);
+    assert.equal(isUltraHighResDashTrack(80, 1080, 1920, 2500000), false);
+    assert.equal(isHighResDashTrack(80, 1440, 2560, 2500000), true);
+    assert.equal(isUltraHighResDashTrack(80, 2160, 3840, 2500000), true);
+    const mobile = resolveDashPlaybackBufferStrategy({
+      trackId: 80, width: 1080, height: 1920, bandwidth: 2500000,
+      bufferDurationSec: 5, compactBufferMode: true, smoothPriority: 'off', isCellular: true
+    });
+    assert.equal(mobile.preferredBufferDuration, 4);
+    const input = {
+      qualityId: 80, width: 1080, height: 1920, bandwidth: 2500000, playbackSpeed: 1, isCellular: true,
+      compactBufferMode: true, smoothPriority: 'off', dataSaverReadMode: false, btrEnabled: false
+    };
+    assert.equal(resolveRollingCachePlan({ ...input, isAudio: false }).readAheadBytes, 512 * 1024);
+    assert.equal(resolveRollingCachePlan({ ...input, isAudio: true }).readAheadBytes, 128 * 1024);
+    assert.equal(resolveRollingCachePlan({ ...input, isAudio: false, compactBufferMode: false }).readAheadBytes, 1536 * 1024);
+  });
+
   it('computes explicit AVPlayer preferredBufferDuration & preferredBufferDurationForPlaying across all modes', () => {
     const wifi1080 = resolveDashPlaybackBufferStrategy({
       trackId: 80, width: 1920, height: 1080, bandwidth: 2800000,

@@ -2969,7 +2969,8 @@ export struct HomeFeedCanvas {
     // - 开启「所有视频默认进 Story 连刷」后，无论横屏/竖屏比例均直达 Story；
     // - 未开启全视频直达时，仅手机窄屏竖屏视频走 Story，平板/折叠展开态保留分栏播放页。
     const openCfg: AppSettings = PrefsStore.settings();
-    const holdOnCellular: boolean = NetUtil.isCellular() && (openCfg.dataSaverReadMode || openCfg.cellularWarn);
+    const holdOnCellular: boolean = NetUtil.isCellular() &&
+      (openCfg.dataSaverReadMode || openCfg.cellularWarn || openCfg.autoPlayWifiOnly);
     const willStartAudioOnly: boolean = playerResolveInitialAudioOnlyMode(
       item.isLive || item.roomId > 0,
       false,
