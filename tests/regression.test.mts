@@ -89757,3 +89757,18 @@ describe('Story 竖屏互动栏自定义 (#926)', () => {
     }
   });
 });
+
+describe('BalaBala Release 包体与兼容性', () => {
+  it('compresses native libraries while keeping both ABIs and the form extension', () => {
+    const read = (name: string) => fs.readFileSync(path.join(REPO_ROOT, 'entry', name), 'utf8');
+    const manifest = JSON.parse(read('src/main/module.json5')).module;
+    assert.equal(manifest.compressNativeLibs, true);
+    assert.notEqual(manifest.extractNativeLibs, false);
+    assert.ok(manifest.extensionAbilities.some((e: { type: string }) => e.type === 'form'));
+    const profile = JSON.parse(read('build-profile.json5'));
+    const abis = profile.buildOption.externalNativeOptions.abiFilters;
+    assert.ok(abis.includes('arm64-v8a') && abis.includes('x86_64'));
+    const release = profile.buildOptionSet.find((b: { name: string }) => b.name === 'release');
+    assert.equal(release.debuggable, false);
+  });
+});

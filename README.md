@@ -73,11 +73,17 @@
 2. 连接开启调试模式的鸿蒙真机，打开 `File -> Project Structure -> Signing Configs`，勾选 `Automatically generate signature` 完成自动签名（请勿将本地生成的签名配置提交至公开仓库）。
 3. 点击顶部运行按钮编译并安装。
 
-### 命令行构建（模拟器 / 未签名包）
+### 命令行构建
+
+生成与正式发布流程一致的未签名 Release 包，保留 ARM64 手机和 x86_64 模拟器支持。
+
 ```powershell
-hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon
+hvigorw assembleHap --mode module -p module=entry@default -p product=default -p buildMode=release -p enableSignTask=false --no-daemon
 ```
-产物路径：`entry/build/default/outputs/default/entry-default-unsigned.hap`，模拟器可直接通过 `hdc install -r` 安装。
+
+产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。发布前核对版本、Release 标记、主程序及桌面卡片字节码、两套压缩原生库，确认包内不含调试映射。如需对照崩溃堆栈，可在本地按版本留存调试映射。
+
+本地已配置开发签名时，去掉 `-p enableSignTask=false` 即可生成用于覆盖测试的签名 Release 包。沿用已安装版本的签名，使用 `hdc install -r` 保留应用数据。日常调试可指定 `-p buildMode=debug`。
 
 ---
 
